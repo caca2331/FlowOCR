@@ -215,14 +215,18 @@ def fit_size(text: str, font: str, box_w: float, box_h: float,
 
 
 def start_cs(us: int) -> int:
-    """事件起点写进 ASS 的厘秒数（向上取整，`ass_time`）：同一条里晚出现的元素按两条起点**写出来的**差平移 `\\move` 的时刻。"""
-    return max(-(-us // 10_000), 0)
+    """事件起点写进 ASS 的厘秒数（向下取整，`ass_time`）：同一条里晚出现的元素按两条起点**写出来的**差平移 `\\move` 的时刻。"""
+    return max(us // 10_000, 0)
 
 
-def ass_time(us: int, up: bool) -> str:
-    """µs → `H:MM:SS.cc`。ASS 只到厘秒：**起点向上取整、终点向下取整**，
-    免得两条相邻事件重叠出一个假的"同屏"（`output-format-plan（已归档）`）。"""
-    cs = start_cs(us) if up else max(us // 10_000, 0)
+def ass_time(us: int) -> str:
+    """µs → `H:MM:SS.cc`。ASS 只到厘秒：**起止都向下取整**。
+
+    边界是帧首 pts（`PTS(k)`），libass 在 `start ≤ t < end` 时显示，写出去的时刻要落在 `(PTS(k−1), PTS(k)]`。
+    原先起点向上取整，只要 `PTS(k)` 不是 10 ms 的整数倍就越过它，几乎每条都晚 1 帧（issue #1）。
+    向下取整在帧长 > 10 ms（< 100 fps）时不早于 `PTS(k−1)`；相邻两条的止 / 起同一个时刻写成同一个厘秒，
+    `end` 不含，不会重叠出假的"同屏"。"""
+    cs = start_cs(us)
     h, cs = divmod(cs, 360_000)
     m, cs = divmod(cs, 6_000)
     s, cs = divmod(cs, 100)

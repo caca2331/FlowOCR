@@ -853,7 +853,7 @@ def draft_line(it: Item, size: int, W: int, H: int, widths: dict, tw_us: int, fi
                rowt: list[tuple[int, int]] | None = None, axis: float | None = None) -> str:
     """一个条目 → 字幕稿里的一行源行：正文是一个主流 tag 块 + 纯文字（行间 `\\N`），阶段 4 的参数 `fo:…` 放在 Effect 字段——
     正文里没有参数，改字的时候碰不到（owner 2026-09-27 看 Aegisub 里的字幕稿后定：正文尽量是纯文字、便于编辑；参数放 Effect）。"""
-    t0, t1 = export.ass_time(it.start_us, True), export.ass_time(it.end_us, False)
+    t0, t1 = export.ass_time(it.start_us), export.ass_time(it.end_us)
     actor = f"r{it.region}" if it.region >= 0 else ""
     ev = list(dict.fromkeys(e["id"] for e in it.events if "id" in e))       # matched 条目的事件可能重复列出
     fo: dict = {"ev": " ".join(map(str, ev)) or None, "key": it.key, "box": rows_param(it.rows)}
@@ -952,7 +952,7 @@ def draft_col(it: Item, size: int, tw_us: int, fin: int, fout: int, why: str | N
     """竖排的几列 → 字幕稿里一行带 `col` 的源行：`box` 是从右往左的列，正文按列 `\\N` 分开（第 i 段对第 i 列），
     阶段 4 按译文内容选竖排原位或横排（`flowocr.typeset.vertical`）。预览不画竖排：整块 `\\an5\\pos` 在各列并集的中心，字号按原文的字距（`layout.col_size`；`was` 里记的这个字号也是阶段 4 自动定字号的起点）。
     一行只装相邻的一块列（`col_groups`）；效果（`tw`、`\\fad`）是整个条目算的，`rowt` 是这几列的那几段；不写 `grow`（阶段 4 的底板不跟着竖排的字长）。"""
-    t0, t1 = export.ass_time(it.start_us, True), export.ass_time(it.end_us, False)
+    t0, t1 = export.ass_time(it.start_us), export.ass_time(it.end_us)
     actor = f"r{it.region}" if it.region >= 0 else ""
     ev = list(dict.fromkeys(e["id"] for e in it.events if "id" in e))
     u = layout.union(it.rows)
