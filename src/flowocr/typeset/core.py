@@ -637,7 +637,7 @@ def text_front(cells: list[tuple[str, int | None, float | None]], left: float, w
 
 
 def dialogue(layer: int, s_us: int, e_us: int, style: str, actor: str, text: str, effect: str = EFFECT_FX) -> str:
-    return (f"Dialogue: {layer},{export.ass_time(s_us, True)},{export.ass_time(e_us, False)},"
+    return (f"Dialogue: {layer},{export.ass_time(s_us)},{export.ass_time(e_us)},"
             f"{style}{FX_STYLE_SUFFIX},{actor},0,0,0,{effect},{text}")
 
 
@@ -1353,7 +1353,7 @@ class Typesetter:
                 if name in p and hasattr(mod, "tags"):
                     mod.tags(x["line"], p[name], e)
             # 晚出现、从段中间切开的元素沿用整段的 \move 端点、起始时刻取负（`orig`）：和先出现的同一条插值，拼严的几块不在切开处各自取整、错开一像素
-            # 平移量按两条写进 ASS 的起点（厘秒，向上取整）之差算：按原始时刻算，非整厘秒的段会差出几毫秒、拼块错开
+            # 平移量按两条写进 ASS 的起点（厘秒，向下取整）之差算：按原始时刻算，非整厘秒的段会差出几毫秒、拼块错开
             late = (export.start_cs(seg[0]) - export.start_cs(orig[0])) * 10_000 if orig else 0
             where = e.where if e.where is not None else layout.pos_tag(e.x, e.y, orig or seg, base, late)
             text = "{%s%s%s%s%s}%s" % (e.head, where, e.tail, ftag if e.fade else "", e.tail2, e.body)

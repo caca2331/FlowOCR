@@ -139,7 +139,13 @@ def _check(p: Path, parsed: int, strict: bool) -> None:
 # ---------- 写 ----------
 
 def fmt_ts_us(us: int) -> str:
-    ms = us // 1000
+    """µs → `HH:MM:SS,mmm`，**向下取整到厘秒**（毫秒位恒为 0）。
+
+    产物里的边界是帧首 pts（`PTS(k)`），字幕要从第 k 帧起显示，写出去的时刻必须落在 `(PTS(k−1), PTS(k)]`。
+    只截到毫秒不够：Aegisub 3.3 起读 SRT 后按 `(ms+5) − (ms+5) % 10` 四舍五入到厘秒交给 libass，
+    毫秒个位 5–9 的边界会进位越过 `PTS(k)`，晚 1 帧（issue #1，29.97 fps 上约一半的边界）。
+    先取整到厘秒，四舍五入和截断都不再改它；帧长 > 10 ms（< 100 fps）时仍不早于 `PTS(k−1)`。"""
+    ms = max(us, 0) // 10_000 * 10
     h, ms = divmod(ms, 3600_000)
     m, ms = divmod(ms, 60_000)
     s, ms = divmod(ms, 1000)

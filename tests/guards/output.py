@@ -625,10 +625,26 @@ def t_rich_json() -> None:
     check("叠加用的字体有自己量出来的换算比例，且 > 1（Fontsize 必然大于字形像素高）",
           set(export.FONT_H_RATIO) == {export.FONT_CN} and export.FONT_H_RATIO[export.FONT_CN] > 1,
           export.FONT_H_RATIO)
-    check("ASS 只到厘秒，起点向上取整、终点向下取整",
-          export.ass_time(1_234_567, True) == "0:00:01.24"
-          and export.ass_time(1_234_567, False) == "0:00:01.23",
-          export.ass_time(1_234_567, True))
+    check("ASS 只到厘秒，起止都向下取整；SRT 也写成整厘秒",
+          export.ass_time(1_234_567) == "0:00:01.23" and srtio.fmt_ts_us(1_234_567) == "00:00:01,230"
+          and srtio.fmt_ts_us(188_388_200) == "00:03:08,380" and srtio.fmt_ts_us(-1) == "00:00:00,000",
+          (export.ass_time(1_234_567), srtio.fmt_ts_us(188_388_200)))
+    # issue #1：边界是帧首 pts，写出去要落在 (PTS(k−1), PTS(k)]，否则 libass（start ≤ t < end，t 是截到毫秒的帧 pts）
+    # 在第 k+1 帧才换。SRT 还要经过 Aegisub 读进来转厘秒：3.2 截断，3.3 起 (ms+5)−(ms+5)%10 四舍五入
+    from fractions import Fraction
+    to_cs = {"截断": lambda ms: ms // 10 * 10, "四舍五入": lambda ms: (ms + 5) - (ms + 5) % 10}
+    srt_ms = lambda us: (lambda h, m, s, ms: ((h * 60 + m) * 60 + s) * 1000 + ms)(  # noqa: E731
+        *map(int, re.match(r"(\d+):(\d+):(\d+),(\d+)$", srtio.fmt_ts_us(us)).groups()))
+    ass_ms = lambda us: round(srtio._parse_ass_time(export.ass_time(us)) * 1000)  # noqa: E731
+    bad = []
+    for fps in (Fraction(24000, 1001), 25, Fraction(30000, 1001), 30, 50, Fraction(60000, 1001), 60):
+        pts = [int(Fraction(k) / fps * 1_000_000) for k in range(3000)]
+        for k in range(1, len(pts)):
+            lo, hi = pts[k - 1] // 1000, pts[k] // 1000
+            got = {"ass": ass_ms(pts[k])} | {f"srt·{n}": f(srt_ms(pts[k])) for n, f in to_cs.items()}
+            bad += [(str(fps), k, n, t) for n, t in got.items() if not lo < t <= hi]
+    check("帧首 pts 写成 SRT / ASS 后仍落在 (PTS(k−1), PTS(k)]：24–60 fps 各 3000 帧，Aegisub 两种转厘秒都不跨帧（issue #1）",
+          not bad, bad[:5])
     check("花括号不会被当成覆盖标签", "{" not in export.ass_text("a{b}c"))
 
 
@@ -802,7 +818,7 @@ def t_overlay_style() -> None:
 
         def stub(data, **kw):
             for ev in [*data["events"], *(c for tr in data["tracks"] for c in tr["cues"])]:
-                ev["t_end"] += 1000                                   # 帧级时刻：SRT 重出之后看得出来
+                ev["t_end"] += 10_000                                 # 帧级时刻：SRT 重出之后看得出来（SRT 只写到厘秒）
             data["text_effect"] = {"samples": 0}
             data["boundary_refined"] = {"runs": 1, "decoder": "obs"}
             return {"runs": 1, "moved": 1, "mean_start": 0.0, "mean_end": 0.0, "how": {}}
@@ -811,7 +827,7 @@ def t_overlay_style() -> None:
         srts = sorted(d2.glob("t-*.srt"))
         check("建轨 --refine auto 正路径：tracks.json 带 boundary_refined（decoder=obs）、SRT 是结算后的时刻、不另存 -tracks-refined.json",
               back.get("boundary_refined", {}).get("decoder") == "obs" and srts
-              and all(p.read_text(encoding="utf-8").split("\n")[1].endswith(",001") for p in srts)
+              and all(p.read_text(encoding="utf-8").split("\n")[1].endswith(",010") for p in srts)
               and not list(d2.glob("*-refined*")), (sorted(p.name for p in d2.iterdir()), back.get("boundary_refined")))
 
         def boom(data, **kw):
@@ -4451,8 +4467,8 @@ def t_vertical_timing() -> None:
           all(auto) and float(auto[1][2]) - float(auto[0][2]) == 31 and float(auto[1][3]) - float(auto[0][3]) == 31, [a_[0] for a_ in auto if a_])
     early, late = LY.pos_tag(0.0, 100.0, seg, (0.0, 0.0)), LY.pos_tag(0.0, 100.0, seg, (0.0, 0.0), 500_000)
     from flowocr.output import export as EX
-    check("晚出现的元素的平移按写进 ASS 的起点差算：33.333 ms 和 50 ms 起的两条写成 0.04 / 0.05 s，差 10 ms（不是 16.667 ms）",
-          (EX.start_cs(50_000) - EX.start_cs(33_333)) * 10 == 10 and EX.ass_time(33_333, True).endswith(".04"), EX.ass_time(33_333, True))
+    check("晚出现的元素的平移按写进 ASS 的起点差算：33.333 ms 和 50 ms 起的两条写成 0.03 / 0.05 s，差 20 ms（不是 16.667 ms）",
+          (EX.start_cs(50_000) - EX.start_cs(33_333)) * 10 == 20 and EX.ass_time(33_333).endswith(".03"), EX.ass_time(33_333))
     check("晚出现、从段中间切开的元素：\\move 沿用整段的端点、起止时刻减去晚的那段（起点为负），和先出现的同一条插值",
           early.split(",")[:4] == late.split(",")[:4] and late.endswith(",-500,500)") and early.endswith(",0,1000)"), (early, late))
     d = V.col_offset(was, "130,250", None)
@@ -4510,8 +4526,8 @@ def t_vertical_paths() -> None:
         moving_odd = _vcol_run(_vcol_script([replace(_vcol_items(typed=True), boxes=odd)], d)
                                .replace(";plate;", ";plate;rowt=0+1500|2000+3500;", 1), plate="src")
         late_odd = [m for m in _moves(moving_odd) if m[0] == "0:00:02.00"]
-        check("轨迹段从 33.333 ms 起（写成 0.04 s）、第二列 2 s 出现：\\move 按写出来的起点差 1960 ms 平移（不是 1966 ms）",
-              len(late_odd) == 1 and late_odd[0][2][4:] == [-1960, 2006], late_odd)
+        check("轨迹段从 33.333 ms 起（写成 0.03 s）、第二列 2 s 出现：\\move 按写出来的起点差 1970 ms 平移（不是 1966.667 ms）",
+              len(late_odd) == 1 and late_odd[0][2][4:] == [-1970, 1996], late_odd)
         check("在动 + 晚出现的列：第一列底板 0–4 s 走、4–6 s 停在终点，第二列 2–4 s 走、4–6 s 停",
               sorted((a, b) for a, b, _ in _moves(moving)) == [("0:00:00.00", "0:00:04.00"), ("0:00:02.00", "0:00:04.00"),
                                                               ("0:00:04.00", "0:00:06.00"), ("0:00:04.00", "0:00:06.00")], _moves(moving))
