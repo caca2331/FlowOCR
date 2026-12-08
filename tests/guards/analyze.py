@@ -459,6 +459,26 @@ def t_typewriter_fuse() -> None:
         TF.ocr_fit = _of
     check("combine：外推首字压在区间下界上不投票（像素三路平票时取像素那边）；不在下界上的外推值照旧排第一",
           _pinned["first"] == TF.snap(_ts, 866_667) and _free["first"] == TF.snap(_ts, 850_000), (_pinned, _free))
+    # 亮底亮字：出字前字形像素就和模板差不多，命中率停在过门的平台上（白字黑边硬字幕，2026-12-08）
+    _plat = [0.72] * 7 + [1.0] * 9
+    check("settle_onset：窗首就过门时取干净的台阶（平台 0.72 → 1.0）",
+          TF.last_onset(np.array(_plat) >= TF.GLYPH_THR) == 0 and TF.settle_onset(_plat) == 7, TF.settle_onset(_plat))
+    check("settle_onset：字早就在（一路高 / 一路抖、没有干净台阶 / 台阶只有模板帧）照旧给 0；不在窗首的不动",
+          TF.settle_onset([1.0, 0.97, 1.0, 0.99, 1.0]) == 0
+          and TF.settle_onset([0.84, 0.88, 0.97, 0.99, 0.89, 0.82, 0.91, 0.96]) == 0
+          and TF.settle_onset([0.85, 0.82, 0.80, 0.85, 0.67, 1.0]) == 0
+          and TF.settle_onset([0.3, 0.3, 0.7, 0.8, 1.0]) == 2 and TF.settle_onset([0.3, 0.3]) is None)
+    # 逐字格直线：两格字形像素出字前后一样（亮底上一片纯白）、只能给窗首（删失），另两格在第 6 帧定稿——直线不被拽到窗首
+    _cf = []
+    for _k in range(12):
+        _f = np.full((20, 44), 200, np.uint8)
+        for _c in range(4):
+            _f[5:15, 2 + _c * 11:8 + _c * 11] = 255 if (_c < 2 or _k >= 6) else 100
+        _cf.append(_f)
+    _cts = list(range(0, 12 * 33_367, 33_367))
+    _cfit = TF.cell_fit(np.stack(_cf), _cts, 0, 44, 4)
+    check("cell_fit：定稿在窗首的格（删失）够少时不参与拟合，首字 = 真定稿的那一帧",
+          _cfit is not None and abs(_cfit[0] - _cts[6]) < 1 and abs(_cfit[1] - _cts[6]) < 1, _cfit)
     check("last_onset 取最后一段持续到末尾的过门起点", TF.last_onset([1, 1, 0, 1, 1]) == 3)
     check("末帧不过门 = 没找到（不给端点）", TF.last_onset([1, 1, 0]) is None)
     check("字一帧弹出：开始出现 = 定稿那一帧", TF.rise_onset([0, 0, 0, 1, 1]) == 3)
