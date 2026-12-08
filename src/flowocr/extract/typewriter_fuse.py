@@ -11,7 +11,7 @@
 | OCR 中途读数（`ocr_fit`）：打字中途读到的半截字数对时间做直线，外推到第 0.5 / N−0.5 个字 | ✓ | ✓ | 多数事件只有 1–2 个中途读数（只有 1 个时借同一段视频的典型速度） |
 | 首字格"开始出现"（`rise_onset`）：首字格字形一致率从定稿帧往回走到单调上升的起点 | ✓ | | 立绘压在首字格上 |
 | 逐字格定稿时刻 + Theil–Sen 直线（`cell_fit`）：截距 = 首字，末端 = 全字 | ✓ | ✓ | 半角字 / 淡入长的字体上截距偏晚 |
-| 尾字格定稿（`glyph_onset`） | | ✓ | 淡入长时偏晚 |
+| 尾字格定稿（`settle_onset`） | | ✓ | 淡入长时偏晚 |
 | 整框不像窗口首帧（旧判据） | ✓ | | 背景一动就偏早 |
 
 融合（`fuse`）：**OCR 证据给硬区间**（首字 ∈ [t_start − 一个采样间隔, t_start]；全字不早于首字、
@@ -52,6 +52,10 @@ OCR_MIN_SIM = 0.6
 """中途读数和终稿前缀的相似度门。"""
 CELL_MIN_PX = 8
 """一个字格里字形像素少于这么多就不给它定时（空格 / 标点缝）。"""
+GLYPH_FULL = 0.9
+"""`settle_onset` 找台阶时，台阶之后的命中率至少这么高（真定稿之后几乎整格都像模板）。"""
+STEP_GAP = 0.15
+"""`settle_onset` 的台阶要干净：台阶之前的最高命中率比之后的最低至少低这么多。"""
 
 
 def chars(s: str) -> str:
@@ -229,6 +233,25 @@ def last_onset(ok) -> int | None:
     return i
 
 
+def settle_onset(scores) -> int | None:
+    """一格"定稿"的下标：`last_onset(过 GLYPH_THR)`；**它落在窗首（下标 0）时再找一个干净的台阶**。
+
+    窗首就过门是删失值——只说"窗口一开头字形像素就像模板"。亮底上的亮字（白字黑边的硬字幕压在白底 / 浅色画面上，暗底上的黑字同理）
+    字出来之前，字形像素所在的位置本来就和字一样亮，命中率停在一个平台上，平台高过 0.6 就、一路过门，定稿被判在窗首；
+    字一出来命中率跳到 ~1.0（一部白字黑边硬字幕素材上：过门的平台 0.71–0.81 → 台阶后 ≥ 0.94，跳 0.19–0.29）。这时取台阶：从某一帧起一路 ≥ `GLYPH_FULL` 到末尾、
+    而且那之前的最高比之后的最低低 `STEP_GAP` 以上，台阶至少两帧（不只是模板帧自己）。
+    字确实早就在的（水印、招牌，OCR 晚一票才读到）命中率一直高、或者一路在抖没有干净的台阶，照旧给 0。
+    不在窗首的结果一概不动。"""
+    s = np.asarray(scores, float)
+    o = last_onset(s >= GLYPH_THR)
+    if o != 0:
+        return o
+    j = last_onset(s >= GLYPH_FULL)
+    if j is None or j == 0 or j >= len(s) - 1:
+        return o
+    return j if s[:j].max() <= s[j:].min() - STEP_GAP else o
+
+
 def rise_onset(scores) -> int | None:
     """首字格"开始出现"：从最后一段过门的起点往回走，分数还在单调下降就继续，停在局部最低点的下一帧。
     字一帧弹出（星铁 / 绝区零 / 像素 RPG）时和定稿同一帧；逐字淡入（魔裁）时退到淡入起点。"""
@@ -271,10 +294,16 @@ def cell_fit(frames: np.ndarray, ts: list[int], x0: int, x1: int, n_chars: int) 
         i0, i1 = np.searchsorted(px, (lo, hi))
         if i1 - i0 < CELL_MIN_PX:
             continue
-        o = last_onset(np.count_nonzero(close[:, i0:i1], axis=1) / (i1 - i0) >= GLYPH_THR)
+        o = settle_onset(np.count_nonzero(close[:, i0:i1], axis=1) / (i1 - i0))
         if o is not None:
             xs.append(c)
             ys.append(ts[o])
+    # 定稿在窗首的格是删失值（`settle_onset`）：亮底上有的字格字形像素那一片出字前后一模一样（命中率一路 1.00），
+    # 和真定稿的格一起拟，直线被拽成"从窗首开始打字"（上一句同一位置是同样的两个字，首字早 7 帧）。没删失的格够用
+    # （≥ 2 格、至少占一半）就只拿它们拟；不够时照旧全拿（整行早就在的字，所有格都在窗首）
+    kept = [(x, y) for x, y in zip(xs, ys) if y != ts[0]]
+    if len(kept) >= 2 and 2 * len(kept) >= len(xs):
+        xs, ys = [x for x, _ in kept], [y for _, y in kept]
     fit = theil_sen(xs, ys)
     if fit is None:
         return None
@@ -393,7 +422,7 @@ def signals(frames: np.ndarray, ts: list[int], inner: tuple[int, int, int, int],
     first_rise = ts[r] if r is not None else None
     # 尾字格定稿（极性按这一格自己判）
     tail = frames[:, :, max(0, x1 - cell):]
-    g = last_onset(glyph_score(tail, tail[k]) >= GLYPH_THR)
+    g = settle_onset(glyph_score(tail, tail[k]))
     full_glyph = ts[g] if g is not None else None
     return {"ts": ts, "n": N, "first_old": first_old, "first_rise": first_rise, "full_glyph": full_glyph,
             "cell": cell_fit(frames, ts, x0, x1, N)}
