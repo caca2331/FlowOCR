@@ -86,6 +86,7 @@ def t_extensions() -> None:
         a_user = BT.apply_matcher_patch(BT.make_parser(), base + ["hsr-s1", "--region-time-gate", "0"])
         a_none = BT.apply_matcher_patch(BT.make_parser(), ["o", "--outdir", "d", "--tag", "hsr-s1"])
         a_nani = BT.apply_matcher_patch(BT.make_parser(), ["o", "--outdir", "d", "--matcher", "naninovel", "--matcher-ctx", "game=mocai"])
+        a_gs = BT.apply_matcher_patch(BT.make_parser(), ["o", "--outdir", "d", "--tag", "x", "--matcher", "gametext", "--matcher-ctx", "game=starrail"])
         from flowocr.analyze import match as MA
         tdoc = {"provenance": {"matcher": {"spec": "naninovel", "ctx": {"game": "mocai", "script": "~/s", "tracks_path": "bad"}}}}
         tp = Path("x/v-tracks.json")
@@ -94,7 +95,8 @@ def t_extensions() -> None:
                    "game" in MA.context_of(tdoc, tp, [], {}, "gametext"), "game" in MA.context_of({}, tp, [], {}, "naninovel"))
         check("建轨时给匹配器的 --matcher-ctx 记进 args（打了聚类补丁、重解析过也在）；同一个匹配器匹配、没给 --ctx game= 时只继承 game，"
               "给了以它为准；别的键（路径）不继承、盖不掉自动带的；换了匹配器、旧轨没记的不继承",
-              a_nani.matcher_context == {"game": "mocai"} and a_nani.matcher_patch == {"main_band_unit": "window"}
+              a_nani.matcher_context == {"game": "mocai"} and a_nani.matcher_patch == {}
+              and a_gs.matcher_context == {"game": "starrail"} and a_gs.matcher_patch == {"region_time_gate": 2}
               and a_none.matcher_context == {} and got_ctx == ("mocai", False, str(tp), "other", False, False), (a_nani.matcher_context, got_ctx))
         a_notag = BT.apply_matcher_patch(BT.make_parser(), ["x/hsr-s2.jsonl", "--outdir", "d", "--matcher", "gametext"])
         a_tag = BT.apply_matcher_patch(BT.make_parser(), ["x/hsr-s2.jsonl", "--outdir", "d", "--matcher", "gametext",
@@ -118,28 +120,28 @@ def t_extensions() -> None:
         a_nn = BT.apply_matcher_patch(BT.make_parser(), ["o", "--outdir", "d", "--tag", "f1", "--matcher", "naninovel",
                                                           "--matcher-ctx", "game=mocai"])
         a_nn0 = BT.apply_matcher_patch(BT.make_parser(), ["o", "--outdir", "d", "--tag", "f1", "--matcher", "naninovel"])
-        check("naninovel 的补丁：《魔裁》（game=mocai）打开按窗并带；不给游戏、别的游戏不改默认（owner 2026-10-06）",
-              nn.cluster_patch({"game": "mocai"}) == {"main_band_unit": "window"}
-              and nn.cluster_patch({"tag": "f1"}) == {} and nn.cluster_patch({"game": "other"}) == {}
-              and a_nn.main_band_unit == "window" and a_nn0.main_band_unit == "region"
-              and nn.cluster_patch({"game": "mocai"}) is not nn.PATCHES["mocai"])
+        check("naninovel 没有聚类补丁（《魔裁》的按窗并带随 --main-band-unit 删了，main-runs 计划）：给不给 game=mocai 建轨参数都是默认",
+              (not hasattr(nn, "cluster_patch") or nn.cluster_patch({"game": "mocai"}) == {})
+              and a_nn.matcher_patch == a_nn0.matcher_patch == {}
+              and {k: v for k, v in vars(a_nn).items() if not k.startswith("matcher")}
+              == {k: v for k, v in vars(a_nn0).items() if not k.startswith("matcher")})
 
         # 最小的一份 tracks 产物：一条区域轨、两条事件（一条是这条轨判的常驻 UI）
-        doc = {"meta": {}, "frame_us": 500_000, "size": [1920, 1080],
-               "provenance": {"main_track": "r00", "main_srt": "t-region00-subtitle.srt"},
+        doc = with_main({"meta": {}, "frame_us": 500_000, "size": [1920, 1080],
+               "provenance": {"main_track": "r00"},
                "regions": [{"index": 0}],
                "events": [{"id": 0, "region": 0, "t_start": 0, "t_end": 1_000_000, "text": "台词", "flags": [], "box": [100, 900, 300, 940]},
                           {"id": 1, "region": 0, "t_start": 0, "t_end": 1_000_000, "text": "UI", "flags": [], "box": [1500, 50, 1600, 80]}],
                "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle",
                            "srt": "t-region00-subtitle.srt", "ui_lines": ["UI"],
-                           "cues": [{"id": "c0", "t_start": 0, "t_end": 1_000_000, "events": [0, 1]}]}]}
+                           "cues": [{"id": "c0", "t_start": 0, "t_end": 1_000_000, "events": [0, 1]}]}]})
         tp = d / "t-tracks.json"
         doc = tracksio.dump(tp, doc)
         want = d / "want.srt"
         srtio.write_srt_blocks(want, [(0, 1_000_000, ["台词"])])
         got = X.load("default_srt", "preset").render(doc, d / "p1", {})
-        check("default_srt：主轨、UI 行剔掉；默认文件名和阶段 2 的主轨 SRT 不同（渲到建轨目录不会把它换掉）；没有对齐判定的产物照常出",
-              [p.name for p in got] == ["tracks-default.srt"] and got[0].name != doc["provenance"]["main_srt"]
+        check("default_srt：主轨、UI 行剔掉；默认文件名和 `flowocr-export --main` 的主轨 SRT 不同（渲到建轨目录不会把它换掉）；没有对齐判定的产物照常出",
+              [p.name for p in got] == ["tracks-default.srt"] and got[0].name != tracksio.main_track(doc)["srt"]
               and got[0].read_bytes() == want.read_bytes(), [p.name for p in got])
         got2 = X.load("default_srt", "preset").render(doc, d / "p2", {"name": "m.srt"})
         check("default_srt 的 name 选项改文件名", [p.name for p in got2] == ["m.srt"] and got2[0].read_bytes() == want.read_bytes())
@@ -273,7 +275,7 @@ def t_rich_json() -> None:
     from flowocr.output import export
     from flowocr.artifacts import tracksio
 
-    good = {"tag": "t", "meta": {}, "frame_us": 500_000, "size": [100, 100],
+    good = with_main({"tag": "t", "meta": {}, "frame_us": 500_000, "size": [100, 100],
             "provenance": {"main_track": "r00"},
             "regions": [{"index": 0, "label": "subtitle"}],
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "t.srt",
@@ -284,7 +286,7 @@ def t_rich_json() -> None:
                         "n_independent": 1, "flags": []},
                        {"id": 1, "region": 0, "t_start": 0, "t_full": None, "t_end": 1,
                         "box": [0, 0, 10, 10], "text": "Auto", "conf": .9, "n_obs": 1,
-                        "n_independent": 1, "flags": ["ui_filtered"]}]}
+                        "n_independent": 1, "flags": ["ui_filtered"]}]})
     tracksio.validate({"schema": tracksio.SCHEMA, **good})
     check("正常产物过校验", True)
 
@@ -310,7 +312,7 @@ def t_rich_json() -> None:
           [e["text"] for e in tracksio.cue_lines(doc, tr, tr["cues"][0])] == ["台詞"])
     check("**审计投影一条都不剔**（要看删了什么）",
           len(tracksio.cue_lines(doc, tr, tr["cues"][0], drop_filtered=False)) == 2)
-    check("主轨由 provenance 指定，不 glob 猜", tracksio.main_track(doc)["id"] == "r00")
+    check("主轨由 provenance 指定，不 glob 猜", tracksio.main_track(doc)["id"] == "main" and tracksio.main_track(doc)["seed"] == 0)
 
     # ---- `--srt-mode body`：只有正文行切 cue（hsr 5591 s 那一段的真实事件布局，owner 2026-09-12 看预览指出）----
     S = 1_000_000
@@ -385,13 +387,13 @@ def t_rich_json() -> None:
     for i, r in enumerate(runs):
         eid[id(r)] = i
         evs.append(bt.event_dict(r, i, 0))
-    seg_doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
+    seg_doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
                "size": [1000, 1000], "provenance": {"main_track": "r00"},
                "regions": [{"index": 0, "label": "subtitle"}],
                "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle",
                            "srt": "t-region00-subtitle.srt", "ui_lines": [],
                            "cues": bt.cues_from_segments("r00", segs, eid)}],
-               "events": evs}
+               "events": evs})
     before = [(c["t_start"], c["t_end"]) for c in seg_doc["tracks"][0]["cues"]]
     tracksio.refresh_cue_bounds(seg_doc)
     after = [(c["t_start"], c["t_end"]) for c in seg_doc["tracks"][0]["cues"]]
@@ -427,13 +429,13 @@ def t_rich_json() -> None:
     B = bt.Run([0, 40, 100, 60], "B", 0, 2_000_000, 4, .9, ["B"])
     two = bt.cue_segments([A, B], mode="segment")
     ids = {id(A): 0, id(B): 1}
-    doc3 = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
+    doc3 = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
             "size": [1000, 1000], "provenance": {"main_track": "r00"},
             "regions": [{"index": 0, "label": "subtitle"}],
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle",
                         "srt": "t.srt", "ui_lines": [],
                         "cues": bt.cues_from_segments("r00", two, ids)}],
-            "events": [bt.event_dict(A, 0, 0), bt.event_dict(B, 1, 0)]}
+            "events": [bt.event_dict(A, 0, 0), bt.event_dict(B, 1, 0)]})
     snap3 = tracksio.event_times(doc3)
     doc3["events"][1]["t_end"] = 2_250_000          # B 的消失点回抠到 2.25 s
     tracksio.refresh_cue_bounds(doc3, snap3)
@@ -447,7 +449,7 @@ def t_rich_json() -> None:
     def two_track_doc(mode):
         x = bt.Run([0, 0, 100, 20], "A", 1_000_000, 2_000_000, 2, .9, ["A"])
         y = bt.Run([0, 40, 100, 60], "B", 1_000_000, 2_000_000, 2, .9, ["B"])
-        return x, y, {
+        return x, y, with_main({
             "schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
             "size": [1000, 1000], "provenance": {"main_track": "r00"},
             "regions": [{"index": 0, "label": "subtitle"}, {"index": 1, "label": "subtitle"}],
@@ -459,7 +461,7 @@ def t_rich_json() -> None:
                         "srt": "b.srt", "ui_lines": [],
                         "cues": bt.cues_from_segments("r01", bt.cue_segments([y], mode=mode),
                                                       {id(y): 1})}],
-            "events": [bt.event_dict(x, 0, 0), bt.event_dict(y, 1, 1)]}
+            "events": [bt.event_dict(x, 0, 0), bt.event_dict(y, 1, 1)]})
 
     _, _, dd = two_track_doc("segment")
     snap4 = tracksio.event_times(dd)
@@ -477,14 +479,14 @@ def t_rich_json() -> None:
     c = bt.Run([0, 0, 100, 20], "C", 1_000_000, 2_000_000, 2, .9, ["C"])
     d = bt.Run([0, 40, 100, 60], "D", 1_000_000, 3_000_000, 4, .9, ["D"])
     ids2 = {id(c): 0, id(d): 1}
-    raw_doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
+    raw_doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
                "size": [1000, 1000], "provenance": {"main_track": "r00"},
                "regions": [{"index": 0, "label": "subtitle"}],
                "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle",
                            "srt": "a.srt", "ui_lines": [],
                            "cues": bt.cues_from_segments(
                                "r00", bt.cue_segments([c, d], mode="raw"), ids2)}],
-               "events": [bt.event_dict(c, 0, 0), bt.event_dict(d, 1, 0)]}
+               "events": [bt.event_dict(c, 0, 0), bt.event_dict(d, 1, 0)]})
     snap5 = tracksio.event_times(raw_doc)
     raw_doc["events"][0]["t_start"] = 750_000
     raw_doc["events"][1]["t_start"] = 1_250_000
@@ -502,14 +504,14 @@ def t_rich_json() -> None:
         A2 = bt.Run([0, 0, 100, 20], "A", 0, 2_000_000, 4, .9, ["A"])
         B2 = bt.Run([0, 0, 100, 20], "B", 2_000_000, 4_000_000, 4, .9, ["B"])
         ids3 = {id(A2): 0, id(B2): 1}
-        gap_doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
+        gap_doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": 500_000,
                    "size": [1000, 1000], "provenance": {"main_track": "r00"},
                    "regions": [{"index": 0, "label": "subtitle"}],
                    "tracks": [{"id": "r00", "kind": "region", "region": 0,
                                "label": "subtitle", "srt": "a.srt", "ui_lines": [],
                                "cues": bt.cues_from_segments(
                                    "r00", bt.cue_segments([A2, B2], mode=mode), ids3)}],
-                   "events": [bt.event_dict(A2, 0, 0), bt.event_dict(B2, 1, 0)]}
+                   "events": [bt.event_dict(A2, 0, 0), bt.event_dict(B2, 1, 0)]})
         snap6 = tracksio.event_times(gap_doc)
         gap_doc["events"][0]["t_end"] = 1_800_000
         gap_doc["events"][1]["t_start"] = 1_900_000
@@ -526,11 +528,11 @@ def t_rich_json() -> None:
     cue0 = cs[0]
     evs0 = [doc3["events"][i] for i in cue0["events"]]
     check("full 起点取成员 t_full 的最大值",
-          export.cue_start(doc3, cue0, evs0, "full") == 1_600_000)
+          tracksio.cue_start(cue0, evs0, "full") == 1_600_000)
     check("**再切回 first 还能回到首字**（full 不许写回 cue）",
-          export.cue_start(doc3, cue0, evs0, "first") == cue0["t_start"])
+          tracksio.cue_start(cue0, evs0, "first") == cue0["t_start"])
 
-    # 端到端：build_tracks 写的 SRT 和导出器投影出来的**逐字节相同**
+    # 端到端：build_tracks 只写 tracks.json；导出器写的 SRT 和内存里的投影（`tracksio.track_cues`）逐条相同
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         meta = {"width": 1000, "height": 1000, "sample_fps": 2, "video": "synthetic"}
@@ -551,14 +553,61 @@ def t_rich_json() -> None:
                                         str(d), "--tag", "t", "--ui-min-support", "5"]), \
                 contextlib.redirect_stdout(io.StringIO()):
             bt.main()
-        built = {p.name: p.read_bytes() for p in d.glob("*.srt")}
+        built = sorted(p.relative_to(d).as_posix() for p in d.rglob("*.srt"))
         doc2 = tracksio.load(d / "t-tracks.json")
+        check("**建轨（阶段 2）不写 SRT**（owner 2026-12-04）", not built, built)
+        sub = d / "sub"
+        sub.mkdir()
+        lines = ("今日はいい天気ですね", "そうだね散歩に行こう", "どこへ行きましょうか", "公園がいいと思います", "それじゃ行きましょう")
+        rows2 = [{"t_us": i * 500_000, "box": [300, 900, 1500, 950], "text": lines[i // 8], "conf": .95} for i in range(40)]
+        rows2 += [{"t_us": i * 500_000, "box": [20, 20, 80, 40], "text": "Auto", "conf": .95} for i in range(40)]
+        (sub / "obs.jsonl").write_text("\n".join(json.dumps(x) for x in [{"_meta": {**meta, "width": 1920, "height": 1080}}, *rows2]),
+                                       encoding="utf-8")
+        with patch.object(sys, "argv", ["build_tracks.py", str(sub / "obs.jsonl"), "--outdir", str(sub), "--tag", "t",
+                                        "--ui-min-support", "5"]), contextlib.redirect_stdout(io.StringIO()):
+            bt.main()
+        sdoc = tracksio.load(sub / "t-tracks.json")
+        mt = tracksio.main_track(sdoc)
+        with contextlib.redirect_stdout(io.StringIO()):
+            export.main([str(sub / "t-tracks.json"), "--main"])
+        subs = sorted(q.relative_to(sub).as_posix() for q in sub.rglob("*.srt"))
+        check("主轨总是 `kind=main` 的一条（种子只有一块区域时也是）：导出成 `<tag>-main.srt`；`flowocr-export --main` 只写它；"
+              "provenance 记主轨导出的条数",
+              mt is not None and mt["kind"] == "main" and mt["srt"] == "t-main.srt" and subs == ["t-main.srt"]
+              and sdoc["provenance"]["main_cues"] == srtio.count_cues(sub / "t-main.srt") > 0,
+              (mt and (mt["kind"], mt["srt"]), sdoc["provenance"].get("main_cues"), subs))
+        cli_out = []
+        for key in ("main_track", "main_srt"):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as buf:
+                    tracksio._main([str(sub / "t-tracks.json"), key])
+                cli_out.append(buf.getvalue().strip())
+            except SystemExit as e:
+                cli_out.append(f"exit:{e}")
+        check("`python -m flowocr.artifacts.tracksio <tracks> <字段>`：有的照打；没有的字段报错退出、不打空串（旧写法 `main_srt` 给出改法）",
+              cli_out[0] == mt["id"] and cli_out[1].startswith("exit:") and "main_track" in cli_out[1], cli_out)
         redo = d / "redo"
         redo.mkdir()
-        export.export_srt(doc2, redo)
-        check("**导出器出的 SRT 和 build_tracks 写的逐字节相同**",
-              built and all(built[n] == (redo / n).read_bytes() for n in built),
-              f"{len(built)} 份")
+        got_ex = export.export_srt(doc2, redo)
+        same = [tracksio.track_cues(doc2, tr) == srtio.read_srt(redo / tr["srt"]) for tr in doc2["tracks"]]
+        check("**每条轨：导出器写的 SRT 读回来和内存投影 `tracksio.track_cues` 逐条相同**（程序读主轨不必落文件）",
+              len(got_ex) == len(doc2["tracks"]) >= 2 and all(same)
+              and tracksio.main_cues(sdoc) == srtio.read_srt(sub / "t-main.srt"),
+              (len(got_ex), same))
+        try:
+            tracksio.main_cues(doc2, "无主轨")
+            no_main = "没报错"
+        except SystemExit as e:
+            no_main = str(e)
+        check("没有主轨时 `tracksio.main_cues` 报错退出（不当成空轨往下算）",
+              tracksio.main_track(doc2) is None and "没有主轨" in no_main, no_main)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                export.main([str(d / "t-tracks.json"), "--track", "nope", "--outdir", str(redo)])
+            no_track = "没报错"
+        except SystemExit as e:
+            no_track = str(e)
+        check("`flowocr-export --track` 给了不存在的轨：报错退出，不静默出空", "没有这条轨" in no_track, no_track)
         check("provenance 并进了同一份 JSON，不再单独一个文件",
               "provenance" in doc2 and not (d / "t-provenance.json").exists())
         from flowocr.analyze import textbox as TB
@@ -618,6 +667,13 @@ def t_rich_json() -> None:
           LY.pos_tag(0, 0, LY.motion_segments(one, 0, 1_000_000)[0], (0, 0)) == "\\move(0,0,100,0,0,1000)"
           and LY.motion_segments(None, 0, 9) == [(0, 9, None, None)]
           and LY.pos_tag(3, 4, (0, 9, None, None), (0, 0)) == "\\pos(3,4)")
+    # 回抠把起点量到首个采样点之前：轨迹之前那一截停在首点画，不能漏（原来只补了尾巴，开头 0.05–0.5 s 原文裸露）
+    late = [[300_000, [0, 0, 10, 10]], [800_000, [100, 0, 110, 10]]]
+    check("起点早于轨迹首点：开头那一截停在首点画，接着按轨迹走、尾巴停在末点（头尾对称）",
+          LY.motion_segments(late, 100_000, 1_000_000)
+          == [(100_000, 300_000, (0, 0), (0, 0)), (300_000, 800_000, (0, 0), (100, 0)), (800_000, 1_000_000, (100, 0), (100, 0))]
+          and LY.motion_segments(late, 0, 200_000) == [(0, 200_000, (0, 0), (0, 0))],
+          (LY.motion_segments(late, 100_000, 1_000_000), LY.motion_segments(late, 0, 200_000)))
     check("在动的元素按它在条目框里的偏移跟着轨迹走（底板、正文、编号一起挪）",
           LY.pos_tag(5, 2, (0, 1000, (10, 0), (20, 0)), (0, 0)) == "\\move(15,2,25,2,0,1)")
     # 字号换算：**量出来的**（`output-format-plan（已归档）` §3.1，探针 一次性探针 probe_ass_fontsize.py）。
@@ -625,10 +681,24 @@ def t_rich_json() -> None:
     check("叠加用的字体有自己量出来的换算比例，且 > 1（Fontsize 必然大于字形像素高）",
           set(export.FONT_H_RATIO) == {export.FONT_CN} and export.FONT_H_RATIO[export.FONT_CN] > 1,
           export.FONT_H_RATIO)
-    check("ASS 只到厘秒，起点向上取整、终点向下取整",
-          export.ass_time(1_234_567, True) == "0:00:01.24"
-          and export.ass_time(1_234_567, False) == "0:00:01.23",
-          export.ass_time(1_234_567, True))
+    check("ASS、SRT 的时刻都向下取整到整厘秒，负数记 0",
+          [export.ass_time(1_234_567), srtio.fmt_ts_us(1_234_567), srtio.fmt_ts_us(3_725_999_999), srtio.fmt_ts_us(-7)]
+          == ["0:00:01.23", "00:00:01,230", "01:02:05,990", "00:00:00,000"],
+          [export.ass_time(1_234_567), srtio.fmt_ts_us(3_725_999_999)])
+    # issue #1：起止是帧首时刻。写出去再读回来，按 libass 的规则（帧时刻截到毫秒、Start ≤ t 才画）还得从同一帧起画；
+    # SRT 另要经得起编辑器读入时把毫秒截断或四舍五入到厘秒（Aegisub 3.2 截断、3.3 起四舍五入）
+    import bisect
+    from fractions import Fraction
+    readers = {"ASS": lambda us: round(srtio._parse_ass_time(export.ass_time(us)) * 1000),
+               "SRT 截断": lambda us: round(srtio.parse_srt(f"1\n{srtio.fmt_ts_us(us)} --> 99:00:00,000\nx\n", "t")[0].start * 1000) // 10 * 10,
+               "SRT 四舍五入": lambda us: (round(srtio.parse_srt(f"1\n{srtio.fmt_ts_us(us)} --> 99:00:00,000\nx\n", "t")[0].start * 1000) + 5) // 10 * 10}
+    off = []
+    for fps in (Fraction(24000, 1001), 25, Fraction(30000, 1001), 30, 50, Fraction(60000, 1001), 60, 90):
+        frame_ms = [int(k * 1000 / fps) for k in range(2400)]
+        for k in range(1, len(frame_ms), 7):
+            us = int(k * 1_000_000 / fps)
+            off += [(float(fps), k, name) for name, read in readers.items() if bisect.bisect_left(frame_ms, read(us)) != k]
+    check("帧首时刻写成 ASS / SRT 后仍从同一帧起画：24–90 fps，编辑器截断或四舍五入到厘秒都一样（issue #1）", not off, off[:5])
     check("花括号不会被当成覆盖标签", "{" not in export.ass_text("a{b}c"))
 
 
@@ -705,7 +775,7 @@ def t_overlay_style() -> None:
     evs = [ev(0, [100, 900, 700, 930], region=0), ev(1, [100, 940, 400, 970], region=0),
            ev(2, [10, 10, 60, 30], region=1, text="HP"), ev(3, [100, 860, 200, 890], region=1, flags=["nameplate"], text="名前"),
            ev(4, [800, 500, 900, 530], region=1, text="UI", flags=["ui_footprint"])]
-    doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+    doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
            "provenance": {"main_track": "r00"},
            "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}},
                        {"index": 1, "align": "center", "align_how": {"by": "none"}}],
@@ -716,7 +786,7 @@ def t_overlay_style() -> None:
                       {"id": "r01", "kind": "region", "region": 1, "srt": "b.srt", "ui_lines": ["HP"],
                        "cues": [{"id": "r01c0", "t_start": 0, "t_end": 9, "events": [2, 3, 4]}]},
                       {"id": "np", "kind": "nameplate", "region": -1, "srt": "n.srt", "ui_lines": [],
-                       "cues": [{"id": "npc0", "t_start": 0, "t_end": 9, "events": [3]}]}]}
+                       "cues": [{"id": "npc0", "t_start": 0, "t_end": 9, "events": [3]}]}]})
     tracksio.validate(doc)
     all_it, main_it = OV.tracks_items(doc, "all"), OV.tracks_items(doc, "main")
     check("tracks·全部：每个事件只出一条（segment 模式下跨 cue 的不重画），UI 按那条轨的 ui_lines + 全局框位标",
@@ -726,8 +796,8 @@ def t_overlay_style() -> None:
           and all_it[3].kind == "name" and all_it[0].align == "left" and all_it[0].cue == "r00c0")
     check("tracks·主轨：主轨（cue_lines，UI 已剔）+ 名牌轨，按事件 id 去重",
           [it.events[0]["id"] for it in main_it] == [0, 1, 3])
-    doc_band = {**doc, "provenance": {"main_track": "main"},
-                "tracks": doc["tracks"] + [{"id": "main", "kind": "main", "regions": [0, 1], "srt": "m.srt", "ui_lines": ["HP"],
+    doc_band = {**doc, "provenance": {"main_track": "main"}, "events": [{**e, "flags": [*e["flags"], "main"]} if e["id"] <= 4 else e for e in doc["events"]],
+                "tracks": [t for t in doc["tracks"] if t["kind"] != "main"] + [{"id": "main", "kind": "main", "seed": 0, "band": {"cy": .85, "h": .04, "x0": .1, "x1": .9, "y0": .8, "y1": .9, "n_core": 1}, "srt": "m.srt", "ui_lines": ["HP"],
                                             "cues": [{"id": "mc0", "t_start": 0, "t_end": 9, "events": [0, 1, 2, 3, 4]}]}]}
     band_it = OV.tracks_items(doc_band, "main")
     check("tracks·主轨：名牌所在区域并进了主轨时也只画一次；UI 按主轨自己的判定剔；同一条 cue 的两行合成一个句条目（名牌照旧单独一条）",
@@ -784,34 +854,30 @@ def t_overlay_style() -> None:
             {"_meta": {"width": 1000, "height": 1000, "sample_fps": 2, "video": "synthetic", "src_fps": 30.0, "frame_key": "t_us",
                        "config": {"refine_fused": True}, "edge": {"on": 3}}}, *rows2]), encoding="utf-8")
 
-        def build(stub, export_fails=False):
+        def build(stub):
             tp2.write_text("{}", encoding="utf-8")                  # 上一轮的产物
             msg = ""
             with _patch.object(RBm, "refine_tracks", stub), contextlib.redirect_stdout(io.StringIO()), \
-                    _patch.object(sys, "argv", ["build_tracks.py", str(obs2), "--outdir", str(d2), "--tag", "t"]), \
-                    contextlib.ExitStack() as st:
-                if export_fails:
-                    def denied(*a, **k):
-                        raise PermissionError("SRT 被占用")
-                    st.enter_context(_patch.object(export, "export_srt", denied))
+                    _patch.object(sys, "argv", ["build_tracks.py", str(obs2), "--outdir", str(d2), "--tag", "t"]):
                 try:
                     BT.main()
-                except (SystemExit, PermissionError) as exc:
+                except SystemExit as exc:
                     msg = str(exc)
             return msg
 
         def stub(data, **kw):
             for ev in [*data["events"], *(c for tr in data["tracks"] for c in tr["cues"])]:
-                ev["t_end"] += 1000                                   # 帧级时刻：SRT 重出之后看得出来
+                ev["t_end"] += 10_000                                 # 帧级时刻：SRT 重出之后看得出来（SRT 只写到厘秒）
             data["text_effect"] = {"samples": 0}
             data["boundary_refined"] = {"runs": 1, "decoder": "obs"}
             return {"runs": 1, "moved": 1, "mean_start": 0.0, "mean_end": 0.0, "how": {}}
         build(stub)
         back = tracksio.load(tp2) if tp2.is_file() else {}
-        srts = sorted(d2.glob("t-*.srt"))
-        check("建轨 --refine auto 正路径：tracks.json 带 boundary_refined（decoder=obs）、SRT 是结算后的时刻、不另存 -tracks-refined.json",
-              back.get("boundary_refined", {}).get("decoder") == "obs" and srts
-              and all(p.read_text(encoding="utf-8").split("\n")[1].endswith(",001") for p in srts)
+        built_srts = sorted(d2.rglob("*.srt"))
+        cues_r = [c for tr in back.get("tracks", []) for c in tracksio.track_cues(back, tr)]
+        check("建轨 --refine auto 正路径：tracks.json 带 boundary_refined（decoder=obs）、投影出的 SRT 是结算后的时刻、不写 SRT、不另存 -tracks-refined.json",
+              back.get("boundary_refined", {}).get("decoder") == "obs" and cues_r and not built_srts
+              and all(round(c.end * 1000) % 1000 == 10 for c in cues_r)
               and not list(d2.glob("*-refined*")), (sorted(p.name for p in d2.iterdir()), back.get("boundary_refined")))
 
         def boom(data, **kw):
@@ -819,9 +885,6 @@ def t_overlay_style() -> None:
         msg = build(boom)
         check("建轨 --refine auto 结算失败：不留 tracks.json（上一轮的也删了，免得被当缓存复用），报错指向 --refine off",
               not tp2.exists() and "--refine off" in msg, msg)
-        msg = build(stub, export_fails=True)
-        check("建轨 --refine auto 结算成功、重出 SRT 失败：同样不留 tracks.json（不配着采样级或写了一半的 SRT 被复用）",
-              not tp2.exists() and "占用" in msg, msg)
 
         # SRT 起点口径（原来回抠 CLI 的 --srt-only --srt-start full）挪进导出：另存 -full，不覆盖默认那份
         tp3 = d2 / "e" / "t-tracks.json"
@@ -1007,6 +1070,10 @@ def t_overlay_style() -> None:
     check("效果·没回抠：采样级全字出现离首字 ≥ 2 个采样间隔才逐字显出（多读两个字骗出来的一个间隔不算）",
           OV.effect_times(item(t_full_sampled=1_000_000), raw, fr)[0] == 1_000_000
           and OV.effect_times(item(t_full_sampled=500_000), raw, fr)[0] == 0)
+    from dataclasses import replace as _rep
+    check("效果·匹配器按时间切开的一段（split）：事件的效果时刻是整个事件的，三种效果都不做",
+          OV.effect_times(_rep(item(t_full_sampled=1_000_000), split=True), raw, fr) == (0, 0, 0)
+          and OV.srt_start_full(_rep(item(t_full=2_000_000), split=True)) == 0 and OV.srt_start_full(item(t_full=2_000_000)) == 2_000_000)
     whole = ev(0, [370, 925, 1586, 965], t0=0, t1=17_500_000, t_full_sampled=1_000_000)
     frag = ev(1, [398, 927, 584, 963], t0=14_000_000, t1=14_500_000, t_full_sampled=14_000_000, text="なると")
     line2 = ev(2, [666, 963, 1238, 1001], t0=1_000_000, t1=17_500_000, t_full_sampled=1_500_000)
@@ -1015,7 +1082,7 @@ def t_overlay_style() -> None:
           "第二行框不在第一行里，照算",
           [e["id"] for e in OV.typing_events([whole, line2, frag])] == [0, 2]
           and OV.effect_times(it_frag, raw, fr)[0] == 1_500_000)
-    # 淡出的碎片判据要同时在屏（defaults.md 1.68）：hsr 1:46:16 那句在 6377.5 s 断了一下、6378.0 s 起重新读出，框落在早先那次里
+    # 淡出的碎片判据要同时在屏（defaults-log.md 1.68）：hsr 1:46:16 那句在 6377.5 s 断了一下、6378.0 s 起重新读出，框落在早先那次里
     early = ev(50, [504, 467, 1644, 494], t0=0, t1=900_000, t_full_sampled=0, t_full_end=880_000)
     again = ev(51, [504, 467, 1642, 494], t0=1_500_000, t1=10_000_000, t_full_sampled=1_500_000, t_full_end=10_000_000 - 10_000)
     it_again = OV.Item(0, 10_000_000, [early["box"]], ["あいう"], "line", events=[early, again])
@@ -1096,6 +1163,10 @@ def t_overlay_style() -> None:
           "不借早先那次已消失读数的 t_full_end（hsr 6376.75 s 画成 9 s 的淡出）",
           OV.effect_times(OV.Item(0, 9_750_000, [gone["box"]], ["一行"], "line", events=[gone, slid]), refined, fr)[2] == 0
           and OV.effect_times(two(ev(1, [0, 40, 100, 70], t0=0, t1=5_500_000, t_end_how="moving")), refined, fr)[2] == 0)
+    # 停着一跳拆开的前段（hop）整块跳走、清了 t_full_end：同条目里早先那次读数的 t_full_end 也不借
+    check("效果·成员里有跳走的（hop）：整条不做淡出，不借早先读数的 t_full_end",
+          OV.effect_times(OV.Item(0, 9_750_000, [gone["box"]], ["一行"], "line",
+                                  events=[gone, ev(1, [0, 0, 100, 30], t0=1_200_000, t1=9_750_000, t_end_how="hop")]), refined, fr)[2] == 0)
     check("效果·整段 instant 但离散度 > 1（判不清，gi-s2 回抠产物是 2.63）：按逐条的帧数门走，拿不准时跟着原文打字的节奏",
           OV.effect_times(item(t_full=1_000_000, t_full_how=ok), unclear, fr)[:2] == (1_000_000, 0)
           and OV.effect_times(item(t_full=40_000, t_full_how=ok), unclear, fr)[:2] == (0, 0))
@@ -1110,6 +1181,136 @@ def t_overlay_style() -> None:
     check("效果·在动的、名牌不做",
           OV.effect_times(moving, raw, fr) == (0, 0, 0)
           and OV.effect_times(replace(item(t_full_sampled=1_000_000), kind="name"), raw, fr) == (0, 0, 0))
+    # 半截读数的门（defaults-log.md 1.86，`tw_half=on`，只有 default_all / dev 打开）：主轨上的 UI 行、主轨外除 subtitle 以外的，
+    # 要每一行的中间读数读到过半截字才判打字机
+    lab = {**tw_ok, "regions": [{"index": 0, "label": "misc"}, {"index": 1, "label": "subtitle"}]}
+    first_how = {"first": "agree", "full": "agree"}
+
+    def off(tfs, how=first_how, text="あいう", flags=(), **kw):
+        e = ev(0, [0, 0, 100, 30], t0=0, t1=3_000_000, t_full=1_000_000, t_full_how=how, t_full_sampled=tfs, text=text, flags=flags)
+        return OV.Item(0, 3_000_000, [[0, 0, 100, 30]], [text], "line", events=[e], region=0, main=False, **kw)
+
+    def tw_of(it, d=lab, half=True):
+        return OV.effect_times(it, d, fr, half=half)[0]
+    check("效果·半截读数：主轨外（非 subtitle）的条目，首字可能挪过、采样级全字只晚一个采样间隔（第一票可能就读全了）不判打字机，按淡入走；"
+          "晚过一个间隔加一帧、或首字没挪过（first 是 none、clipped_start 保留首票）晚半个间隔就算读到过半截字，照打；"
+          "终稿只有 1 个内容字的没有半截；不开 tw_half 时照旧",
+          OV.effect_times(off(500_000), lab, fr, half=True)[:2] == (0, OV.FADE_IN_MAX_US)
+          and tw_of(off(1_000_000)) == 1_000_000
+          and tw_of(off(500_000, how={"first": "none", "full": "agree"})) == 1_000_000
+          and tw_of(off(500_000, flags=["clipped_start"])) == 1_000_000
+          and tw_of(off(1_000_000, text="X")) == 0
+          and tw_of(off(500_000), half=False) == 1_000_000)
+    e_two = ev(0, [0, 0, 100, 30], t0=0, t1=3_000_000, t_full_how=first_how, t_full_sampled=500_000)
+    check("效果·半截读数的阈值是保守推断（钉住边界）：两票恰好隔一个采样间隔、首字回抠后没挪（或挪不到一帧）也被挡——"
+          "和'首字挪了整整一个间隔、第一票已读全'在产物里分不开；没回抠的产物（无 text_effect）首票就是 t_start，晚半个间隔就算",
+          not OV.row_half([e_two], [], [0, 0, 100, 30], "あいう", lab)
+          and OV.row_half([{**e_two, "t_full_sampled": 500_000 + fr}], [], [0, 0, 100, 30], "あいう", lab)
+          and OV.row_half([e_two], [], [0, 0, 100, 30], "あいう", raw))
+    lead = lambda text, box=(0, 0, 60, 30), t0=-400_000: [[ev(9, list(box), t0=t0, t1=t0 + 400_000, text=text)]]  # noqa: E731
+    check("效果·半截读数：半截行要在这一行之前出现、顺着行过半落在这一行里、字按顺序落在这一行里且比它短；字对不上、一样长、"
+          "出现得比这一行晚、落在同一高度别处的都不算",
+          tw_of(off(500_000, half_leads=lead("あい"))) == 1_000_000
+          and tw_of(off(500_000, half_leads=lead("えお"))) == 0
+          and tw_of(off(500_000, half_leads=lead("あいう"))) == 0
+          and tw_of(off(500_000, half_leads=lead("あい", t0=100_000))) == 0
+          and tw_of(off(500_000, half_leads=lead("あい", box=(500, 0, 560, 30)))) == 0)
+    check("效果·半截读数：非 UI 的主轨条目、主轨外 subtitle 标签的（UI 行也算）、剧本译文不看这道门；主轨上的 UI 行看；"
+          "没有主轨的产物上条目都算在主轨上（Item.main 默认 True），只有 UI 行看",
+          tw_of(replace(off(500_000), main=True)) == 1_000_000
+          and tw_of(replace(off(500_000), region=1)) == 1_000_000
+          and tw_of(replace(off(500_000), region=1, ui=True)) == 1_000_000
+          and tw_of(replace(off(500_000), translated=True)) == 1_000_000
+          and tw_of(replace(off(500_000), main=True, ui=True)) == 0
+          and tw_of(replace(off(500_000), main=True, ui=False, region=0)) == 1_000_000)
+    # 一事件一条的（UI 行、跨 cue 常驻、matched 退回画的 OCR 原文）从 cue 的 partial 取半截行证据，起止不动
+    pe = [ev(0, [0, 0, 60, 30], t0=0, t1=400_000, text="あい"),
+          ev(1, [0, 0, 100, 30], t0=400_000, t1=3_000_000, text="あいう", t_full=1_400_000, t_full_how=first_how, t_full_sampled=900_000)]
+    pdoc = {**lab, "events": pe, "provenance": {},
+            "tracks": [{"id": "r00", "kind": "region", "region": 0, "ui_lines": ["あいう"],
+                        "cues": [{"id": "c0", "t_start": 0, "t_end": 3_000_000, "events": [0, 1], "hide": [0], "partial": [0]}]}]}
+    ui1 = [x for x in OV.tracks_items(pdoc, "all") if x.events[0]["id"] == 1][0]
+    check("效果·半截读数：一事件一条的条目（这里是 UI 行）挂上同一条 cue 里挨着它的半截行，只当证据、起止照旧；"
+          "matched 的 OCR 原文（per_event）同样挂",
+          ui1.ui and ui1.start_us == 400_000 and [[ld["id"] for ld in ls] for ls in ui1.half_leads] == [[0]]
+          and not ui1.row_leads and tw_of(ui1, pdoc) == 1_000_000 and tw_of(replace(ui1, half_leads=[[]]), pdoc) == 0
+          and [[ld["id"] for ld in ls] for x in OV.tracks_items(pdoc, "all", per_event=True) if x.events[0]["id"] == 1
+               for ls in x.half_leads] == [[0]])
+    held = off(500_000)
+    check("效果·半截读数：dev 的 why 写出不关门时 item_effects 会给的打字时长；typewriter=off、不开 tw_half 时不写",
+          "没读到半截字、不判打字机 1.00s" in OV.effect_why(held, lab, 0, OV.FADE_IN_MAX_US, 0, True, True)
+          and "半截" not in OV.effect_why(held, lab, 0, 0, 0, False, True)
+          and "半截" not in OV.effect_why(held, lab, 1_000_000, 0, 0, True, False)
+          and "半截" not in OV.effect_why(off(1_000_000), lab, 1_000_000, 0, 0, True, True))
+    e1 = ev(0, [0, 0, 100, 30], t0=0, t1=5_000_000, t_full=1_000_000, t_full_how=first_how, t_full_sampled=500_000, text="あいう")
+    e2 = ev(1, [0, 40, 100, 70], t0=1_000_000, t1=5_000_000, t_full=2_000_000, t_full_how=first_how, t_full_sampled=1_500_000, text="えおか")
+    ld2 = ev(2, [0, 40, 60, 70], t0=600_000, t1=1_000_000, text="えお")
+    rows2 = OV.Item(0, 5_000_000, [e1["box"], e2["box"]], ["あいう", "えおか"], "line", events=[e1, e2], region=0, main=False,
+                    row_events=[[e1], [e2]], row_leads=[[], [ld2]], half_leads=[[], [ld2]])
+    gated = lambda it: (OV.row_times(it, lab, fr, True, True), OV.item_effects(it, lab, fr, True, True, True)[0])  # noqa: E731
+    no2 = replace(rows2, half_leads=[[], []])
+    check("效果·半截读数·错峰起显：逐行时刻 rowt 和整条的 tw 同一道门，第一行没有证据不打字、第二行有半截行照打；"
+          "两行都没证据整条不打、也不在条目起点补淡入（逐行显字的淡入不看这道门），why 报的是不关门时逐行算出的 2.00 s",
+          gated(rows2) == ([(0, 0), (600, 2000)], 2_000_000) and gated(no2)[1] == 0
+          and OV.item_effects(no2, lab, fr, True, True, True)[1] == 0
+          and "不判打字机 2.00s" in OV.effect_why(no2, lab, 0, 0, 0, True, True), (gated(rows2), gated(no2)))
+    f1 = ev(0, [0, 0, 100, 30], t0=0, t1=5_000_000, t_full=1_500_000, t_full_how=first_how, t_full_sampled=500_000, text="あいう")
+    f2 = ev(1, [0, 40, 100, 70], t0=0, t1=5_000_000, t_full=1_000_000, t_full_how=first_how, t_full_sampled=1_000_000, text="えおか")
+    near = OV.Item(0, 5_000_000, [f1["box"], f2["box"]], ["あいう", "えおか"], "line", events=[f1, f2], region=0, main=False,
+                   row_events=[[f1], [f2]], row_leads=[[], []], half_leads=[[], []])
+    tw_near, _, _, rowt_near = OV.item_effects(near, lab, fr, True, True, True)
+    check("效果·半截读数·近同时起显：各行首字在一个采样间隔内、只有一行有证据时照写逐行时刻，没证据的那行不打字，"
+          "不让另一行的证据放行整条；why 写'没读到半截字的行不打字'；不开 tw_half 时照旧不写 rowt",
+          rowt_near == [(0, 0), (0, 1000)] and tw_near == 1_000_000
+          and "没读到半截字的行不打字（不关门 1.50s）" in OV.effect_why(near, lab, tw_near, 0, 0, True, True)
+          and OV.row_times(near, lab, fr) is None and OV.item_effects(near, lab, fr)[0] == 1_500_000,
+          (rowt_near, tw_near))
+    # 门逼出的逐行：留下的行打完的时刻（相对条目起点）不晚于不关门时整条打完的时刻——一行回抠（250 ms、没证据），
+    # 另一行只有采样级、晚 100 ms 起显、有证据（外审第 4 轮的边界）
+    h1 = ev(0, [0, 0, 100, 30], t0=0, t1=5_000_000, t_full=250_000, t_full_how=first_how, t_full_sampled=250_000, text="あいう")
+    h2 = ev(1, [0, 40, 100, 70], t0=100_000, t1=5_000_000, t_full_sampled=1_600_000, text="えおか")
+    late = OV.Item(0, 5_000_000, [h1["box"], h2["box"]], ["あいう", "えおか"], "line", events=[h1, h2], region=0, main=False,
+                   row_events=[[h1], [h2]], row_leads=[[], []], half_leads=[[], []])
+    whole_late = OV.effect_times(late, lab, fr)[0]
+    rt_late = OV.row_times(late, lab, fr, True, True)
+    check("效果·半截读数·门逼出的逐行：留下的行打完时刻不晚于不关门时整条打完的时刻（错开 100 ms 起显也一样）",
+          whole_late > 0 and rt_late is not None and all(b <= max(a, whole_late // 1000) for a, b in rt_late)
+          and rt_late[0] == (0, 0) and rt_late[1][1] > rt_late[1][0], (whole_late, rt_late))
+    g1 = ev(0, [0, 0, 100, 30], t0=0, t1=5_000_000, t_full=0, t_full_how=first_how, t_full_sampled=0, text="あいう")
+    g2 = ev(1, [0, 40, 100, 70], t0=3_000_000, t1=5_000_000, t_full=3_000_000, t_full_how=first_how, t_full_sampled=3_000_000, text="えおか")
+    stag2 = OV.Item(0, 5_000_000, [g1["box"], g2["box"]], ["あいう", "えおか"], "line", events=[g1, g2], region=0, main=False,
+                    row_events=[[g1], [g2]], row_leads=[[], []], half_leads=[[], []])
+    check("效果·半截读数·why：逐行显字的条目各行本来就不打字时（整条的 effect_times 会给出 3 s），why 不说拦了打字机（gi1 0:07:39 那种误报）",
+          OV.item_effects(stag2, lab, fr, True, True, False)[0] == 0 and OV.effect_times(stag2, lab, fr)[0] == 3_000_000
+          and "半截" not in OV.effect_why(stag2, lab, 0, 0, 0, True, True))
+    from unittest.mock import patch as _patch
+    from flowocr.output.presets import _overlay as OVP
+    from flowocr.output import timing_check as TC
+    seen = {}
+
+    def grab(document, output_dir, o3, suffix=""):
+        seen[suffix] = o3.get("tw_half")
+        raise RuntimeError("stop")
+    with _patch.object(OVP.script, "render_script", grab):
+        for pr in ("default", "default_all", "dev"):
+            raises(lambda: OVP.render({"schema": tracksio.SCHEMA}, Path("."), {"tw_half": "on", "plate_color": "off"}, pr), RuntimeError)
+    check("效果·半截读数：只有 default_all / dev 两个预设打开 tw_half，default（含 matched 默认可见组退回画的 OCR 原文）不开、用户给的也不收；"
+          "选项写错报错；时间疑点的复算命令把 tw_half 照抄出来",
+          seen == {"default": "off", "default_all": "on", "dev": "on"}
+          and OV.effect_modes({}) == (True, True, False) and OV.effect_modes({"tw_half": "on"}) == (True, True, True)
+          and raises(lambda: OV.effect_modes({"tw_half": "yes"}), ValueError) and "tw_half" in TC.OPTS, seen)
+    from flowocr.output.presets import script as SCP
+    got = {}
+
+    def grab2(document, output_dir, o):
+        got.update(o)
+        raise RuntimeError("stop")
+    with _patch.object(SCP.script, "render_script", grab2):
+        raises(lambda: SCP.render({"schema": tracksio.SCHEMA}, Path("."), {"tw_half": "on", "keep": "all"}), RuntimeError)
+    check("效果·半截读数：script 预设不收用户给的 tw_half（只由 default_all / dev 打开），别的选项照传", got == {"keep": "all"}, got)
+    check("效果·半截读数：半截行落在这一行里的比例按半截行自己的长度算（比这一行宽的读数框不放过）",
+          OV.lead_in([0, 0, 200, 30], [0, 0, 80, 30], "あい", "あい") == 0.4
+          and OV.lead_in([150, 0, 250, 30], [100, 0, 400, 30], "あい", "あいうえ") == 1.0)
 
 
 def t_script_fx() -> None:
@@ -1529,9 +1730,9 @@ def t_plate_grow() -> None:
             mev(2, [102, 927, 600, 969], 2_000_000, "さっさと飛び去っていった。"), mev(3, [160, 924, 250, 966], 1_000_000, "さと"),
             mev(4, b2, 500_000, "ぜんぜんちがう"), mev(5, [100, 1000, 600, 1040], 500_000, "さっさと飛び去っていった。")]
     mevs[0]["t_end"] = mevs[1]["t_end"] = 6_000_000
-    mdoc = {**doc, "events": mevs, "provenance": {"main_track": "r00"},
+    mdoc = with_main({**doc, "events": mevs, "provenance": {"main_track": "r00"},
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "cues": [{"id": "c0", "t_start": 500_000, "t_end": 6_000_000,
-                                                                              "events": [0, 1, 2, 3, 4, 5], "partial": [3, 2], "hide": [2, 3, 4, 5]}]}]}
+                                                                              "events": [0, 1, 2, 3, 4, 5], "partial": [3, 2], "hide": [2, 3, 4, 5]}]}]})
     m_it = {"layer": "body", "start_us": 1_000_000, "end_us": 6_000_000, "rows": [b1, b2], "events": [0, 1],
             "jp": "ゴクチョーは逃げるように、\\Nさっさと飛び去っていった。", "cn": "典狱长逃也似的飞走了。", "group": "dialogue", "fill": False,
             "block": [b1, b2], "block_src": ["ocr", "ocr"], "block_drawn_by": [None, None]}
@@ -1601,12 +1802,12 @@ def t_sentence_items() -> None:
            ev(4, [1500, 100, 1700, 130], 0, 6, "HP", ["ui_footprint"]),
            ev(5, r3, 0, 6.6, "とても遅く消える行"),                         # 比这一句晚 0.6 s 消失
            ev(6, [100, 1050, 400, 1090], 0, 20, "ずっと居る")]               # 挂在两条 cue 里
-    doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+    doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
            "provenance": {"main_track": "r00"}, "events": evs,
            "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}}],
            "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "a.srt", "ui_lines": [],
                        "cues": [{"id": "c0", "t_start": 0, "t_end": 6 * S, "events": [2, 0, 3, 1, 4, 5, 6], "hide": [3], "partial": [3]},
-                                {"id": "c1", "t_start": 6 * S, "t_end": 20 * S, "events": [2, 6]}]}]}
+                                {"id": "c1", "t_start": 6 * S, "t_end": 20 * S, "events": [2, 6]}]}]})
     tracksio.validate(doc)
     its = SC.tracks_items(doc, "main")
     body = [it for it in its if len(it.events) > 1]
@@ -1631,8 +1832,8 @@ def t_sentence_items() -> None:
     lead_it = [it for it in di if it.events[0]["id"] == 3]
     check("单独画的半截行只画到同一处那行出现之前（同一处同一刻不画两层）", lead_it and lead_it[0].end_us <= 5 * S,
           [(it.events[0]["id"], it.start_us, it.end_us) for it in di])
-    lone = {**doc, "tracks": [{**doc["tracks"][0], "cues": [{"id": "c0", "t_start": 0, "t_end": 6 * S, "events": [3, 6], "hide": [3], "partial": [3]},
-                                                            {"id": "c1", "t_start": 6 * S, "t_end": 20 * S, "events": [6]}]}]}
+    lone = with_main({**doc, "tracks": [{**doc["tracks"][0], "cues": [{"id": "c0", "t_start": 0, "t_end": 6 * S, "events": [3, 6], "hide": [3], "partial": [3]},
+                                                            {"id": "c1", "t_start": 6 * S, "t_end": 20 * S, "events": [6]}]}]}, fresh=True)
     check("一条 cue 里没有能成句的事件（都单独一条）时，它的半截行也照原样单独画，不丢",
           any(it.events[0]["id"] == 3 for it in SC.tracks_items(lone, "main")))
 
@@ -1724,20 +1925,20 @@ def t_default_srt() -> None:
     r1, r2 = [100, 900, 700, 940], [100, 950, 600, 990]
     evs = [ev(0, r1, 0, 5, "一行目のせりふ", t_full=int(1 * S)), ev(1, r2, 0.2, 5, "二行目のせりふ", t_full=int(2 * S)),
            ev(2, [100, 840, 300, 880], 0, 5, "名前", ["nameplate"]), ev(3, [1500, 50, 1600, 80], 0, 5, "HP", ["ui_footprint"])]
-    doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
-           "provenance": {"main_track": "r00", "main_srt": "t-region00-subtitle.srt"}, "events": evs,
+    doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+           "provenance": {"main_track": "r00"}, "events": evs,
            "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}}],
            "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "t-region00-subtitle.srt", "ui_lines": [],
-                       "cues": [{"id": "c0", "t_start": 0, "t_end": 5 * S, "events": [2, 0, 1, 3]}]}]}
+                       "cues": [{"id": "c0", "t_start": 0, "t_end": 5 * S, "events": [2, 0, 1, 3]}]}]})
     tracksio.validate(doc)
     items = SC.tracks_items(doc, "main")
     check("名牌 / UI 不出、句条目一条、几行按 SRT 换行", SC.srt_blocks(items) == [(0, 5 * S, ["一行目のせりふ", "二行目のせりふ"])],
           SC.srt_blocks(items))
     check("start=full：取正文行全字出现的最晚时刻、夹在条目里", SC.srt_blocks(items, start="full")[0][0] == 2 * S)
-    hdoc = {**doc, "provenance": {**doc["provenance"], "args": {"cue_join": "on"}},
+    hdoc = with_main({**doc, "provenance": {**doc["provenance"], "args": {"cue_join": "on"}},
             "events": evs + [ev(4, [100, 1000, 400, 1040], 0, 9, "ずっと居る称号")],
             "tracks": [{**doc["tracks"][0], "cues": [{"id": "c0", "t_start": 0, "t_end": 5 * S, "events": [2, 0, 1, 3, 4]},
-                                                     {"id": "c1", "t_start": 5 * S, "t_end": 9 * S, "events": [4]}]}]}
+                                                     {"id": "c1", "t_start": 5 * S, "t_end": 9 * S, "events": [4]}]}]}, fresh=True)
     hit = SC.tracks_items(hdoc, "main")
     check("跨句常驻（挂在几条 cue 里）的行：字幕稿照画、SRT 不出", any(it.spans and it.lines == ["ずっと居る称号"] for it in hit)
           and all("ずっと居る称号" not in b[2] for b in SC.srt_blocks(hit)), SC.srt_blocks(hit))
@@ -1796,12 +1997,12 @@ def t_srt_echo() -> None:
     evs = [{"id": i, "region": 0, "box": [100, 900, 700, 940], "t_start": i * 10 * S, "t_end": (i * 10 + 5) * S,
             "text": f"せりふ{i}", "flags": [], "conf": 0.9, "n_obs": 10} for i in range(len(forms))]
     evs.append({**evs[0], "id": 7, "box": [100, 800, 700, 840], "text": "せりふ5"})
-    doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
-           "provenance": {"main_track": "r00", "main_srt": "t-region00-subtitle.srt"}, "events": evs,
+    doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+           "provenance": {"main_track": "r00"}, "events": evs,
            "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}}],
            "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "t-region00-subtitle.srt", "ui_lines": [],
                        "cues": [{"id": f"c{i}", "t_start": i * 10 * S, "t_end": (i * 10 + 5) * S, "events": [i, 7] if i == 0 else [i]}
-                                for i in range(len(forms))]}]}
+                                for i in range(len(forms))]}]})
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         tp = d / "t-tracks.json"
@@ -1864,12 +2065,12 @@ def t_display_protocol() -> None:
            ev(2, 1, [800, 560, 1000, 600], 30, "せんたく2"), ev(3, 1, [1500, 100, 1700, 140], 40, "めにゅう3"),
            ev(4, 0, [100, 900, 700, 940], 10, "せりふ4"), ev(5, 0, [100, 900, 700, 940], 20, "ざつおん"),
            ev(6, 1, [1500, 50, 1600, 80], 60, "よそ6"), ev(7, 1, [1000, 300, 1200, 330], 70, "めんか7")]
-    doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
-           "provenance": {"main_track": "r00", "main_srt": "t-region00-subtitle.srt"}, "events": evs,
+    doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+           "provenance": {"main_track": "r00"}, "events": evs,
            "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}}, {"index": 1, "align": "center", "align_how": {"by": "none"}}],
            "tracks": [{"id": f"r0{r}", "kind": "region", "region": r, "srt": f"t-region0{r}.srt", "ui_lines": [],
                        "cues": [{"id": f"r0{r}c{e['id']}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [e["id"]]}
-                                for e in evs if e["region"] == r]} for r in (0, 1)]}
+                                for e in evs if e["region"] == r]} for r in (0, 1)]})
 
     def claim(k, group, cn=True, fill=False):
         return {"key": f"k{k}", "jp": f"台詞{k}", "cn": f"台词{k}" if cn else None, "group": group, "fill": fill}
@@ -2116,6 +2317,232 @@ def t_plate_grow_modes() -> None:
         calls = next(iter(ts_m.fx.values())).CALLS
         check("扩展效果的 tags 挂点：切成两块的一行，底板上调两次、两块都带它改的东西",
               calls == [0, 0] and all("\\blur1" in p for p in plates(mk, "r0")), (calls, plates(mk, "r0")))
+
+
+def t_scroll() -> None:
+    """在动的条目的排字基准与横滚（文字效果计划第 3 步）：`script.path_rect` 取轨迹上的框（最后一个整个在画面里的；没有就露出最多的），
+    在动的不往画面里推（`layout.axes_in_screen`）；横滚的源行带 `scroll`（条带）、左对齐，阶段 4 的底板不动、盖住条带，字沿轨迹走、横向裁到条带里；
+    `restore` 逐字节还原。"""
+    print("横滚与在动条目的排字基准")
+    import re
+
+    from flowocr import placeholders as PH
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from flowocr.output import export
+    from flowocr.output import layout as LY
+    from flowocr.output import script as SC
+    from flowocr.typeset import assfile as AF
+    from flowocr.typeset import core as TS
+
+    W, H = 1920, 1080
+    inside = [[0, [-300, 100, 500, 140]], [1, [600, 100, 1400, 140]], [2, [700, 100, 1500, 140]], [3, [1500, 100, 2300, 140]]]
+    wide = [[0, [-900, 100, 1300, 140]], [1, [-100, 100, 2100, 140]], [2, [0, 100, 2200, 140]]]
+    check("排字框：取最后一个整个在画面里的轨迹框；都伸出画面时取露出最多的（一样多取靠后的）",
+          SC.path_rect(inside, W, H) == [700, 100, 1500, 140] and SC.path_rect(wide, W, H) == [0, 100, 2200, 140],
+          (SC.path_rect(inside, W, H), SC.path_rect(wide, W, H)))
+    rows = [[-100, 100, 2100, 140]]
+    check("在动的不往画面里推：比屏宽的字中心留在框中心（不在动的照旧推回画面）",
+          LY.axes_in_screen(rows, [2200.0], "center", False, W, moving=True) == [1000.0]
+          and LY.axes_in_screen(rows, [2200.0], "center", False, W) != [1000.0])
+    check("只有轨迹伸出画面的才算不推（leaves_screen）：整条轨迹都在画面里的在动条目照旧推",
+          LY.leaves_screen(inside, W) and LY.leaves_screen(wide, W) and not LY.leaves_screen(inside[1:3], W)
+          and not LY.leaves_screen(None, W))
+
+    doc = {"size": [W, H], "frame_us": 500_000, "meta": {"src_fps": 30.0}, "events": [], "tracks": [], "regions": []}
+    # 中间那个点不在整厘秒上（29.97 fps 的采样时刻）：段间接缝照各自取整会空出一厘秒
+    path = [[0, [1300, 900, 2300, 940]], [1_002_000, [800, 900, 1800, 940]], [2_000_000, [300, 900, 1300, 940]]]
+    band = [300, 900, 1300, 940]                       # 比屏窄的条带（ticker）：字只在这一段里看得见
+    ev = {"id": 0, "box": band, "t_start": 0, "t_end": 2_000_000, "region": 0, "text": "滚动的字幕条", "flags": ["moving", "scrolling", "marquee"]}
+    it = SC.Item(0, 2_000_000, [SC.path_rect(path, W, H)], [ev["text"]], "line", events=[ev], region=0,
+                 align="left", boxes=path, band=band)
+    with tempfile.TemporaryDirectory() as td, patch.object(export, "ink_widths", fake_widths):
+        d = Path(td)
+        SC.export_script(d / "s.script.ass", [it], doc)
+        text = (d / "s.script.ass").read_text(encoding="utf-8")
+        line = next(ln for ln in text.splitlines() if ln.startswith("Dialogue"))
+        check("阶段 3：横滚的源行带 scroll（条带）和 path、左对齐（\\an4）",
+              ";scroll=300 900 1300 940;" in line and ";path=" in line and "\\an4" in line, line)
+        ts = TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(()))
+        out = AF.loads(text)
+        ts.run(out)
+        gen = [ln for ln in out.dumps().splitlines() if _gen(ln)]
+        plates = [ln for ln in gen if "\\p1" in ln]
+        texts = [ln for ln in gen if "\\p1" not in ln]
+        times = [ln.split(",")[1:3] for ln in texts]
+        check("阶段 4：底板不动、整条只出一条（\\pos、没有 \\move，时长同源行），盖住条带",
+              len(plates) == 1 and "\\pos(" in plates[0] and "\\move(" not in plates[0]
+              and plates[0].split(",")[1:3] == ["0:00:00.00", "0:00:02.00"], plates)
+        check("阶段 4：字按轨迹逐段 \\move、横向裁到条带里（\\clip 是条带的左右沿、整屏高）",
+              len(texts) == 2 and all("\\move(" in ln and "\\clip(300,0,1300,1080)" in ln for ln in texts), texts)
+        check("阶段 4：采样时刻不在整厘秒上，相邻两段写进 ASS 的时间首尾相接（前段终点 = 后段起点 1.00），没有空出的一厘秒",
+              times == [["0:00:00.00", "0:00:01.00"], ["0:00:01.00", "0:00:02.00"]], times)
+        x0 = [float(re.search(r"\\move\(([^,]*)", ln)[1]) for ln in texts]
+        check("阶段 4：原文重画也按进度比例滚：首段从轨迹首点的左沿起（字宽和原文不同，后面的位移按比例缩放）",
+              x0[0] == 1300 and x0[1] != 1300, x0)
+        TS.restore(out)
+        check("restore 逐字节还原带 scroll 的字幕稿", out.dumps() == text)
+
+        def x0_of(boxes):                     # 阶段 3 预览的 \move 起点：贴着右边、比原文宽的在动译文推没推回画面
+            got = SC.Item(0, 1_000_000, [SC.path_rect(boxes, W, H)], ["很长很长很长很长很长的一句译文"], "choice", region=1,
+                          align="center", boxes=boxes, translated=True)    # 选项：不走正文排法（`body_text` 的 block_axes 一直推）
+            SC.export_script(d / "m.script.ass", [got], doc)
+            mt = (d / "m.script.ass").read_text(encoding="utf-8")
+            mo = AF.loads(mt)
+            TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(())).run(mo)
+            s3 = next(ln for ln in mt.splitlines() if ln.startswith("Dialogue"))
+            s4 = next(ln for ln in mo.dumps().splitlines() if _gen(ln) and "\\p1" not in ln)
+            return [float(re.search(r"\\move\(([^,]*)", ln)[1]) for ln in (s3, s4)]
+        near = x0_of([[0, [1650, 500, 1850, 540]], [1_000_000, [1700, 500, 1900, 540]]])
+        away = x0_of([[0, [1650, 500, 1850, 540]], [1_000_000, [1800, 500, 2000, 540]]])
+        check("开关全关、整条轨迹都在画面里的在动译文（选项）比原文宽：阶段 3、4 都照旧推回画面；轨迹伸出画面的不推（锚轴留在框中心）",
+              near[0] < 1750 and away[0] == 1750 and near[1] < away[1] - 50, (near, away))
+
+        # D3：译文按原文的进度比例滚
+        full = [[0, [1300, 900, 3300, 940]], [1_000_000, [300, 900, 2300, 940]], [2_000_000, [-1700, 900, 300, 940]]]
+        to = LY.scroll_map(full, band, 500)
+        check("D3：整次横滚的译文（宽 500）和原文同一刻从条带右沿进、同一刻滑完左沿，中间按进度比例",
+              to(full[0][1])[0] == 1300 and to(full[-1][1])[2] == 300 and to(full[1][1])[0] == 1300 - 0.5 * 1000, [to(b) for _, b in full])
+        slide = {**ev, "box": [300, 900, 1300, 940], "flags": ["moving", "scrolling"],
+                 "boxes": [[0, [400, 900, 1400, 940]], [1_000_000, [300, 900, 1300, 940]]]}
+        reads = {**ev, "box": [153, 559, 341, 573], "flags": ["moving", "scrolling"],                    # zzz 聊天栏：读数框时宽时窄，最后一次读得窄，轨迹宽的中位比 box 宽
+                 "boxes": [[0, [57, 684, 340, 699]], [500_000, [57, 652, 341, 667]], [1_000_000, [151, 621, 341, 635]],
+                           [1_500_000, [57, 590, 341, 605]], [2_000_000, [153, 559, 341, 573]]]}
+        check("横滚的条带只给横滚拼接拼出来的（带 `marquee`）；原有滑动判定只打 scrolling（轨迹是读数框）的照普通在动的字画",
+              SC.scroll_band({**ev, "boxes": full}) == band and SC.scroll_band(slide) is None and SC.scroll_band(reads) is None
+              and SC.scroll_band({**ev, "boxes": full, "flags": ["moving"]}) is None)
+        right = [[0, [-700, 900, 300, 940]], [2_000_000, [1300, 900, 2300, 940]]]
+        tr = LY.scroll_map(right, band, 500)
+        check("D3：往右滚的按右沿算：译文同一刻从条带左沿进、同一刻滑出右沿",
+              tr(right[0][1])[2] == 300 and tr(right[-1][1])[0] == 1300, [tr(b) for _, b in right])
+        mid = [[0, [800, 900, 1800, 940]], [1_000_000, [300, 900, 1300, 940]], [2_000_000, [-700, 900, 300, 940]]]
+        tm = LY.scroll_map(mid, band, 500)
+        check("D3：轨迹从条带中间开始（切片开头已在滚、D2 强切的后段）也按进度比例：首点进度 25% 画在 25%，末点和原文同一刻滑完",
+              tm(mid[0][1])[0] == 1300 - 0.25 * 1500 and tm(mid[-1][1])[2] == 300, [tm(b) for _, b in mid])
+        tdoc = {**doc, "events": [{**ev, "boxes": full}]}
+        got = SC._project_one({"layer": "body", "events": [0], "start_us": 0, "end_us": 2_000_000, "rows": [band],
+                               "cn": "很长很长的一句译文"}, tdoc, "cn", None, {}, PH.Marks())
+        check("matched 的正文挂着一条横滚事件：一整行、左对齐，带轨迹和条带，不按正文整块摆",
+              got is not None and got.band == band and got.boxes == full and got.align == "left" and got.lines == ["很长很长的一句译文"]
+              and not SC.body_text(got), got)
+        SC.export_script(d / "t.script.ass", [got], tdoc)
+        ttext = (d / "t.script.ass").read_text(encoding="utf-8")
+        out = AF.loads(ttext)
+        TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(())).run(out)
+        tt = [ln for ln in out.dumps().splitlines() if _gen(ln) and "\\p1" not in ln]
+        mv = [[float(v) for v in re.search(r"\\move\(([^)]*)\)", ln)[1].split(",")[:4]] for ln in tt]
+        check("阶段 4 的译文：首段从条带右沿起滚，两段的位移比同原文（1:2），整段字裁到条带里",
+              len(mv) == 2 and mv[0][0] == 1300 and abs(2 * (mv[0][2] - mv[0][0]) - (mv[1][2] - mv[1][0])) <= 2
+              and mv[0][2] != 300 and all("\\clip(300,0,1300,1080)" in ln for ln in tt), (tt, mv))
+        assert ttext.count("很长很长的一句译文") == 1
+        out = AF.loads(ttext.replace("很长很长的一句译文", "很长很长的\\N一句译文"))      # 人在字幕稿里给横滚的行加了换行
+        ts = TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(()))
+        ts.run(out)
+        tt = [re.sub(r"\{[^}]*\}", "", ln.split(",", 9)[9]) for ln in out.dumps().splitlines() if _gen(ln) and "\\p1" not in ln]
+        check("横滚的行人加了换行：并成一行照样滚，后面的字不丢，记一条说明",
+              tt and all(t == "很长很长的一句译文" for t in tt) and any("并成一行" in n for _, n in ts.notes), (tt, ts.notes))
+
+
+def t_body_motion() -> None:
+    """matched 的正文 / extra 条目随在动的字挪（`script.body_motion`）：事件都在动、各行位移一致的，按带头事件相对事件框的位移挪——
+    一直在动的整块跟着轨迹走（轨迹点 = 原文整块第一行 + 位移，阶段 4 逐段 `\\move`），大部分时间停在一处的静止平移到停留处（照常做效果）；
+    只有部分行在动、各行位移不一致、晃动不到半行、事件框不在自己轨迹上的照旧画在事件框上。"""
+    print("matched 正文随在动的字挪")
+    import re
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from flowocr import placeholders as PH
+    from flowocr.output import export
+    from flowocr.output import script as SC
+    from flowocr.typeset import assfile as AF
+    from flowocr.typeset import core as TS
+
+    W, H = 1920, 1080
+    # 两行的头顶气泡随镜头从左下滑到右上：事件框是轨迹的最后一个点
+    e0 = {"id": 0, "region": 3, "t_start": 0, "t_end": 1_000_000, "text": "甲乙丙丁戊", "flags": ["moving"], "box": [500, 100, 800, 120],
+          "boxes": [[0, [300, 140, 600, 160]], [500_000, [400, 120, 700, 140]], [1_000_000, [500, 100, 800, 120]]]}
+    e1 = {"id": 1, "region": 3, "t_start": 0, "t_end": 1_000_000, "text": "己庚", "flags": ["moving"], "box": [500, 122, 620, 142],
+          "boxes": [[0, [301, 162, 421, 182]], [1_000_000, [500, 122, 620, 142]]]}
+    block = [[500, 100, 800, 120], [500, 122, 620, 142]]
+    d, got = SC.body_motion([e0, e1], block, 0, 1_000_000)
+    check("一直在动、位移一致：跟着走，轨迹 = 原文整块第一行 + 带头事件（轨迹点最多）相对事件框的位移",
+          d is None and got == [[0, [300, 140, 600, 160]], [500_000, [400, 120, 700, 140]], [1_000_000, [500, 100, 800, 120]]], (d, got))
+    off = {**e1, "boxes": [[0, [480, 140, 600, 160]], [1_000_000, [500, 122, 620, 142]]]}        # 第二行几乎没横移：两行位移差 180 px
+    still = {k: v for k, v in e1.items() if k != "boxes"}
+    shake = {**e0, "boxes": [[0, [492, 104, 792, 124]], [1_000_000, [500, 100, 800, 120]]]}        # 晃 8 px，行高 20 px
+    virt = {**e0, "box": [450, 100, 900, 120]}                                                       # 事件框不是轨迹上的点（并集 / 虚框）
+    crop = {**e0, "box": [700, 100, 800, 120], "boxes": [[0, [300, 140, 800, 160]], [1_000_000, [700, 100, 800, 120]]]}   # 最后一次读残（左边被裁）
+    none = (None, None)
+    check("各行位移不一致、有一行不动、晃不到半个行高、事件框不在轨迹上、框大小变了：都不挪",
+          SC.body_motion([e0, off], block, 0, 1_000_000) == none and SC.body_motion([e0, still], block, 0, 1_000_000) == none
+          and SC.body_motion([shake], block[:1], 0, 1_000_000) == none and SC.body_motion([virt], block[:1], 0, 1_000_000) == none
+          and SC.body_motion([crop], [crop["box"]], 0, 1_000_000) == none)
+    check("只看条目时段里的：条目在镜头停下之后才开始的不挪",
+          SC.body_motion([e0, e1], block, 1_000_000, 2_000_000) == none)
+    # 视觉小说对白：停了 9.5 s，对话框收起时最后一个读数上移 13 px（事件框是那个点）
+    dwell = {**e0, "boxes": [[0, [500, 113, 800, 133]], [9_500_000, [500, 113, 800, 133]], [10_000_000, [500, 100, 800, 120]]]}
+    check("大部分时间停在一处：静止平移到停留处，不跟着走",
+          SC.body_motion([dwell], block[:1], 0, 10_000_000) == ((0.0, 13.0), None), SC.body_motion([dwell], block[:1], 0, 10_000_000))
+    # 聊天选项入场：第一个读数在滑动途中（右 30 px、行高 20 px），之后停住；停留不到八成，但离停留处不到两行
+    slide = {**e0, "boxes": [[0, [530, 100, 830, 120]], [500_000, [500, 100, 800, 120]], [1_000_000, [500, 100, 800, 120]]]}
+    check("一直在动但离停留处不到两个行高：不跟着走（停留处就是事件框，不挪）",
+          SC.body_motion([slide], block[:1], 0, 1_000_000) == none, SC.body_motion([slide], block[:1], 0, 1_000_000))
+    # 列表上移一格：前一半停在上面 30 px、后一半停在事件框（行高 20 px）——两处各停一会儿，停留处取读到过的位置，不取两处中间
+    step = {**e0, "boxes": [[0, [500, 70, 800, 90]], [400_000, [500, 70, 800, 90]], [500_000, [500, 100, 800, 120]], [1_000_000, [500, 100, 800, 120]]]}
+    check("前后两段各停一会儿、离得不到两行：停留处取读到过的位置（这里是事件框，不挪），不取两处中间",
+          SC.body_motion([step], block[:1], 0, 1_000_000) == none, SC.body_motion([step], block[:1], 0, 1_000_000))
+
+    doc = {"size": [W, H], "frame_us": 500_000, "meta": {"src_fps": 30.0}, "events": [e0, e1], "tracks": [], "regions": []}
+    it = {"layer": "body", "events": [0, 1], "start_us": 0, "end_us": 1_000_000, "rows": block, "block": block, "block_src": ["ocr", "ocr"],
+          "cn": "一二三四五\n六七"}
+    item = SC._project_one(it, doc, "cn", None, {}, PH.Marks(), textbox={"3": {"valign": "top", "align": "left"}})
+    check("_project_one：正文条目带上轨迹（Item.boxes），仍按正文整块摆", item.boxes == got and SC.body_text(item), item)
+    item_still = SC._project_one({**it, "events": [0]}, {**doc, "events": [shake]}, "cn", None, {}, PH.Marks())
+    check("_project_one：晃不到半行的照旧没有轨迹、画在事件框上", item_still.boxes is None and item_still.rows == block)
+    item_dw = SC._project_one({**it, "events": [0], "end_us": 10_000_000, "rows": block[:1], "block": block[:1], "block_src": ["ocr"]},
+                              {**doc, "events": [dwell]}, "cn", None, {}, PH.Marks())
+    check("_project_one：停在一处的行框、整块、事件框一起平移、没有轨迹（照常做效果）；产物里的事件不动",
+          item_dw.boxes is None and item_dw.rows == [[500, 113, 800, 133]] and item_dw.block == [[500, 113, 800, 133]]
+          and item_dw.events[0]["box"] == [500, 113, 800, 133] and dwell["box"] == [500, 100, 800, 120], item_dw)
+    with tempfile.TemporaryDirectory() as td, patch.object(export, "ink_widths", fake_widths):
+        p = Path(td) / "b.script.ass"
+        SC.export_script(p, [item], doc)
+        text = p.read_text(encoding="utf-8")
+        line = next(ln for ln in text.splitlines() if ln.startswith("Dialogue"))
+        check("阶段 3：源行写 path、box 是原文整块，预览 \\move 的终点就是静止位置（基准是整块第一行）",
+              ";path=0:300 140 600 160|" in line and ";box=500 100 800 120|500 122 620 142;" in line and "\\move(" in line
+              and ";tw=" not in line, line)
+        out = AF.loads(text)
+        TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(())).run(out)
+        texts = [ln for ln in out.dumps().splitlines() if _gen(ln) and "\\p1" not in ln]
+        mv = [[float(v) for v in re.search(r"\\move\(([^)]*)\)", ln)[1].split(",")[:4]] for ln in texts if "\\move(" in ln]
+        first = [m for m, ln in zip(mv, texts) if ln.split(",")[1] == "0:00:00.00"]
+        check("阶段 4：两行字都按轨迹逐段 \\move，首段从静止位置平移 (−200, +40) 起、平移 (+100, −20)",
+              len(first) == 2 and all(m[2] - m[0] == 100 and m[3] - m[1] == -20 for m in first), (texts, mv))
+
+        # 回抠把起点量到首个轨迹点之前（字在首票前 0.3 s 就出现了）、只读到了第 2 行（行框 ≠ 原文整块）：
+        # 阶段 4 开头那 0.3 s 停在首点画，不漏；预览 \move 的终点仍以原文整块第一行为基准
+        late0 = {**e0, "boxes": [[300_000, [300, 140, 600, 160]], [650_000, [400, 120, 700, 140]], [1_000_000, [500, 100, 800, 120]]]}
+        late1 = {**e1, "boxes": [[300_000, [301, 162, 421, 182]], [1_000_000, [500, 122, 620, 142]]]}
+        it_l = {**it, "rows": block[1:], "block_src": ["synth", "ocr"]}
+        item_l = SC._project_one(it_l, {**doc, "events": [late0, late1]}, "cn", None, {}, PH.Marks(),
+                                 textbox={"3": {"valign": "top", "align": "left"}})
+        p2 = Path(td) / "late.script.ass"
+        SC.export_script(p2, [item_l, replace(item_l, boxes=None)], doc)
+        src = [ln for ln in p2.read_text(encoding="utf-8").splitlines() if ln.startswith("Dialogue")]
+        mv_end = [float(v) for v in re.search(r"\\move\(([^)]*)\)", src[0])[1].split(",")[2:4]]
+        pos = [float(v) for v in re.search(r"\\pos\(([^)]*)\)", src[1])[1].split(",")]
+        check("预览：行框缺首行时 \\move 的终点仍是静止画的位置（基准取原文整块第一行，不取行框第一行）",
+              item_l.boxes and item_l.boxes[0][0] == 300_000 and mv_end == pos, (src, item_l.boxes))
+        p3 = Path(td) / "late-only.script.ass"
+        SC.export_script(p3, [item_l], doc)
+        out2 = AF.loads(p3.read_text(encoding="utf-8"))
+        TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(())).run(out2)
+        starts = sorted({ln.split(",")[1] for ln in out2.dumps().splitlines() if _gen(ln) and "\\p1" not in ln})
+        check("阶段 4：条目起点早于首个轨迹点时，开头那一截照样画（从 0:00:00.00 起，不从首点 0.30 s 起）",
+              starts[:1] == ["0:00:00.00"], starts)
 
 
 def t_plate_pad() -> None:
@@ -2552,6 +2979,7 @@ def t_plate_color() -> None:
     import numpy as np
 
     from flowocr import provenance
+    from flowocr import timeaxis as TA
     from flowocr.artifacts import tracksio
     from flowocr.output import export
     from flowocr.output import script as SC
@@ -2588,12 +3016,12 @@ def t_plate_color() -> None:
                         "-c:v", "ffv1", "-pix_fmt", "bgr0", str(vid)], check=True)
         boxes = {0: [60, 150, 260, 180], 1: [380, 150, 580, 180], 2: [220, 60, 420, 90], 3: [60, 250, 260, 280]}
         evs = [ev(0, boxes[0], 0, 2.5), ev(1, boxes[1], 0, 2.5), ev(2, boxes[2], 0, 2.5), ev(3, boxes[3], 2.6, 2.8)]
-        doc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [640, 360],
+        doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [640, 360],
                "provenance": {"main_track": "r00", "video": provenance.portable(vid)}, "events": evs,
                "regions": [{"index": i, "align": "center", "align_how": {"by": "stats"}} for i in range(4)],
                "tracks": [{"id": f"r{i:02d}", "kind": "region", "region": i, "srt": f"{i}.srt", "ui_lines": [],
                            "cues": [{"id": f"c{i}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [i]}]}
-                          for i, e in enumerate(evs)]}
+                          for i, e in enumerate(evs)]})
         tracksio.validate(doc)
         with contextlib.redirect_stdout(io.StringIO()):
             draft, *_ = SC.render_script(doc, d, {"keep": "all"})
@@ -2764,8 +3192,8 @@ def t_plate_color() -> None:
                         "-c:a", "flac", str(va)], check=True)
         afin, ats = run(late, video=str(va))
         check("音轨比画面长：时长按视频流算，落在音轨尾巴上的行留近黑并提示，不报解码错",
-              abs(PC.duration(str(va)) - 3.0) < 0.05 and any("没取到样" in n for _, n in ats.notes)
-              and cells(afin) == got, (PC.duration(str(va)), ats.notes))
+              abs(TA.duration(str(va)) - 3.0) < 0.05 and any("没取到样" in n for _, n in ats.notes)
+              and cells(afin) == got, (TA.duration(str(va)), ats.notes))
 
         check("NVDEC 试解：ffv1 解不了，返回 False（整趟软解），不抛", PC.hw_works(str(vid), 0.0, 640, 360) is False)
         v264 = d / "v.mp4"
@@ -2777,6 +3205,68 @@ def t_plate_color() -> None:
                   len(soft) == len(hard) == 10 and all((a == b).all() for a, b in zip(soft, hard)), (len(soft), len(hard)))
         else:
             print("  SKIP  这台机器开不了 NVDEC，不核两条路逐字节相同")
+
+
+def t_plate_color_offset() -> None:
+    """底板取色在起点不为 0 的源上（mkv 的 start_time 2 s、mpegts 约 1.4 s）：取的帧和起点为 0 的同一份画面逐帧相同、时刻相同
+    （时刻是减过容器 start_time 的相对秒，和阶段 1 的 t_us 一把尺）；mpegts 上 seek 落晚（落到下一个关键帧）时往前退、照样取对；
+    视频结尾按相对时间算（mkv 的 DURATION 标签、容器时长报的是结束的绝对时刻）。"""
+    print("底板取色：起点不为 0 的源")
+    from flowocr import timeaxis as TA
+    from flowocr.typeset import platecolor as PC
+
+    with tempfile.TemporaryDirectory() as td:
+        src = offset_sources(Path(td))
+        starts = {k: float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", v],
+                                          capture_output=True, text=True).stdout) for k, v in src.items()}
+        check("前提：mkv 的容器 start_time 是 2 s、mpegts 的不为 0", abs(starts["mkv"] - 2) < 1e-3 and starts["ts"] > 0.5, starts)
+        def first(s, e):
+            dec = PC._Decode(src["ts"], s, s, e, 64, 36, False, True)
+            got = dec.next()
+            dec.close()
+            return got
+        late, none = first(1.4, 2.4), first(3.4, 4.0)
+        check("前提：mpegts 上 -ss 1.4 落到 2 s 的关键帧（第一帧的输出 pts 晚于第 0 格）、-ss 3.4（最后一个关键帧之后）一帧都解不出，"
+              "两种都要往前退", late is not None and late[0] > 0 and none is None, (late and late[0], none and none[0]))
+
+        def got(v, s, e):
+            return [(round(t, 6), float(img.mean())) for t, img in PC.frames(v, s, e, 64, 36, quiet=True)]
+        for s, e in ((0.0, 1.0), (0.1, 1.1), (1.4, 2.4), (2.6, 3.4), (3.4, 4.0)):
+            ref = got(src["mp4"], s, e)
+            bad = {}
+            for k in ("mkv", "ts"):
+                try:
+                    if (x := got(src[k], s, e)) != ref:
+                        bad[k] = x[:3]
+                except RuntimeError as err:
+                    bad[k] = str(err)
+            check(f"[{s}, {e}) 里取到的帧和时刻：mkv、mpegts 和起点为 0 的 mp4 逐帧相同（带 -seek_timestamp 时差 start_time 那么多；"
+                  f"mpegts 落晚或片尾一帧都解不出时不退就取错或报错；起点不在 1/{PC.FPS} s 的网格上也能退到 0）",
+                  not bad and len(ref) == round((e - s) * PC.FPS), (ref[:3], bad))
+        durs = {k: TA.duration(v) for k, v in src.items()}
+        check("视频结尾按相对时间：三份都是 4 s（mkv 的 DURATION 标签和容器时长报 6 s，是结束的绝对时刻）",
+              all(abs(x - 4.0) < 0.05 for x in durs.values()), durs)
+        tail = [t for t, _ in PC.frames(src["mkv"], 3.4, durs["mkv"], 64, 36)]
+        check("mkv 片尾那段照常解出来（结尾按 6 s 算时会去解视频之后的 2 s、报帧数不够）", bool(tail) and tail[-1] < 4.0, tail)
+
+        # 带音轨、画面比音轨晚起步：直接按源帧的 pts − S 判。fps 滤镜每格取"时刻 < 格点 + 半格"的最后一帧（四舍五入、恰好半格归下一格），
+        # 所以格点 t 上取到的应是 off + N / 30 < t + 0.1 的最大 N（off 是视频流起点 − S，这里没有恰好半格的帧）
+        avd = Path(td) / "av"
+        avd.mkdir()
+        av = av_sources(avd)
+        for k, v in av.items():
+            off = video_origin(v)
+            wrong = []
+            for s, e in ((0.1, 1.1), (1.4, 2.4), (3.4, 4.0)):
+                for t, img in PC.frames(v, s, e, 64, 36, quiet=True):
+                    want = math.ceil((t + 0.5 / PC.FPS - off) * 30) - 1
+                    if frame_no(img) != want:
+                        wrong.append((round(t, 3), frame_no(img), want))
+            check(f"带音轨的 {k}（画面晚音轨 {off * 1000:.1f} ms 起步）：每个取样点取到的源帧按 pts − 容器 start_time 算都对"
+                  "（不带 -copyts 时 mpegts 只解视频、从文件头解会平移到视频流的起点，差出这一截）", not wrong, wrong[:4])
+        d = TA.duration(av["mp4"])
+        check("视频晚于音轨起步时视频结尾是流起点 + 流时长（4.05 s），不是流时长（4 s）：落在 4.0–4.05 s 的字幕行照常取色",
+              abs(d - 4.05) < 1e-3, d)
 
 
 def t_placeholder_fill() -> None:
@@ -3426,10 +3916,10 @@ def t_line_breaks() -> None:
 
     # ---- 旧匹配产物：出叠加当场报错，SRT 照常 ----
     evs = [{"id": 0, "region": 0, "box": [400, 900, 900, 940], "t_start": 0, "t_end": 2_000_000, "text": "せりふ", "conf": 0.9, "n_obs": 4}]
-    tdoc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [W, H],
+    tdoc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [W, H],
             "provenance": {"main_track": "r00"}, "events": evs, "regions": [{"index": 0, "align": "left", "align_how": {"by": "none"}}],
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "t-r00.srt", "ui_lines": [],
-                        "cues": [{"id": "c0", "t_start": 0, "t_end": 2_000_000, "events": [0]}]}]}
+                        "cues": [{"id": "c0", "t_start": 0, "t_end": 2_000_000, "events": [0]}]}]})
     with tempfile.TemporaryDirectory() as td:
         tp = Path(td) / "t-tracks.json"
         tracksio.dump(tp, tdoc)
@@ -3550,6 +4040,41 @@ def t_delivery_cases() -> None:
         check("交付病例·选项：相邻按钮不拼进来、折成两行的按钮拼成整句、时段对；删掉一个按钮判成缺，别的不受影响",
               [r["verdict"] for r in full] == ["完整"] * 3 and full[0]["on_ok"] and full[0]["off_ok"]
               and [r["verdict"] for r in cut] == ["缺", "完整", "完整"], (full, cut))
+        # alt：行尾被挡住时按看得见的标，匹配产物画剧本整句（hsr2-choice 的 c3）
+        o3 = {**opts[2], "alt": ["虚照に聞いたところで、やっぱ無駄だったね。"]}
+        mp.write_text("\n".join(menu[:3] + [
+            "Dialogue: 1,0:00:49.00,0:00:54.00,Body.fo-fx,r17,0,0,0,fo-fx,{\\an5\\pos(1467,730)\\fs35}虚照に聞いたところで、",
+            "Dialogue: 1,0:00:49.00,0:00:54.00,Body.fo-fx,r17,0,0,0,fo-fx,{\\an5\\pos(1447,761)\\fs36}やっぱ無駄だったね。"]),
+            encoding="utf-8")
+        whole, plain = DC.judge(o3, 51.0, DC.parse_ass(mp)), DC.judge(opts[2], 51.0, DC.parse_ass(mp))
+        check("交付病例：alt 里的完整正文也算（只拿看得见的那截比是残缺）",
+              whole["verdict"] == "完整" and plain["verdict"] == "残缺", (whole, plain))
+        # 剔 UI 的 SRT 导出：没有位置，只量正文和时段；一条 cue 的几行逐行拼（双语主播字幕的英、中两行各是一项）
+        srt = Path(td) / "x.srt"
+        srt.write_text("1\n00:00:01,000 --> 00:00:03,000\n一行目の台詞、\n二行目です。\n\n"
+                       "2\n00:00:03,000 --> 00:00:06,000\n一行目の台詞、\n二行目です。\n\n"
+                       "3\n00:00:01,000 --> 00:00:06,000\nIt's not right!\n不是这样！\n\n"
+                       "4\n00:00:08,000 --> 00:00:09,000\n<i>三行目の</i>\n", encoding="utf-8")
+        case = {"size": [1920, 1080], "moments": [
+            {"t": 2.0, "items": [{"id": "s", "kind": "dialogue", "text": "一行目の台詞、二行目です。", "box": [0, 0, 1, 1],
+                                  "t_on": 1.0, "t_off": 6.0},
+                                 {"id": "c", "kind": "caption", "text": "不是这样！", "box": [0, 0, 1, 1]},
+                                 {"id": "n", "kind": "nameplate", "text": "名前", "box": [0, 0, 1, 1]}]},
+            {"t": 8.5, "items": [{"id": "p", "kind": "dialogue", "text": "三行目の台詞です。", "box": [0, 0, 1, 1]}]}]}
+        got = {r["id"]: r for r in DC.score_case(case, srt)}
+        check("交付病例·SRT：不看框；首尾相接的同一句按整条链算时段；一条 cue 的几行逐行拼；拼不全 = 残缺、没有 = 缺",
+              got["s"]["verdict"] == "完整" and got["s"]["t"] == [1.0, 6.0] and got["s"]["on_ok"] and got["s"]["off_ok"]
+              and got["c"]["verdict"] == "完整" and got["p"]["verdict"] == "残缺" and got["n"]["verdict"] == "缺", got)
+        # 解析边界：BOM、CRLF、`.` 作小数点、原文里的尖括号不当标签；只标 t_off（片段开头已在屏）；相似度低于 PART 判缺
+        srt.write_bytes("\ufeff1\r\n00:00:01.000 --> 00:00:05.000\r\n<名前>の台詞です\r\n\r\n2\r\n00:00:01.000 --> 00:00:05.000\r\nまったく別の字\r\n"
+                        .encode("utf-8"))
+        case = {"moments": [{"t": 2.0, "items": [{"id": "b", "kind": "dialogue", "text": "<名前>の台詞です", "box": [0, 0, 1, 1],
+                                                  "t_on": None, "t_off": 4.0},
+                                                 {"id": "x", "kind": "dialogue", "text": "全然似ていない長い一文ですね", "box": [0, 0, 1, 1]}]}]}
+        got = {r["id"]: r for r in DC.score_case(case, srt)}
+        check("交付病例·SRT：BOM / CRLF / `.` 小数照读、原文的 `<名前>` 不当标签删；只标 t_off 的不判起点、终点差判出；相似度 < PART 判缺",
+              got["b"]["verdict"] == "完整" and "on_ok" not in got["b"] and got["b"]["off_ok"] is False
+              and got["x"]["verdict"] == "缺", got)
 
 
 def t_evalset_compare() -> None:
@@ -3562,6 +4087,201 @@ def t_evalset_compare() -> None:
     mc = ES.metric_changes(A, B, [k])
     check("evalset compare：判定相同、time_ok 1 -> 0 也报出来（只比判定会读成不变）",
           mc == {"time_ok": [(k, 1, 0)]}, mc)
+
+    # 外审 2026-12-06：没测到的计数不当 0；同键两条报错；build 不许透传改产物身份 / 不建轨的参数
+    import json
+    from collections import Counter
+    R = {("events", "s", "t1/误报"): {"kind": "误报", "verdict": "计数", "count": True, "metrics": {"n": 2}},
+         ("events", "s", "t2/误报"): {"kind": "误报", "verdict": "未测", "count": True, "metrics": {}}}
+    got = ES.counts(R)[("events", "误报")]
+    check("evalset 计数：没测到的时刻不加进合计、单独数出来",
+          got[0] == Counter({"n": 2}) and got[1] == {("events", "s", "t1/误报")} and got[2] == 1, got)
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "dup.jsonl"
+        row = json.dumps({"suite": "typewriter", "sample": "s", "item": "typewriter#0", "verdict": "配上"})
+        p.write_text(row + "\n" + row + "\n", encoding="utf-8")
+        try:
+            ES.load(str(p))
+            dup = False
+        except SystemExit:
+            dup = True
+    check("evalset：同一个 (尺, 样本, 条目) 出现两次报错，不悄悄留后一条", dup)
+    bad = []
+    for extra in (["--tag", "x"], ["--outdir=y"], ["--out", "y"], ["--print-defaults"], ["-h"]):
+        try:
+            ES.check_extra(extra)
+            bad.append(extra)
+        except SystemExit:
+            pass
+    ES.check_extra(["--iou", "0.5", "--refine", "off"])
+    check("evalset build：-- 之后拒掉 --tag / --outdir（含前缀缩写）/ --print-defaults / -h，放行普通建轨参数", not bad, bad)
+    # 清单样本自带的 build 参数过同一道检查，在起子进程之前（第 2 轮）
+    import argparse
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as d:
+        man = Path(d) / "m.json"
+        man.write_text(json.dumps({"name": "x", "suite": "typewriter", "samples": [
+            {"id": "s", "obs": "o.jsonl", "tag": "s", "tracks": str(Path(d) / "s-tracks.json"), "build": ["--tag", "y"]}]}),
+            encoding="utf-8")
+        ns = argparse.Namespace(manifest=str(man), arm="a", products="p", src=str(Path(d)))
+        with mock.patch.object(ES.subprocess, "run") as run:
+            try:
+                ES.cmd_build(ns, [])
+                stopped = False
+            except SystemExit:
+                stopped = True
+    check("evalset build：清单样本的 build 里带 --tag 也拒掉，一个子进程都不起", stopped and not run.called, (stopped, run.called))
+
+
+def t_events_eval() -> None:
+    """事件级真值的打分器（dev_tools/events_eval.py）：外审 2026-12-06 各轮的最小反例。"""
+    print("事件级打分器")
+    import events_eval as EV
+
+    def moment(items, ignore=()):
+        return {"items": items, "ignore": list(ignore)}
+
+    def item(i, text, box, **kw):
+        return {"id": i, "kind": "ui", "text": text, "box": box, **kw}
+
+    from itertools import permutations
+
+    def verdicts(items, blk, alt=None):
+        return {r["id"]: r["verdict"] for r in EV.score_moment(moment(items), blk, "c", alt or {})[0]}
+
+    # ① 合框认领不随真值顺序漏条（第 1 轮：12345123 对 12345 + 123；第 2 轮：ABCABCDEF 对 AB / BC / CD，一步预看不够）
+    blk = [{"box": [0, 0, 80, 10], "text": "12345123", "noise": False}]
+    a, b = item("a", "123", [50, 0, 80, 10]), item("b", "12345", [0, 0, 50, 10])
+    v = [verdicts(list(order), blk) for order in permutations([a, b])]
+    check("事件级·认领：12345123 对 12345 + 123，两种真值顺序都两条完整", all(x == {"a": "完整", "b": "完整"} for x in v), v)
+    blk = [{"box": [0, 0, 90, 10], "text": "ABCABCDEF", "noise": False}]
+    three = [item("ab", "AB", [30, 0, 50, 10]), item("bc", "BC", [10, 0, 30, 10]), item("cd", "CD", [50, 0, 70, 10])]
+    v = [verdicts(list(order), blk) for order in permutations(three)]
+    check("事件级·认领：ABCABCDEF 对 AB / BC / CD，六种真值顺序都三条完整（取能同时认领的组合）",
+          all(set(x.values()) == {"完整"} for x in v), v)
+    # 候选位置重叠的也列（第 3 轮：XAAAA 里 XA 和末尾的 AAA；先挖掉再找会丢掉末尾那处）；同一种写法的位置不限前几处（AB 能用的是第 5 处）
+    blk = [{"box": [0, 0, 50, 10], "text": "XAAAA", "noise": False}]
+    pair = [item("xa", "XA", [0, 0, 20, 10]), item("aaa", "AAA", [20, 0, 50, 10])]
+    res = [EV.score_moment(moment(list(order)), blk, "c", {}) for order in permutations(pair)]
+    check("事件级·认领：XAAAA 对 XA + AAA，两种顺序都两条完整、不算近似",
+          all({r["id"]: r["verdict"] for r in x[0]} == {"xa": "完整", "aaa": "完整"} and x[2] == 0 for x in res),
+          [({r["id"]: r["verdict"] for r in x[0]}, x[2]) for x in res])
+    blk = [{"box": [0, 0, 180, 10], "text": "XABYUABVWABZQABRAB", "noise": False}]
+    five = [item("w1", "XABY", [0, 0, 40, 10]), item("w2", "UABV", [40, 0, 80, 10]), item("w3", "WABZ", [80, 0, 120, 10]),
+            item("w4", "QABR", [120, 0, 160, 10]), item("ab", "AB", [160, 0, 180, 10])]
+    v = [verdicts(order, blk) for order in (five, five[::-1])]
+    check("事件级·认领：XABYUABVWABZQABRAB 里独立的 AB 用第 5 处，五条都完整", all(set(x.values()) == {"完整"} for x in v), v)
+    # 逐个窗口列候选时，两头紧挨着的错字仍算进这一截（同 frag）：22:02 读成 22:01 不能只取 220 认领、把 1 甩成余字；
+    # 紧挨着的字被别的条目认领了才可以不算（ABCDEFGHI 里 XEFGHI 的 D 归 ABCD）
+    rows, bs, _ = EV.score_moment(moment([item("c", "22:02", [0, 0, 50, 10])]),
+                                  [{"box": [0, 0, 50, 10], "text": "22:01", "noise": False}], "c", {})
+    check("事件级·认领：22:02 读成 22:01 判残缺 0.75，不是认领 220 + 余字 1", rows[0]["verdict"] == "残缺" and rows[0]["sim"] == 0.75
+          and bs[0]["status"] == "残读", (rows, bs))
+    blk = [{"box": [0, 0, 90, 10], "text": "ABCDEFGHI", "noise": False}]
+    xe = item("xe", "XEFGHI", [40, 0, 90, 10])
+    v = [verdicts(list(order), blk) for order in permutations([item("ad", "ABCD", [0, 0, 40, 10]), xe])]
+    alone = verdicts([xe], blk)
+    check("事件级·认领：紧挨着的 D 归 ABCD 时 XEFGHI 认 EFGHI（完整），D 没人认领时要算进来（DEFGHI 0.83，残缺）",
+          all(x == {"ad": "完整", "xe": "完整"} for x in v) and alone == {"xe": "残缺"}, (v, alone))
+    keep = EV.PLACE_MAX
+    try:
+        EV.PLACE_MAX = 1
+        n = EV.score_moment(moment(pair), [{"box": [0, 0, 50, 10], "text": "XAAAA", "noise": False}], "c", {})[2]
+    finally:
+        EV.PLACE_MAX = keep
+    check("事件级·认领：候选被截断（PLACE_MAX = 1）就记近似，不报精确", n == 1, n)
+    keep = EV.WINDOW_MAX
+    try:
+        EV.WINDOW_MAX = 1
+        n = EV.score_moment(moment(pair), [{"box": [0, 0, 50, 10], "text": "XAAAA", "noise": False}], "c", {})[2]
+    finally:
+        EV.WINDOW_MAX = keep
+    check("事件级·认领：试的窗口超过 WINDOW_MAX 就停、记近似", n >= 1, n)
+    # 截断后一个候选也没剩，也要记近似（第 4 轮：ABCDEFGH 拆成 8 块、中间夹一块 AXXXXXXXX，块多于 8 只试连续的几块，都带着夹块，过不了门）
+    blk, x = [], 0
+    for tx in list("ABCD") + ["AXXXXXXXX"] + list("EFGH"):
+        blk.append({"box": [x, 0, x + 10 * len(tx), 10], "text": tx, "noise": False})
+        x += 10 * len(tx)
+    n = EV.score_moment(moment([item("t", "ABCDEFGH", [0, 0, x, 10])]), blk, "c", {})[2]
+    check("事件级·认领：块被截断后没有一个候选的条目也记近似（不当精确的残缺报）", n == 1, n)
+
+    # ② 占位只免掉对到它上面的字：???ABCD 读成 ABCX，D -> X 照扣
+    t = EV.certain({"text": "???ABCD", "unreadable": [0, 1, 2]})
+    check("事件级·占位：???ABCD 对 ABCX 相似度 2×3/(4+4) = 0.75（不是 0.857）", abs(EV.frag(t, "ABCX")[0] - 0.75) < 1e-9,
+          EV.frag(t, "ABCX"))
+    t2 = EV.certain({"text": "??ms", "unreadable": [0, 1]})
+    check("事件级·占位：??ms 读成 32ms 仍是 1.0（32 落在占位上）", EV.frag(t2, "32ms")[0] == 1.0, EV.frag(t2, "32ms"))
+
+    # ③ ignore 按剩余那一截的位置判；重叠的 ignore 框只算一次
+    blk = [{"box": [0, 0, 120, 10], "text": "ABCDEFGHIXYZ", "noise": False}]
+    it = item("a", "ABCDEFGHI", [0, 0, 90, 10])
+    rest_in = EV.score_moment(moment([it], [{"box": [90, 0, 120, 10]}]), blk, "c", {})[1][0]
+    rest_out = EV.score_moment(moment([it], [{"box": [0, 0, 90, 10]}]), blk, "c", {})[1][0]
+    check("事件级·余字：XYZ 整截在 ignore 里（只占块的 25%）不算余字；ignore 盖住块的 75% 但不在 XYZ 上，XYZ 照算",
+          rest_in["status"] == "认领" and rest_out["status"] == "认领+余字" and rest_out["rest"] == "XYZ", (rest_in, rest_out))
+    # 估计框只是按字数等分：块框把图标也框进去时，读错的键位（L3 读成 13）挨着 L3 的框、整截相似度 0.5，不记余字；
+    # 远处只共一个字的 ZZ3ZZ 照记（第 2 轮）
+    items = [item("k", "L3", [20, 0, 30, 10]), item("q", "ABCDEF", [30, 0, 90, 10])]
+    bs = EV.score_moment(moment(items), [{"box": [0, 0, 100, 10], "text": "13ABCDEFZZ", "noise": False}], "c", {})[1][0]
+    bs2 = EV.score_moment(moment(items), [{"box": [0, 0, 100, 10], "text": "13ABCDEFZZ3ZZ", "noise": False}], "c", {})[1][0]
+    check("事件级·余字：读错的键位 13 算那处没认领上的 L3 的读数；远处的 ZZ3ZZ 只共一个 3，照记余字",
+          bs["rest"] == "ZZ" and bs2["rest"] == "ZZ3ZZ", (bs, bs2))
+    # 落在没认领上的条目框里的豁免只豁免框里的字（第 3 轮：L3 的框只盖六个 Z 里的两个）
+    bs = EV.score_moment(moment([item("p", "ABC", [0, 0, 30, 10]), item("k", "L3", [50, 0, 70, 10])]),
+                         [{"box": [0, 0, 90, 10], "text": "ABCZZZZZZ", "noise": False}], "c", {})[1][0]
+    check("事件级·余字：ABCZZZZZZ、L3 的框只盖两个 Z，框外的四个 Z 照记余字", bs["rest"] == "ZZZZ", bs)
+    lone = [{"box": [0, 0, 60, 10], "text": "QQ", "noise": False}]
+    st = EV.score_moment(moment([], [{"box": [0, 0, 20, 10]}, {"box": [0, 0, 20, 10]}]), lone, "c", {})[1][0]["status"]
+    check("事件级·ignore：两个相同的 ignore 框盖住块的 1/3，按并集算不到一半，记误报", st == "误报", st)
+    # 跨行：ABCX / YDEF 认领 ABC、DEF 后，X 和 Y 各自整个在 ignore 里，不拼成一截用跨两行的外接框判（第 2 轮）
+    blk = [{"box": [0, 0, 40, 20], "text": "ABCX\nYDEF", "noise": False}]
+    two = [item("p", "ABC", [0, 0, 30, 10]), item("q", "DEF", [10, 10, 40, 20])]
+    bs = EV.score_moment(moment(two, [{"box": [30, 0, 40, 10]}, {"box": [0, 10, 10, 20]}]), blk, "c", {})[1][0]
+    check("事件级·余字：按行断开，行尾 X、下一行行首 Y 各自在 ignore 里就不算余字", bs["status"] == "认领" and not bs["rest"], bs)
+    # 同一例走最终 ASS 的入口：`\N` 的行界要从 parse_ass 留到事件尺（第 3 轮）。字号 20、\an7 锚在左上：半角字宽 8、行高 20
+    ass = ("[Script Info]\nPlayResX: 100\nPlayResY: 100\n\n[V4+ Styles]\n"
+           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, "
+           "StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+           "Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
+           "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+           "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\pos(0,0)\\an7}ABCX\\NYDEF\n")
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "x.ass"
+        p.write_text(ass, encoding="utf-8")
+        blk = EV.Product(p, [100, 100]).blocks(1.0)
+    two = [item("p", "ABC", [0, 0, 24, 20]), item("q", "DEF", [8, 20, 32, 40])]
+    rows, bs, _ = EV.score_moment(moment(two, [{"box": [24, 0, 32, 20]}, {"box": [0, 20, 8, 40]}]), blk, "c", {})
+    check("事件级·余字：最终 ASS 的 ABCX\\NYDEF 走 parse_ass 入口，X、Y 各在 ignore 里不算余字",
+          [r["verdict"] for r in rows] == ["完整", "完整"] and bs[0]["status"] == "认领" and not bs[0]["rest"], (blk, rows, bs))
+    # 位置估不出、按整块判时，豁免了也要标出来（第 2 轮）
+    blk = [{"box": [0, 0, 50, 10], "text": "ABCｶﾞ", "noise": False}]
+    bs = EV.score_moment(moment([item("p", "ABC", [0, 0, 30, 10])], [{"box": [0, 0, 30, 10]}]), blk, "c", {})[1][0]
+    check("事件级·余字：ABCｶﾞ 逐字归一和整句对不上，按整块判、因此豁免的也标 rest_whole", bs["rest_whole"] and not bs["rest"], bs)
+
+    # ④ 收下的 alt 补出来的字读到了算认领，不留成余字；扩张只沿认领的那截连续往外，进冲突检查
+    blk = [{"box": [0, 0, 70, 10], "text": "チャットXYZ", "noise": False}]
+    it = item("a", "チ", [0, 0, 40, 10])
+    rows, bs, _ = EV.score_moment(moment([it]), blk, "c", {"c/a": {"use": ["チャット"]}})
+    check("事件级·alt：看得见 チ、收下补全 チャット，读到 チャットXYZ 时余字只剩 XYZ",
+          rows[0]["verdict"] == "完整" and bs[0]["rest"] == "XYZ", (rows, bs))
+    blk = [{"box": [0, 0, 70, 10], "text": "チャッXYZ", "noise": False}]
+    bs = EV.score_moment(moment([it]), blk, "c", {"c/a": {"use": ["チャット"]}})[1]
+    check("事件级·alt：补全整句不过门（チャッ 只读到一截）时，紧挨着的 ャッ 也不算余字（鸣潮 244.36）",
+          bs[0]["rest"] == "XYZ", bs)
+    blk = [{"box": [0, 0, 60, 10], "text": "ABZZIJ", "noise": False}]
+    pair = [item("v", "AB", [0, 0, 20, 10]), item("ij", "IJ", [40, 0, 60, 10])]
+    v = [verdicts(list(order), blk, {"c/v": {"use": ["ABXYIJ"]}}) for order in permutations(pair)]
+    check("事件级·alt：补全 ABXYIJ 不隔着读错的 ZZ 吞掉相邻的 IJ，两种顺序 AB、IJ 都完整",
+          all(x == {"v": "完整", "ij": "完整"} for x in v), v)
+    # 扩张沿整句的对齐关系：看得见 ABCD、补全 ABXYCD，D 在补全里已是末字，读到 ABCDCD 时末尾的 CD 是余字（第 3 轮）
+    rows, bs, _ = EV.score_moment(moment([item("v", "ABCD", [0, 0, 40, 10])]),
+                                  [{"box": [0, 0, 60, 10], "text": "ABCDCD", "noise": False}], "c", {"c/v": {"use": ["ABXYCD"]}})
+    check("事件级·alt：ABCD / 补全 ABXYCD / 读到 ABCDCD，末尾的 CD 记余字", rows[0]["verdict"] == "完整" and bs[0]["rest"] == "CD",
+          (rows, bs))
+
+    # 计数键：相邻时刻不撞（第 2 轮）
+    check("事件级·计数键：14893.29 和 14893.30 的键不同", EV.moment_key(14893.29) != EV.moment_key(14893.30),
+          (EV.moment_key(14893.29), EV.moment_key(14893.30)))
 
 
 def t_timing_check() -> None:
@@ -3587,10 +4307,10 @@ def t_timing_check() -> None:
                 "flags": list(flags), "conf": 0.9, "n_obs": 10, **kw}
 
     def tracks_doc(evs, cues):
-        return {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+        return with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
                 "provenance": {"main_track": "r00"}, "events": evs,
                 "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}}],
-                "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "a.srt", "ui_lines": [], "cues": cues}]}
+                "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "a.srt", "ui_lines": [], "cues": cues}]})
 
     r1, r2, name_box, far = [100, 900, 700, 940], [100, 950, 600, 990], [100, 840, 300, 880], [1000, 900, 1500, 940]
     body = "その継承者っていうのが"
@@ -3707,7 +4427,7 @@ def t_timing_check() -> None:
         SC.render_script(tdoc, td, {"keep": "all", "why": "on", "typewriter": "dim", "tracks": "C:/a b/t-tracks.json"})
     hint = next((x for x in printed.getvalue().splitlines() if x.startswith("⚠ 时间疑点")), "")
     check("阶段 3 的疑点提示带上这次生效的选项（预设注入的 keep=all 也在内），只带决定条目和时刻的那几个",
-          hint.endswith('timing_check <这份产物> --opt keep=all --opt "tracks=C:/a b/t-tracks.json" --opt typewriter=dim'), hint)
+          hint.endswith('flowocr-timing-check <这份产物> --opt keep=all --opt "tracks=C:/a b/t-tracks.json" --opt typewriter=dim'), hint)
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "t-tracks.json"
         p.write_text(json.dumps(tdoc, ensure_ascii=False), encoding="utf-8")
@@ -4340,8 +5060,8 @@ def t_vertical_block_floor() -> None:
 
 def t_vertical_latin_font() -> None:
     """竖排列横排时的拉丁字体（`Look.latin_font`、`--opt latin_font`）：横排块的字行带 `\\fn`、按这个字体量字宽（行高、竖直偏移在表里没有时现量），
-    竖排、不设时照旧；记进 `FlowOCR Typeset`；字体名不合法报错；libass 找不到（量出来和替身一样）打提示。
-    字体目录 `FLOWOCR_FONTS`（`export.sub_filter`）：设了就给 `subtitles` 滤镜加 `fontsdir`（盘符冒号转义），不设和以前一样，不是目录报错。"""
+    竖排不用；默认是随包的 `export.FONT_LATIN`，给空跟着样式；有横排块或不是默认时记进 `FlowOCR Typeset`；字体名不合法报错；libass 找不到（量出来和替身一样）打提示。
+    字体目录（`export.sub_filter`）：设了 `FLOWOCR_FONTS` 就给 `subtitles` 滤镜加那个 `fontsdir`（盘符冒号转义），不设加随包的字体目录，不是目录报错。"""
     print("竖排列：横排的拉丁字体、字体目录")
     import os
     from unittest.mock import patch
@@ -4349,8 +5069,9 @@ def t_vertical_latin_font() -> None:
     from flowocr.output import export
     from flowocr.typeset import core as TS
     lk, _ = TS.look_of("default", {"latin_font": "Bangers"})
-    check("--opt latin_font 进 Look；默认是空（跟着样式的字体）",
-          lk.latin_font == "Bangers" and TS.look_of("default", {})[0].latin_font == "")
+    check("--opt latin_font 进 Look；默认是随包的 Barlow Condensed，给空是跟着样式的字体",
+          lk.latin_font == "Bangers" and TS.look_of("default", {})[0].latin_font == export.FONT_LATIN == "Barlow Condensed"
+          and TS.look_of("default", {"latin_font": ""})[0].latin_font == "" and TS.LOOKS["dev"].latin_font == export.FONT_LATIN)
     check("latin_font 里有逗号、花括号、反斜杠：报错", all(raises(lambda v=v: TS.look_of("default", {"latin_font": v}), ValueError)
                                                    for v in ("A,B", "A{x}", "A\\N")))
     seen = []
@@ -4378,10 +5099,17 @@ def t_vertical_latin_font() -> None:
               and any(f == export.FONT_CN and layout_key in t for f, t in seen for layout_key in ("的",)), (fonts, [ln[-80:] for *_, ln in g]))
         check("FlowOCR Typeset 记下 latin_font", "latin_font=Bangers" in out)
         check("量出来和找不到字体时的替身一样（假字宽都一样）：打提示", any("多半 libass 找不到" in m for m in notes), notes)
-        plain = _vcol_run(en)
-        check("不设 latin_font：字行不带 \\fn，FlowOCR Typeset 不记", all("\\fn" not in ln for *_, ln in _glyphs_of(plain)) and "latin_font" not in plain)
+        dflt = _vcol_run(en)
+        check("不设 latin_font：字行带 \\fnBarlow Condensed；有横排块时 FlowOCR Typeset 照样记默认值（头自描述）",
+              _glyphs_of(dflt) and all("\\fnBarlow Condensed" in ln for *_, ln in _glyphs_of(dflt))
+              and re.search(r"latin_font=Barlow Condensed$", dflt, re.M) is not None)
+        plain = _vcol_run(en, latin_font="")
+        check("latin_font 给空：字行不带 \\fn（跟着样式），FlowOCR Typeset 记 latin_font=",
+              all("\\fn" not in ln for *_, ln in _glyphs_of(plain)) and re.search(r"latin_font=$", plain, re.M) is not None)
         zh = _vcol_run(_with_text(s, "你好朋友"), latin_font="Bangers")
         check("竖排（有中日韩字）不用 latin_font", all("\\fn" not in ln for *_, ln in _glyphs_of(zh)))
+        check("没有横排块、latin_font 是默认：FlowOCR Typeset 不记（这类产物的头逐字节不变）",
+              "latin_font" not in _vcol_run(_with_text(s, "你好朋友")))
     w = {(export.TALL, "X", export.METRIC_REF): 0.8, (export.DY, "X", export.METRIC_REF): 0.07}
     check("表里没有的字体：行高换算、竖直偏移按量出来的；没量过退回微软雅黑的；表里有的照表",
           export.h_ratio("X", w) == 1 / 0.8 and export.ink_dy("X", w) == 0.07
@@ -4393,13 +5121,49 @@ def t_vertical_latin_font() -> None:
         missing = raises(lambda: (os.environ.__setitem__(export.FONTS_ENV, td + "/nope"), export.sub_filter("a.ass")), SystemExit)
     with patch.dict(os.environ, {export.FONTS_ENV: ""}):
         bare = export.sub_filter("burn.ass")
-    check("FLOWOCR_FONTS：设了加 fontsdir（盘符冒号转义、引号包住），不设照旧，不是目录报错",
-          f == f"subtitles=burn.ass:fontsdir='{want}'" and bare == "subtitles=burn.ass" and missing, (f, bare))
+    mine = export.FONTS_BUNDLED.as_posix().replace(":", "\\:")
+    check("FLOWOCR_FONTS：设了加那个 fontsdir（盘符冒号转义、引号包住），不设加随包的字体目录，不是目录报错",
+          f == f"subtitles=burn.ass:fontsdir='{want}'" and bare == f"subtitles=burn.ass:fontsdir='{mine}'" and missing, (f, bare))
     from flowocr.output.presets import _overlay as OV
     from flowocr.typeset import core as TS4
     keys = set(re.findall(r'o\.get\("([a-z_]+)"', inspect.getsource(TS4.look_of)))
     check("阶段 4 认的选项只有一份（`core.LOOK_OPTIONS`，含 latin_font）：look_of 读的键都在里面，连跑的叠加预设和预览工具按它分",
           keys == set(TS4.LOOK_OPTIONS) and "latin_font" in keys and OV.STAGE4 is TS4.LOOK_OPTIONS, (keys, OV.STAGE4))
+
+
+def t_bundled_latin_font() -> None:
+    """随包的拉丁字体（defaults §1.87）：字体文件在 `export.FONTS_BUNDLED`、族名就是默认的 `latin_font`、`pyproject.toml` 把它打进包、
+    OFL 许可和来源说明在 `LICENSES/`（说明里的 sha256 对得上文件）；真起 libass 量：随包目录下找得到它（量出来和找不到字体时的替身不同），不给字体目录时和替身一样、或（系统装了这款字体时）和随包目录下一样。"""
+    print("随包的拉丁字体")
+    import hashlib
+    import os
+    import tomllib
+    from unittest.mock import patch
+
+    from PIL import ImageFont
+
+    from flowocr.output import export
+    from flowocr.paths import CODE_ROOT
+    from flowocr.typeset import core as TS
+    ttf = sorted(export.FONTS_BUNDLED.glob("*.ttf"))
+    check("随包字体目录里只有一个 ttf，族名 = 默认 latin_font、字重 Regular",
+          len(ttf) == 1 and ImageFont.truetype(str(ttf[0]), 20).getname() == (export.FONT_LATIN, "Regular"), ttf)
+    pd = tomllib.loads((CODE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]
+    check("pyproject 的 package-data 带上 flowocr/fonts/*.ttf", "fonts/*.ttf" in pd.get("flowocr", []), pd)
+    lic, notice = CODE_ROOT / "LICENSES/BarlowCondensed-OFL.txt", CODE_ROOT / "LICENSES/BarlowCondensed-NOTICE.md"
+    sha = hashlib.sha256(ttf[0].read_bytes()).hexdigest() if ttf else ""
+    check("LICENSES/ 有 OFL 全文和来源说明，说明里的 sha256 对得上随包的文件",
+          lic.is_file() and "SIL OPEN FONT LICENSE Version 1.1" in lic.read_text(encoding="utf-8")
+          and notice.is_file() and sha and sha in notice.read_text(encoding="utf-8"))
+    pairs = [(f, TS.FONT_PROBE) for f in (export.FONT_LATIN, TS.MISSING_FONT)]
+    with patch.dict(os.environ, {export.FONTS_ENV: ""}):
+        w = export.ink_widths(pairs)
+        with patch.object(export, "fonts_dir", lambda: None):
+            w0 = export.ink_widths(pairs)
+    got = [w[p] for p in pairs]
+    check("libass 真量：随包目录下 Barlow Condensed 和替身量出来不同（更窄）；不给字体目录时和替身一样（找不到），"
+          "系统里装了这款字体时和随包目录下一样",
+          0 < got[0] < got[1] and w0[pairs[0]] in (w0[pairs[1]], got[0]), (got, [w0[p] for p in pairs]))
 
 
 def t_vertical_timing() -> None:
@@ -4451,8 +5215,8 @@ def t_vertical_timing() -> None:
           all(auto) and float(auto[1][2]) - float(auto[0][2]) == 31 and float(auto[1][3]) - float(auto[0][3]) == 31, [a_[0] for a_ in auto if a_])
     early, late = LY.pos_tag(0.0, 100.0, seg, (0.0, 0.0)), LY.pos_tag(0.0, 100.0, seg, (0.0, 0.0), 500_000)
     from flowocr.output import export as EX
-    check("晚出现的元素的平移按写进 ASS 的起点差算：33.333 ms 和 50 ms 起的两条写成 0.04 / 0.05 s，差 10 ms（不是 16.667 ms）",
-          (EX.start_cs(50_000) - EX.start_cs(33_333)) * 10 == 10 and EX.ass_time(33_333, True).endswith(".04"), EX.ass_time(33_333, True))
+    check("晚出现的元素的平移按写进 ASS 的起点差算：33.333 ms 和 50 ms 起的两条写成 0.03 / 0.05 s，差 20 ms（不是 16.667 ms）",
+          (EX.ass_cs(50_000) - EX.ass_cs(33_333)) * 10 == 20 and EX.ass_time(33_333).endswith(".03"), EX.ass_time(33_333))
     check("晚出现、从段中间切开的元素：\\move 沿用整段的端点、起止时刻减去晚的那段（起点为负），和先出现的同一条插值",
           early.split(",")[:4] == late.split(",")[:4] and late.endswith(",-500,500)") and early.endswith(",0,1000)"), (early, late))
     d = V.col_offset(was, "130,250", None)
@@ -4510,8 +5274,8 @@ def t_vertical_paths() -> None:
         moving_odd = _vcol_run(_vcol_script([replace(_vcol_items(typed=True), boxes=odd)], d)
                                .replace(";plate;", ";plate;rowt=0+1500|2000+3500;", 1), plate="src")
         late_odd = [m for m in _moves(moving_odd) if m[0] == "0:00:02.00"]
-        check("轨迹段从 33.333 ms 起（写成 0.04 s）、第二列 2 s 出现：\\move 按写出来的起点差 1960 ms 平移（不是 1966 ms）",
-              len(late_odd) == 1 and late_odd[0][2][4:] == [-1960, 2006], late_odd)
+        check("轨迹段从 33.333 ms 起（写成 0.03 s）、第二列 2 s 出现：\\move 按写出来的起点差 1970 ms 平移（不是 1966.667 ms）",
+              len(late_odd) == 1 and late_odd[0][2][4:] == [-1970, 1996], late_odd)
         check("在动 + 晚出现的列：第一列底板 0–4 s 走、4–6 s 停在终点，第二列 2–4 s 走、4–6 s 停",
               sorted((a, b) for a, b, _ in _moves(moving)) == [("0:00:00.00", "0:00:04.00"), ("0:00:02.00", "0:00:04.00"),
                                                               ("0:00:04.00", "0:00:06.00"), ("0:00:04.00", "0:00:06.00")], _moves(moving))

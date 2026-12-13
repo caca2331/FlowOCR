@@ -5,30 +5,45 @@
 | 状态 | 含义 |
 | --- | --- |
 | 规范 | 现行行为契约与开发规矩，改行为前先读 |
+| 台账 | 按时间累计的决策日志或清单，按需检索 |
 | 含实测 | 带实测读数，数字可能已过时 |
 
-单份文档的现状以它自己开头的状态说明为准。agent 按动作找入口看 [AGENTS.md](../AGENTS.md)。
+单份文档的现状以它自己开头的状态说明为准。agent 按动作找入口看 [AGENTS.md](https://github.com/caca2331/FlowOCR/blob/main/AGENTS.md)。
 
 计划、实验报告与归档是维护者的过程记录，不在公开仓库里；正文里写作"x 报告 / x 计划"的就是它们，需要的结论已经写进正文。
 
-## 先读
+## 使用手册（面向使用者）
 
 | 文档 | 主题 | 状态 |
 | --- | --- | --- |
-| [manual/README.md](manual/README.md) | 使用手册入口：先选要做的事、安装、第一次跑通、只要字幕 SRT、产物怎么读（面向使用者，下面四份同） | 规范 |
-| [manual/script.md](manual/script.md) | 使用手册·字幕稿：画面文字翻译、改稿与出特效、时间疑点 | 规范 |
-| [manual/matching.md](manual/matching.md) | 使用手册·对上原文：游戏文本包、Naninovel 剧本、画哪些、名牌、译文怎么分行 | 规范 |
-| [manual/burn.md](manual/burn.md) | 使用手册·烧进视频 | 规范 |
-| [manual/reference.md](manual/reference.md) | 使用手册·参考：输出预设、精度档位、设备与 TensorRT、识别范围与语言、扩展、排错 | 规范 |
-| [dev-guide/README.md](dev-guide/README.md) | 开发指南 | 规范 |
-| [architecture/README.md](architecture/README.md) | 架构说明 | 规范 |
+| [manual/README.md](manual/README.md) | 使用手册首页：按目标选路线、两级目录与图文示例总览 | 规范 |
+| [manual/quickstart/install.md](manual/quickstart/install.md) | 第一级·快速上手：系统要求与安装（Windows / Linux WSL2） | 规范 |
+| [manual/quickstart/first-run.md](manual/quickstart/first-run.md) | 第一级·快速上手：第一次跑通（三步出效果与预览） | 规范 |
+| [manual/quickstart/workflows.md](manual/quickstart/workflows.md) | 第一级·快速上手：三种常见用法（SRT / 画面文字翻译 / 对上游戏原文） | 规范 |
+| [manual/guide/outputs.md](manual/guide/outputs.md) | 第二级·完整指南：输出格式、产物命名、6 个预设与逐轨导出 | 规范 |
+| [manual/guide/editing.md](manual/guide/editing.md) | 第二级·完整指南：字幕稿编辑、Aegisub 样式、底板与取色、竖排文字、时间疑点 | 规范 |
+| [manual/guide/matching.md](manual/guide/matching.md) | 第二级·完整指南：原文匹配（游戏文本包、Naninovel、显示组、名牌、分行与 Ruby） | 规范 |
+| [manual/guide/burn.md](manual/guide/burn.md) | 第二级·完整指南：烧进视频（底板烧录 vs `--inpaint` 抹原文、规格与离线 LaMa） | 规范 |
+| [manual/guide/tuning.md](manual/guide/tuning.md) | 第二级·完整指南：精度档位、GPU/CPU、TensorRT、小字、局部识别、多语言与离线模型 | 规范 |
+| [manual/guide/extensions.md](manual/guide/extensions.md) | 第二级·完整指南：自定义扩展（匹配器、输出预设与排版特效） | 规范 |
+| [manual/guide/faq.md](manual/guide/faq.md) | 第二级·完整指南：常见问题与排错 | 规范 |
+| [manual/examples/README.md](manual/examples/README.md) | 图文示例导览 | 规范 |
+| [manual/examples/rpg-walkthrough.md](manual/examples/rpg-walkthrough.md) | 图文示例：RPG 实况全流程手把手教程 | 规范 |
+| [manual/examples/screen-translation.md](manual/examples/screen-translation.md) | 图文示例：全画面多位置与竖排文字翻译 | 规范 |
 
 ## 开发手册
 
+完整开发工具清单在 [`dev_tools/README.md`](https://github.com/caca2331/FlowOCR/blob/main/dev_tools/README.md)。
+
 | 文档 | 主题 | 状态 |
 | --- | --- | --- |
-| [dev-guide/verification.md](dev-guide/verification.md) | 验证与报数 | 规范 |
-| [dev-guide/pitfalls.md](dev-guide/pitfalls.md) | 已知的坑 | 规范 |
-| [architecture/defaults.md](architecture/defaults.md) | 当前默认值：是什么、凭什么、以及量过之后没采纳的 | 规范 · 含实测 |
-| [architecture/artifacts.md](architecture/artifacts.md) | 产物格式：一份富信息 JSON + 按需导出 | 规范 |
-| [architecture/pipeline.md](architecture/pipeline.md) | OCR 全流程的技术路径：每一段做什么、哪些判据以采样间隔为单位 | 含实测 |
+| [dev-guide/README.md](dev-guide/README.md) | 开发指南：环境、常用命令、worktree 并行开发与长任务纪律 | 规范 |
+| [dev-guide/verification.md](dev-guide/verification.md) | 验证与报数：指标、跑多长、A/B、墙钟、报数口径与追溯 | 规范 |
+| [dev-guide/rulers.md](dev-guide/rulers.md) | 评测尺与真值口径：evalset、miss_detect、events_eval、delivery_cases、slot_pairs | 规范 |
+| [dev-guide/pitfalls.md](dev-guide/pitfalls.md) | 已知的坑：成立条件与排查陷阱 | 规范 |
+| [architecture/README.md](architecture/README.md) | 架构说明：模块分工、产物契约、帧身份、推理服务、obs 复用与阶段 5 烧录 | 规范 |
+| [architecture/pipeline.md](architecture/pipeline.md) | OCR 全流程技术路径与以采样间隔为单位的判据表 | 规范 · 含实测 |
+| [architecture/artifacts.md](architecture/artifacts.md) | 一级产物与导出契约：`tracks.json`、`matched.json` 与四条契约 | 规范 |
+| [architecture/script-ass.md](architecture/script-ass.md) | 字幕稿与阶段 4 排版契约：`*.script.ass`、`fo:` 参数、排版与竖排 | 规范 |
+| [architecture/defaults.md](architecture/defaults.md) | 采纳规则与现行关键默认值速查 | 规范 |
+| [architecture/defaults-log.md](architecture/defaults-log.md) | 默认值决策日志（1.1–1.96）与量过未采纳的实验台账 | 台账 · 含实测 |

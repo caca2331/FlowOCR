@@ -56,16 +56,50 @@ def t_panel_like() -> None:
                {"id": "r01", "kind": "region", "label": "noise",
                 "srt": "x-region01-noise.srt", "ui_lines": [],
                 "cues": [{"id": "n0", "t_start": 4_000_000, "t_end": 5_000_000, "events": [0]}]}]}
-    cues, evs_of, panel_of = SM.feed_from_doc(doc, "nonoise")
+    cues, evs_of, panel_of, _ = SM.feed_from_doc(doc, "nonoise")
     check("feed nonoise 排除主轨那条聚合轨（不然同一段文字喂两遍）", len(cues) == 2,
           f"{len(cues)} 条")
     check("feed nonoise 不含 noise 轨", all("noise" not in c.source for c in cues))
     check("feed all 含 noise 轨", len(SM.feed_from_doc(doc, "all")[0]) == 3)
+    # scored：不看区域标签、按事件上的 junk 取舍；去掉的事件另成保留 cue（只给夹缝认领）；没有 junk 的旧产物当场报错
+    sd = _copy0.deepcopy(doc)
+    sd["events"][0]["junk"], sd["events"][1]["junk"] = 0.1, 0.9
+    sc, sevs, _, srv = SM.feed_from_doc(sd, "scored")
+    check("feed scored 按 junk 去事件、noise 区域里的低分事件照喂；去掉的整条成保留 cue",
+          [[e["text"] for e in x] for x in sevs] == [["正文"], ["面板行"], ["正文"]] and srv == [False, True, False],
+          ([[e["text"] for e in x] for x in sevs], srv))
+
+    zd = _copy0.deepcopy(sd)
+    zd["tracks"][1]["cues"][0]["t_end"] = 0          # 起止相同的 cue（产物里真有：hsr-s2 5 条）
+    check("feed scored：没拆开的零时长 cue 照喂（同 nonoise）", SM.feed_from_doc(zd, "scored")[3].count(False) == 2,
+          SM.feed_from_doc(zd, "scored")[3])
+
+    def fed_res(d):
+        cs, _, _, rv = SM.feed_from_doc(d, "scored")
+        return [(c.start, c.end) for c, r in zip(cs, rv) if not r], [(c.start, c.end, c.lines) for c, r in zip(cs, rv) if r]
+    # 去掉的事件撑出了 cue 的头：起点裁到留下的事件；尾是留下的事件撑的，不动
+    cd = with_main({"size": [1920, H], "provenance": {"main_track": "r00"},
+          "events": [{"text": "F", "box": [300, 800, 340, 840], "t_start": 0, "t_end": 1_000_000, "junk": 0.9},
+                     {"text": "正文", "box": [300, 880, 1600, 925], "t_start": 400_000, "t_end": 1_000_000, "junk": 0.1}],
+          "tracks": [{"id": "r00", "kind": "region", "label": "dialogue-or-caption", "srt": "x.srt", "ui_lines": [],
+                      "cues": [{"id": "c0", "t_start": 0, "t_end": 1_000_000, "events": [0, 1]}]}]})
+    clip = fed_res(cd)
+    check("feed scored：去掉的事件撑出来的首尾裁到留下的事件（起止不再沿用被去掉的 F 的）；F 自成保留 cue、时段是它自己的",
+          clip == ([(0.4, 1.0)], [(0.0, 1.0, ("F",))]), clip)
+    cd["events"][1]["t_start"] = 1_000_000          # 留下的字在这条 cue 结束那一刻才出现：裁完没有时长，整条不喂
+    check("feed scored：裁完没有时长的 cue 不喂（保留 cue 照出）", fed_res(cd) == ([], [(0.0, 1.0, ("F",))]), fed_res(cd))
+    cd["events"][0]["t_start"], cd["events"][1]["t_start"] = 400_000, 0     # 反过来：留下的字撑出了头，保留 cue 的起点裁到 F 自己那头
+    check("feed scored：保留 cue 同样裁到自己的事件", fed_res(cd)[1] == [(0.4, 1.0, ("F",))], fed_res(cd))
+    try:
+        SM.feed_from_doc(doc, "scored")
+        check("没有 junk 的产物喂 scored 当场报错", False)
+    except SystemExit as e:
+        check("没有 junk 的产物喂 scored 当场报错", "junk" in str(e))
     check("面板标随 cue 一起返回（strict 用）", panel_of == [False, True], f"{panel_of}")
     check("cue 的来源轨记在 Cue.source 上（归因用）",
           {c.source for c in cues} == {"x-region00.srt"})
-    kept, _, _ = SM.feed_from_doc(doc, "nonoise", "keep")
-    dropped, _, _ = SM.feed_from_doc(doc, "nonoise", "drop")
+    kept, _, _, _ = SM.feed_from_doc(doc, "nonoise", "keep")
+    dropped, _, _, _ = SM.feed_from_doc(doc, "nonoise", "drop")
     check("--feed-panel drop 按标剔掉面板样 cue", len(kept) - len(dropped) == 1,
           f"{len(kept)} -> {len(dropped)}")
     check("drop 之后剩下的是正文那条", len(dropped) == 1 and dropped[0].lines == ("正文",))
@@ -77,7 +111,7 @@ def t_panel_like() -> None:
                      {"text": "「渡画泉隠」", "box": [1032, 858, 1184, 887]},
                      {"text": "船の行き先は境界", "box": [500, 860, 974, 887]}]
     row["tracks"][1]["cues"] = [{"id": "c0", "t_start": 0, "t_end": 1_000_000, "events": [0, 1, 2, 3]}]
-    rc, revs, _ = SM.feed_from_doc(row, "nonoise")
+    rc, revs, _, _ = SM.feed_from_doc(row, "nonoise")
     check("feed 的 cue 文字按行从上往下、行内从左往右拼（同一行的几段连成一行）",
           rc[0].lines == ("姫子", "船の行き先は境界「渡画泉隠」と呼ばれる場所よ。") and len(revs[0]) == 4,
           (rc[0].lines, len(revs[0])))
@@ -85,7 +119,7 @@ def t_panel_like() -> None:
     # **喂入是白名单，不是黑名单**（2026-09-20，owner 和复审同时指出的真回归）：
     # `kind="nameplate"` 轨和区域轨**装的是同一批 run**（build_tracks 有意让它重叠），
     # 原来这里只排 `kind == "main"`，名牌于是被喂第二遍、而且是**独立成条**的形式——
-    # audit-3 记过代价：只有名字的 cue 会去抢含名字的剧本行，**重复认领涨 2.2~7.0 倍**。
+    # audit-3 记过代价：只有名字的 cue 会去抢含名字的剧本行，**每多 1 条净覆盖，重复认领多 2.2–7.0 条**。
     # 游戏素材的用途 2 默认就是 `--feed nonoise`，这条路是通的。
     withnp = _copy0.deepcopy(doc)
     withnp["tracks"].append(
@@ -98,14 +132,14 @@ def t_panel_like() -> None:
         check(f"加一条名牌轨，`--feed {mode}` 的条数不变（同一批 run 不许喂两遍）", a == b,
               f"{a} -> {b}")
 
-    # **三种主轨形态都不许丢真实区域**（2026-09-18 审计的 P1）：`build_tracks` 只在真的并了带时
-    # 才另建一条 `kind="main"` 的聚合轨；**没并带时 `provenance.main_track` 直接指向一条真实区域**
-    # （`r00` 那种）。原来按 `id == main_track` 排，于是只有一条字幕区域的产物上全量喂入输出 0 条。
+    # **三种主轨形态都不许丢真实区域**（2026-09-18 审计的 P1）：`flowocr-tracks/1` 时 `build_tracks` 只在真的并了带时
+    # 才另建一条 `kind="main"` 的聚合轨，没并带时 `provenance.main_track` 直接指向一条真实区域（`r00` 那种）；
+    # 原来按 `id == main_track` 排，于是只有一条字幕区域的产物上全量喂入输出 0 条。`/2` 起主轨总是 `kind=main`，白名单照旧要按 `kind` 排。
     import copy as _copy
     no_agg = _copy.deepcopy(doc)
     no_agg["tracks"] = [tr for tr in no_agg["tracks"] if tr.get("kind") != "main"]
     no_agg["provenance"]["main_track"] = "r00"          # 没并带：主轨就是那条真实区域
-    got, _, _ = SM.feed_from_doc(no_agg, "nonoise")
+    got, _, _, _ = SM.feed_from_doc(no_agg, "nonoise")
     check("**没并带时不许把真实主区域排掉**（审计 P1：那会把正文整条扔了）", len(got) == 2,
           f"{len(got)} 条")
     only_one = _copy.deepcopy(no_agg)
@@ -200,6 +234,31 @@ def t_punct() -> None:
     for s in ("エマくん。", "……っと言った", "A", "1"):
         check(f"{s!r} 不判为纯标点", not evalkit.is_punct_only(s))
     check("ASS 换行符先去掉再判", evalkit.is_punct_only("……" + chr(92) + "N！"))
+    # "不算内容字"只有一份定义（`textfold.is_content_char`）：空白、`\N`、类别 P* / S*、`ー` `~` 和促音 `ッ` `っ`。
+    # 三档（`evalkit`）和匹配器的纯标点（`textfold.punct_only`）以前各有一张表：横线、`【】`、`█` 在三档里算内容字，`ッ` 在匹配器里算
+    from flowocr import textfold
+    for s in ("～", "─", "█", "〜", "·", "•", "【】", "—–", "♪★◆"):
+        check(f"{s!r} 不是内容字（三档和纯标点同口径）", evalkit.content_len(s) == 0 and textfold.punct_only(s),
+              (evalkit.content_len(s), textfold.punct_only(s)))
+    check("`ッ！` 是纯标点（促音在小书写假名折大之前判，折完是内容字 `ツ`）",
+          textfold.punct_only("ッ！") and evalkit.triviality("ッ！") == evalkit.CLASSES[0] and textfold.punct_only("ｯ！"))
+    check("`つ` 是 1 个内容字、`ラーメン` 是 3 个（词里的长音也不数）",
+          evalkit.content_len("つ") == 1 and evalkit.content_len("ラーメン") == 3,
+          (evalkit.content_len("つ"), evalkit.content_len("ラーメン")))
+    check("半角长音 NFKC 后不数、平假名促音同片假名",
+          evalkit.content_len("ﾗｰﾒﾝ") == 3 and textfold.punct_only("っ！") and evalkit.content_len("ちょっと") == 3,
+          (evalkit.content_len("ﾗｰﾒﾝ"), textfold.punct_only("っ！"), evalkit.content_len("ちょっと")))
+    check("NFKC 展成带字母的符号（`™` `℃` `㍻`）原字是 S*，不是内容字",
+          all(not textfold.is_content_char(c) for c in "™℃㍻"))
+    from flowocr.analyze import pair_features
+    check("聚类尺的 `pair_features.content_len` 有意不同（按 isalnum，长音促音都数）：别顺手统一，标注集按它筛的",
+          pair_features.content_len("ラーメン") == 4 and pair_features.content_len("ッ") == 1)
+    for q, s in (("──", "──"), ("··", "··"), ("•", "・"), ("——！", "——ッ！"), ("ーー！", "ーー！")):
+        check(f"{q!r} 按纯标点认得上 {s!r}", textfold.punct_fits(q, s))
+    check("认不出标点类的纯标点（`っ`、`【】`）`punct_fits` 不认（naninovel 的分叉改按相似度比）",
+          not textfold.punct_fits("っ", "っ") and not textfold.punct_fits("【】", "【】"))
+    check("纯标点要有字符：空串、只有空白和 `\\N` 的不算（三档里归纯标点档）",
+          not textfold.punct_only("") and not textfold.punct_only(" " + chr(92) + "N") and evalkit.is_punct_only(""))
     check("median 偶数取两中间数的平均", evalkit.median([1, 2, 3, 4]) == 2.5)
     check("median 奇数取中间那个", evalkit.median([5, 1, 3]) == 3)
 
@@ -239,58 +298,21 @@ def t_purity() -> None:
     check("没有名字的组不进中位数统计", purity([[0, 1]], [False, False], 0.5) == (0, 0, 0.0))
 
 
-def t_nameplate() -> None:
-    """挑名牌的几何判据：**主角的名牌不能被当成水印排掉**。
+def t_nameplate_attach() -> None:
+    """`merge_nameplate --paste` 的贴法：**时间重叠最大**那条，不是"起点最近"也不是"覆盖起点的最后一条"
+    （speaker-name-line 报告：那两种只有 73.1% / 97.2% 对）。"""
+    print("[名牌贴法]")
+    from flowocr.analyze.merge_nameplate import attach
 
-    存在的理由（methodology-audit-2 报告 §3.5）：原判据用
-    `dominant_share <= 0.5` 排水印，而主角 `階堂ヒロ` 占那块区域 68-85%，
-    于是 f3/f4/f5 主角的名牌整块被排除，召回卡在 40-51%，
-    **而这件事在任何自检里都不会响**——它只是少挑了一个区域。
-    """
-    print("[nameplate 判据]")
-    import argparse
-
-    from flowocr.analyze import nameplate
-
-    ap = argparse.ArgumentParser()
-    nameplate.add_args(ap)
-    a = ap.parse_args([])
-
-    def reg(i, **kw):
-        d = {"i": i, "label": "x", "n": 500, "cy": 0.72, "cx_std": 0.02, "h": 137,
-             "pers": 0.7, "distinct": 0.08, "domi": 0.2, "dur": 4.5, "fill": 0.4,
-             "score": 1.0, "runs": []}
-        d.update(kw)
-        return d
-
-    main_r = reg(0, cy=0.824, h=41, score=999.0)
-    plate = reg(1)
-    hero = reg(2, domi=0.85)                    # 主角一个人占 85%
-    auto = reg(3, dur=25.0, fill=0.9)           # `Auto` 按钮
-    junk = reg(4, dur=0.5)                      # 误识的图标
-    title = reg(5, cy=0.30)                     # 屏幕顶上的标题
-    small = reg(6, h=45)                        # 字号和正文差不多
-    got_main, picked = nameplate.pick([main_r, plate, hero, auto, junk, title, small], a)
-    ids = {r["i"] for r in picked}
-    check("主轨认的是 primary_score 最高的", got_main["i"] == 0)
-    check("普通名牌挑中", 1 in ids)
-    check("**主角独占 85% 的名牌也要挑中**（这是 domi 判据栽的地方）", 2 in ids, sorted(ids))
-    check("常驻按钮（时长 25s）不挑", 3 not in ids)
-    check("误识图标（时长 0.5s）不挑", 4 not in ids)
-    check("屏幕顶上的标题不挑（dy 上界不能省）", 5 not in ids)
-    check("字号和正文差不多的不挑", 6 not in ids)
-
-    # 贴法：**时间重叠最大**那条，不是"起点最近"也不是"覆盖起点的最后一条"
-    # （speaker-name-line 报告：那两种只有 73.1% / 97.2% 对）
     C = srtio.Cue
     main = [C(10.0, 12.0, ("台词甲",)), C(12.5, 16.0, ("台词乙",))]
     names = [C(9.5, 12.2, ("桜羽エマ",))]        # 和甲重叠 2.0s、和乙重叠 0
-    blocks, tagged = nameplate.attach(main, names)
+    blocks, tagged = attach(main, names)
     check("名牌贴进重叠最大的那条", blocks[0][2] == ["桜羽エマ", "台词甲"], blocks[0][2])
     check("不重叠的那条不动", blocks[1][2] == ["台词乙"], blocks[1][2])
     check("贴上几条要报出来", tagged == 1, tagged)
     check("cue 数不变（贴进去 != 多一条）", len(blocks) == len(main))
-    dup = nameplate.attach([C(10.0, 12.0, ("桜羽エマ", "台词甲"))], names)
+    dup = attach([C(10.0, 12.0, ("桜羽エマ", "台词甲"))], names)
     check("正文里已经粘着这个名字就不重复贴", dup[1] == 0, dup[1])
 
 
@@ -413,10 +435,10 @@ def t_typewriter_fuse() -> None:
         _p = Path(_d) / "o.jsonl"
         _p.write_text('{"_meta": {}}\n' + _rows(0), encoding="utf-8")
         _mixed = RB.attach_ocr([_j() for _ in range(TF.OCR_SLOPES_MIN - 1)] + [dict(_j(), effect_pool=False)], _p)
-    check("全片 OCR 打字速度只从正文区域的 job 统计（defaults.md 1.65）：标题 / UI 的 job（effect_pool=False）不凑数",
+    check("全片 OCR 打字速度只从正文区域的 job 统计（defaults-log.md 1.65）：标题 / UI 的 job（effect_pool=False）不凑数",
           _mixed is None, _mixed)
 
-    # 回抠覆盖全部区域、文字效果只看正文区域（defaults.md 1.65）
+    # 回抠覆盖全部区域、文字效果只看正文区域（defaults-log.md 1.65）
     _sig = inspect.signature(RB.refine_tracks).parameters["labels"].default
     check("回抠默认覆盖全部区域：DEFAULT_LABELS = all，refine_tracks 的默认就是它",
           RB.DEFAULT_LABELS == "all" and _sig == RB.DEFAULT_LABELS, (RB.DEFAULT_LABELS, _sig))
@@ -459,6 +481,26 @@ def t_typewriter_fuse() -> None:
         TF.ocr_fit = _of
     check("combine：外推首字压在区间下界上不投票（像素三路平票时取像素那边）；不在下界上的外推值照旧排第一",
           _pinned["first"] == TF.snap(_ts, 866_667) and _free["first"] == TF.snap(_ts, 850_000), (_pinned, _free))
+    # issue #3：亮字压在亮底上，出字前一致率就停在门上方，出字时跳到 1
+    check("settled_at：窗首就过门时，有干净的跳变取跳变那一帧；不在窗首的照 last_onset",
+          [TF.settled_at([0.75, 0.78, 0.74, 0.76, 1.0, 0.98, 1.0]), TF.settled_at([0.2, 0.3, 0.65, 0.9, 1.0])] == [4, 2])
+    check("settled_at：一直在的字仍给 0（一路高、高处抖、落差不够、只有模板帧那一跳）；一帧都不过门给 None",
+          [TF.settled_at([0.95, 1.0, 0.97, 1.0]), TF.settled_at([0.86, 0.93, 0.88, 0.95, 0.91, 0.97]),
+           TF.settled_at([0.82, 0.8, 0.95, 0.96, 1.0]), TF.settled_at([0.7, 0.72, 0.71, 1.0]), TF.settled_at([0.1, 0.2])]
+          == [0, 0, 0, 0, None])
+    check("fit_cells：窗首的格少于一半时去掉；没在窗首的不到两格、或窗首的占多数时全留",
+          TF.fit_cells([(0, 0), (1, 5), (2, 6), (3, 7)]) == [(1, 5), (2, 6), (3, 7)]
+          and TF.fit_cells([(0, 0), (1, 5)]) == [(0, 0), (1, 5)]
+          and TF.fit_cells([(0, 0), (1, 0), (2, 0), (3, 4), (4, 5)]) == [(0, 0), (1, 0), (2, 0), (3, 4), (4, 5)])
+    # 合成一行三个字：第 0 格的字形像素出字前后一样亮（窗首，找不到跳变），第 1、2 格在第 5 帧出来
+    _row = np.full((10, 18, 36), 90, np.uint8)
+    for _c in range(3):
+        _row[:, 4:14, 2 + 12 * _c:10 + 12 * _c] = 250 if _c == 0 else 120
+        _row[5:, 4:14, 2 + 12 * _c:10 + 12 * _c] = 250
+    _rts = [i * 16_667 for i in range(10)]
+    _rfit = TF.cell_fit(_row, _rts, 0, 36, 3)
+    check("cell_fit：窗首的那一格不进直线，首字、全字都是第 5 帧",
+          _rfit is not None and abs(_rfit[0] - _rts[5]) < 1 and abs(_rfit[1] - _rts[5]) < 1, _rfit)
     check("last_onset 取最后一段持续到末尾的过门起点", TF.last_onset([1, 1, 0, 1, 1]) == 3)
     check("末帧不过门 = 没找到（不给端点）", TF.last_onset([1, 1, 0]) is None)
     check("字一帧弹出：开始出现 = 定稿那一帧", TF.rise_onset([0, 0, 0, 1, 1]) == 3)
@@ -500,9 +542,9 @@ def t_typewriter_fuse() -> None:
           TE.cost_of(late20, "full") == 60 and TE.cost_of(early20, "full") == 30
           and TE.cost_of(early20, "gone") == 60 and TE.cost_of(late20, "gone") == 30,
           (TE.cost_of(late20, "full"), TE.cost_of(early20, "full"), TE.cost_of(early20, "gone"), TE.cost_of(late20, "gone")))
-    te_doc = {"provenance": {"main_track": "r00"}, "tracks": [{"id": "r00", "kind": "region", "cues": [{"events": [0, 1]}]}],
+    te_doc = with_main({"provenance": {"main_track": "r00"}, "tracks": [{"id": "r00", "kind": "region", "cues": [{"events": [0, 1]}]}],
               "events": [{"id": 0, "text": "あ", "t_start": 1_000_000, "t_end": 3_000_000, "t_end_how": "open"},
-                         {"id": 1, "text": "い", "t_start": 5_000_000, "t_end": 7_000_000, "t_end_how": "ncc"}]}
+                         {"id": 1, "text": "い", "t_start": 5_000_000, "t_end": 7_000_000, "t_end_how": "ncc"}]})
     te = TE.score(te_doc, {"events": [{"text": "あ", "first": 1.0, "gone": 4.0}, {"text": "い", "first": 5.0, "gone": 7.0}]},
                   False, "")
     check("评测：完全消失是开放边界（t_end_how = open，只是下界）的单独数、不进分档和代价；量到的照常打",
@@ -872,7 +914,7 @@ def t_edge_refine() -> None:
           job["refined"] and abs(run["t_start"] - 30 * us) < 1 and abs(run["t_full"] - 42 * us) < 1
           and abs(run["t_end"] - 90 * us) < 1 and abs(run["t_full_end"] - 89 * us) < 1 and run["t_end_how"] == "curve", run)
 
-    # 末段在动的门（defaults.md 1.65）：同一份证据，run 的采样级终点放在帧 96（晚于真值 90），看终点认不认结尾窗
+    # 末段在动的门（defaults-log.md 1.65）：同一份证据，run 的采样级终点放在帧 96（晚于真值 90），看终点认不认结尾窗
     def settle(boxes, starts=True, t_end=96, **job_extra):
         r = dict(run, t_start=P(30), t_end=P(t_end), t_full=None, **({"boxes": boxes} if boxes else {}))
         r.pop("t_end_how", None), r.pop("t_full_end", None)
@@ -986,6 +1028,10 @@ def t_edge_refine() -> None:
     ev3 = rb.refine_from_obs([j3], obs, us, P(6))
     check("refine_from_obs：「前一票」按 1.5 个名义间隔找（间隔比名义长一帧时照样认领段首证据）",
           ev3["jobs_with_on"] == 1, ev3)
+    # 停着一跳拆开的前段：终点夹到了后段首票（不等距网格），"终点 − 一个间隔"不是末票；末票由 last_of 给
+    run4 = dict(run, id=7, t_end=P(87))
+    ev4 = [rb.refine_from_obs([rb.make_job(dict(run4), P(6))], obs, us, P(6), last_of=lo)["jobs_with_off"] for lo in (None, {7: P(84)})]
+    check("refine_from_obs：终点不是末票 + 一个间隔的事件按 last_of 给的末票认领结尾证据", ev4 == [0, 1], ev4)
     obs_old = d / "old.jsonl"
     obs_old.write_text(json.dumps({"_meta": {"stride": 6}}) + "\n", encoding="utf-8")
     check("refine_from_obs：obs 没记 aux_clock（旧的帧号口径）就报错，不拿别的时间桶吸附",
@@ -1018,6 +1064,50 @@ def t_slot_fits_why() -> None:
     hit = {bt.slot_fits_why(a, b, 1920, True)[1] for a, b in pairs} - {""}
     check("随机签名能覆盖到多条判据（否则这个测试没在测东西）",
           len(hit) >= 3, f"只覆盖到 {sorted(hit)}")
+
+
+def t_slot_orient_gate() -> None:
+    print("build_tracks：跨窗缝合的方向门（owner 2026-12-07 定为唯一行为，defaults-log.md 1.90）")
+    from flowocr.analyze import build_tracks as bt
+
+    def run(box, text):
+        return bt.Run(box=box, text=text, t_start=0, t_end=1, n_obs=1, conf=1.0)
+    # 竖排集片段 5（852×480）：上方的横排标题和右边的竖排列，除了方向，几何上过得了缝合的全部几何门
+    runs = [run([11, 60, 834, 179], "金川案成功も称賛なし"),
+            run([621, 43, 725, 338], "マジドに"), run([529, 40, 647, 476], "見てるよね？"), run([658, 46, 802, 460], "紗耶の活躍")]
+    title, cols = bt.region_geom(runs, [0]), bt.region_geom(runs, [1, 2, 3])
+    cols_h = cols[:7] + (0.0,)            # 同一块几何、只把方向改成横排：两边都横排时 y 尺度按字号，正是没有门时的判法
+    check("门要拦的形状：片段 5 的标题和竖排列只差方向（把竖排一边当横排，其余几何门都过）",
+          bt.slot_fits(title, cols_h, 852, True) is not None and bt.slot_fits(cols_h, title, 852, True) is not None)
+    check("横排为主和竖排为主的不缝，理由是方向（两个方向都拦）",
+          bt.slot_fits_why(title, cols, 852, True) == (None, "横竖不同")
+          and bt.slot_fits_why(cols, title, 852, True) == (None, "横竖不同"))
+    check("同方向的照旧（两边都竖排、两边都横排）",
+          bt.slot_fits(cols, cols, 852, True) is not None and bt.slot_fits(title, title, 852, True) is not None)
+    check("方向门排在所有判据最前：锚点关着（--no-slot-anchor）也拦",
+          bt.slot_fits_why(title, cols, 852, False) == (None, "横竖不同"))
+    wr = [{"runs": [0]}, {"runs": [1, 2, 3]}]
+    on = bt.stitch_slots(runs, wr, 852, 480)
+    on_r = bt.stitch_slots(runs, wr, 852, 480, reassign=True)
+    check("stitch_slots：标题和竖排列拆成两个槽位（重分配开着、关着都是）", len(on) == 2 and len(on_r) == 2, (on, on_r))
+    sc = lambda slots: bt.slot_consistency(runs, wr, slots, 852, True, False, bt.SLOT_SPAN_RATIO, "median")  # noqa: E731
+    check("slot_consistency 用同一道门：硬并成一个槽位的报『横竖不同』，缝合出来的槽位 0 个不满足",
+          sc([[0, 1]])[2].get("横竖不同", 0) >= 1 and sc(on)[0] == 0, (sc([[0, 1]]), sc(on)))
+    try:
+        bt.make_parser().parse_args(["x.jsonl", "--outdir", "o", "--no-slot-orient-gate"])
+        gone = False
+    except SystemExit:
+        gone = True
+    check("CLI：方向门没有开关（--no-slot-orient-gate 不认）", gone and not hasattr(bt.make_parser().parse_args(["x.jsonl", "--outdir", "o"]), "slot_orient_gate"))
+    from flowocr.analyze import cluster_layers as CL
+    L = CL.Layers("t", Path("o.jsonl"), "v", 852, 480, 1, CL._args("t", []), runs, wr, "")
+    check("cluster_layers.stitch（聚类的尺）缝出来的和生产一样拆开", len(CL.stitch(L)) == 2, CL.stitch(L))
+    try:
+        CL.check_extra(["--slot-orient-gate"])
+        ok = False
+    except SystemExit:
+        ok = True
+    check("聚类的尺 --build-args 不认方向门的旗", ok and "slot_orient_gate" not in CL.STITCH_ARGS + CL.LAYER_ARGS)
 
 
 def t_evpair() -> None:
@@ -1086,27 +1176,45 @@ def t_nameplate_track() -> None:
           "src/flowocr/analyze/uigate.py" in bt.CODE_FP_FILES, bt.CODE_FP_FILES)
 
     # 一个最小的 doc：两条 run，一条是名牌（在正文带上方、时长更长、文本重复）
-    body = [uigate.Item((300, 880, 1600, 925), t, t + 4_000_000, f"这是第{i}句台词，够长了")
+    body = [uigate.Item((300, 880, 1600, 925), t, t + 4_000_000, f"这是第{i}句台词，够长了", key=("b", i))
             for i, t in enumerate(range(0, 40_000_000, 5_000_000))]
-    plate = [uigate.Item((300, 800, 500, 845), t, t + 4_500_000, "階堂ヒロ")
-             for t in range(0, 40_000_000, 5_000_000)]
-    got = uigate.pick_nameplates(body + plate, win_us=120_000_000)
+    plate = [uigate.Item((300, 800, 500, 845), t, t + 4_500_000, "階堂ヒロ", key=("p", k))
+             for k, t in enumerate(range(0, 40_000_000, 5_000_000))]
+    keys = {it.key for it in body}     # 主轨成员：正文那几条
+    got = uigate.pick_nameplates(body + plate, win_us=120_000_000, body=keys)
     check("名牌挑得出来（在正文带上方 + 时长 ≥ 台词 + 词表小）",
           got and all(it.text == "階堂ヒロ" for it in got), [it.text for it in got][:3])
     check("正文自己不会被当成名牌", all(it not in body for it in got))
     # 把正文的时长拉长到名牌之上 → 第 6 条判据（时长 ≥ 台词）把它挡掉
-    long_body = [uigate.Item(b.box, b.t0, b.t0 + 9_000_000, b.text) for b in body]
+    long_body = [uigate.Item(b.box, b.t0, b.t0 + 9_000_000, b.text, key=b.key) for b in body]
     check("正文更长时名牌被挡掉（owner 09-19：时长通常 >= 台词）",
-          not uigate.pick_nameplates(long_body + plate, win_us=120_000_000))
+          not uigate.pick_nameplates(long_body + plate, win_us=120_000_000, body=keys))
     # **窗里东西太少就不判**（`len(chunk) < 10` 那条地板）：窗开到 10 秒时每窗只剩两三条，
     # 带都聚不出来。钉住这个行为——它解释了"为什么窗不能开太小"。
     check("窗太小（每窗不足 10 条）时一条都不挑，不会瞎判",
-          not uigate.pick_nameplates(body + plate, win_us=10_000_000))
+          not uigate.pick_nameplates(body + plate, win_us=10_000_000, body=keys))
+
+    # **正文带拿主轨当参照**（`body`，main-runs 计划）：没台词的窗里菜单当正文、上方的按钮标成名牌（F4）
+    check("给了主轨成员：窗里没有主轨成员就一条不标（菜单不再当正文）",
+          not uigate.pick_nameplates(body + plate, win_us=120_000_000, body=set()))
+    check("给了主轨成员：名牌自己进了主轨也不把正文带顶上去（正文长度门留着）",
+          {it.text for it in uigate.pick_nameplates(body + plate, win_us=120_000_000,
+                                                    body=keys | {it.key for it in plate})} == {"階堂ヒロ"})
+    # 占比门留着：主轨里一闪而过的两个框位（夹在名牌和正文之间）不许把正文带顶上去（G6：f-hsr-s3 的 `虚照`）
+    flash = [uigate.Item((300, 820, 900, 865), 1_000_000, 1_500_000, "一闪而过的半截台词", key=("f", 0)),
+             uigate.Item((1000, 825, 1600, 870), 6_000_000, 6_500_000, "另一处一闪而过的字", key=("f", 1))]
+    check("给了主轨成员：一闪而过的主轨框位不把正文带顶上去（占比门留着）",
+          {it.text for it in uigate.pick_nameplates(body + plate + flash, win_us=120_000_000,
+                                                    body=keys | {it.key for it in flash})} == {"階堂ヒロ"})
+    menu = [uigate.Item((300, 880, 1600, 925), t, t + 4_000_000, f"菜单第{i}项说明文字够长", key=("m", i))
+            for i, t in enumerate(range(0, 40_000_000, 5_000_000))]
+    check("给了主轨成员：正文带只认含主轨成员的框位（只有菜单的窗不标）",
+          not uigate.pick_nameplates(menu + plate, win_us=120_000_000, body=keys))
 
 
 def t_within_regions() -> None:
     """非区域轨只装区域轨已有的 run（2026-10-05：`--srt-mode body` 的筛行按上下文定，
-    同一条 run 在区域轨里被筛、在并带主轨 / 名牌轨里留下，写到最后被 schema 拦下，12 臂崩 2 臂）。"""
+    同一条 run 在区域轨里被筛、在主轨 / 名牌轨里留下，写到最后被 schema 拦下，12 臂崩 2 臂）。"""
     print("非区域轨的段：只留区域轨里已有的 run")
     from types import SimpleNamespace
 
@@ -1119,7 +1227,7 @@ def t_within_regions() -> None:
           [(s, e, [r.text for r in rs]) for s, e, rs in got] == [(0, 10, ["甲", "乙"]), (20, 30, ["乙"])] and dropped == 1,
           (got, dropped))
     src = (ROOT / "src" / "flowocr" / "analyze" / "build_tracks.py").read_text(encoding="utf-8")
-    check("并带主轨和名牌轨的段都过这道闸", src.count("within_regions(cue_segments(") == 2)
+    check("主轨和名牌轨的段都过这道闸", src.count("within_regions(cue_segments(") == 2)
 
 
 def t_column_regions() -> None:
@@ -1145,6 +1253,80 @@ def t_column_regions() -> None:
     check("建轨并区：挨着的两列并成一块，远处的列、宽比超门的列各自一块", got == [[0, 1], [2], [3]], got)
     got = sorted(sorted(g) for g in bt.build_regions(runs, tracks, 1920, 1080, h_ratio=0))
     check("--region-h-ratio 0 也关掉列宽比门（挨着的宽列并进来），远处的列仍然分开", got == [[0, 1], [2, 3]], got)
+
+
+def t_region_assign() -> None:
+    """窗内并区的连块方式（`--region-assign`，cluster-uf 实验）：默认 `uf` 照旧是并查集；两条实验臂不沿一串相邻行传染、对话框（名牌 + 两三行）照旧一块。"""
+    print("窗内并区：连块方式")
+    import inspect
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.analyze import slot_pairs as SP
+
+    def row(y, text, h=30, x0=400, x1=1500, t=0):
+        return bt.Run(box=[x0, y, x1, y + h], text=text, t_start=t, t_end=t + 1_000_000, n_obs=2, conf=0.9)
+    # 一列菜单：8 行、行距 1.6 个字高，每一步都过两两相邻的门（2.2），两端隔 11 个字高
+    menu = [row(100 + 48 * k, f"項目{k}") for k in range(8)]
+    # 对话框：名牌（字高 0.8）在上、三行正文行距 1.3 个字高
+    box = [row(760, "アキラ", h=24, x0=400, x1=560), row(800, "一行目"), row(839, "二行目"), row(878, "三行目")]
+    one = lambda rs: [[i] for i in range(len(rs))]   # noqa: E731
+    sig = inspect.signature(bt.build_regions).parameters["assign"].default
+    check("默认是并查集 `uf`，命令行默认同一个值", sig == "uf"
+          and bt.make_parser().parse_args(["o.jsonl", "--outdir", "o"]).region_assign == "uf")
+    check("uf：菜单一整列串成一块（传染，现行行为）", len(bt.build_regions(menu, one(menu), 1920, 1080)) == 1)
+    for arm in ("seed", "cap"):
+        got = bt.build_regions(menu, one(menu), 1920, 1080, assign=arm)
+        span = max((max(menu[i].cy for i in g) - min(menu[i].cy for i in g)) / 30 for g in got)
+        cap = 2 * bt.REGION_SEED_R if arm == "seed" else bt.REGION_CAP_SPAN
+        check(f"{arm}：菜单拆成几块、每块行心跨度封顶（不沿相邻行传染）", len(got) >= 2 and span <= cap, (got, span))
+        check(f"{arm}：名牌 + 三行台词的对话框照旧一块",
+              bt.build_regions(box, one(box), 1920, 1080, assign=arm) == [[0, 1, 2, 3]],
+              bt.build_regions(box, one(box), 1920, 1080, assign=arm))
+    check("三种连块方式用同一道两两相邻判据：两两都不相邻的轨哪种都不并",
+          all(len(bt.build_regions([row(100, "上"), row(600, "下")], [[0], [1]], 1920, 1080, assign=a)) == 2
+              for a in bt.REGION_ASSIGN))
+    # seed 的契约是"限制链式扩张"、不是"只许直接邻接种子"：行距 2 个字高的一串，接力到种子半径内的入组，出了半径的另开块
+    chain = [row(100 + 60 * k, f"行{k}") for k in range(4)]          # 离种子 0 / 2 / 4 / 6 个字高
+    got = sorted(sorted(g) for g in bt.build_regions(chain, one(chain), 1920, 1080, assign="seed"))
+    check(f"seed：经中间行接力、离种子 4 个字高（≤ {bt.REGION_SEED_R:g}）的入组，6 个字高的另开块",
+          got == [[0, 1, 2], [3]], got)
+    # cap 混排：一行横排压在五列竖排上（列宽 20、列心横跨 160 px）。整块几何按 `linked` 的约定（有横排就按横排看），结果和输入顺序无关
+    cols = [row(300, "あいう", h=45, x0=500 + 40 * k, x1=520 + 40 * k) for k in range(5)]
+    head = row(307, "横に長い見出しの行", x0=480, x1=700)
+    orders = [cols + [head], [head] + cols]
+    groups = [sorted(sorted(id(rs[i]) for i in g) for g in bt.build_regions(rs, one(rs), 1920, 1080, assign="cap")) for rs in orders]
+    check("cap：横排行和竖排列混在一块时，分组和输入顺序无关", groups[0] == groups[1] and all(bt.vertical_run(c) for c in cols), groups)
+    raised = False
+    try:
+        bt.build_regions(menu, one(menu), 1920, 1080, assign="nope")
+    except ValueError:
+        raised = True
+    check("不认识的连块方式报错，不静默退回并查集", raised)
+    from flowocr.analyze import cluster_layers as CL
+
+    def rejects(extra, forbid=()):
+        try:
+            CL.check_extra(extra, forbid)
+        except SystemExit:
+            return True
+        return False
+    check("尺的 --build-args 按写出来的选项查：--min-obs、--matcher（会换匹配器补丁）、缩写都拒，"
+          "--region-assign / --slot-h-ratio 收；各臂覆盖的 --slot-geom 在抽样 / 评分入口拒",
+          rejects(["--min-obs", "5"]) and rejects(["--matcher", "naninovel"]) and rejects(["--region-ass", "cap"])
+          and not rejects(["--region-assign", "cap"]) and not rejects(["--slot-h-ratio=2"])
+          and not rejects(["--slot-geom", "pooled"]) and rejects(["--slot-geom", "pooled"], tuple(SP.ARM_DESTS.values())))
+    check("尺的各臂覆盖的旋钮都登记在 ARM_DESTS 里（登记的才在 --build-args 里拒）",
+          {k for v in SP.ARMS.values() for k in v} <= set(SP.ARM_DESTS)
+          and set(SP.ARM_DESTS.values()) <= set(CL.STITCH_ARGS), SP.ARM_DESTS)
+    win = []
+    for w in ("0", "1e-7", "nan", "inf", "1e308"):
+        try:
+            CL.load("__no_such_tag__", ["--window-sec", w])
+        except SystemExit as e:
+            win.append("微秒" in str(e))
+        except Exception as e:                            # 没拦住、走到了找 obs
+            win.append(repr(e))
+    check("尺的窗长按换成微秒之后的值查：0、1e-7 s（换出来 0 µs）、nan / inf / 1e308 都在读 obs 之前拒（不抛 traceback）",
+          win == [True] * 5, win)
 
 
 def t_row_order() -> None:
@@ -1204,9 +1386,13 @@ def t_row_order() -> None:
     # 共边容差、跨度比下限按列长算的话两道门都放空（跨度比 934 / (2 × 156) = 2.99 ≤ 3），字幕带缝进了竖排那块
     _band = _geom([[80, 788, 1826, 944], [80, 880, 1826, 1036]], "何なん俺お前しか会えへんの？")
     _cols = _geom([[700, 71, 796, 789], [600, 287, 696, 1005]], "さくちゃんは意外と力持ち")
-    check("跨窗缝合：横排字幕带不缝进同一片高度上的竖排列（有一边横排时空间尺度按字号）",
+    check("跨窗缝合：横排字幕带不缝进同一片高度上的竖排列（方向门拦）",
           bt.slot_fits(_band, _cols, 1920, anchor=True) is None and bt.slot_fits(_cols, _band, 1920, anchor=True) is None,
           bt.slot_fits_why(_band, _cols, 1920, anchor=True))
+    _cols_h = _cols[:7] + (0.0,)       # 方向门之下也不放空：同一块几何当横排看，空间尺度按字号，共边 / 跨度比照样拦
+    check("跨窗缝合：两边都横排时空间尺度按字号（片段 2 那块几何当横排看也缝不进字幕带）",
+          bt.slot_fits(_band, _cols_h, 1920, anchor=True) is None and bt.slot_fits(_cols_h, _band, 1920, anchor=True) is None,
+          bt.slot_fits_why(_band, _cols_h, 1920, anchor=True))
     from flowocr.analyze import uigate
 
     def _top(texts):                   # 每句在屏 10 s、接着排
@@ -1294,6 +1480,41 @@ def t_cue_join() -> None:
     new = run("REJECT", 10, 20, n=20)
     check("长命行只有尾巴落在段里、正好在切点消失：不当杂行，换成别的字不并（wuwa 广告横幅）",
           not any({old.text, new.text} <= {r.text for r in a} for _, _, a in segs_of([old, sup, new])), texts(segs_of([old, sup, new])))
+    # 别的行（画面字、留着的名字条）挂着、和下一句一起消失时，只读到 1–2 次的短台词被同一处的下一句顶掉（2026-12 hikaru）
+    sign = run("元部長", 0, 7, y=500, x0=1500, n=14)
+    short, nxt = run("女子です", 2, 3, n=2), run("いやそんな急がなくていいですから", 3, 7, x0=300)
+    got = segs_of([sign, short, nxt])
+    check("短台词被同一处的另一句顶掉：不并，短台词看得见",
+          not any(short in a and nxt in a for _, _, a in got)
+          and any(short in a and id(short) not in bt.seg_hide(s, e, a, TOL)[0] for s, e, a in got), texts(got))
+    for r_text, q_text in (("モ一ニ工", "モーニエ"), ("姬子", "姫子"), ("Amazonicz饭亮年！", "Amazonにて販売中!"),
+                           ("……私は擬似ドライ", "·私は擬似ドライブの完成に向けて")):
+        p, q = run(r_text, 2, 3, n=1), run(q_text, 3, 7)
+        check(f"同一处的重读（`{r_text}` → `{q_text}`）不算换了一句：照并", len(segs_of([sign, p, q])) == 1, texts(segs_of([sign, p, q])))
+    p, q = bt.Run([410, 900, 434, 940], "h", 2 * S, 3 * S, 1, 0.9), run("ん……手持ちの情報では判断できませんが。", 3, 7, x0=400)
+    p.nameplate = False
+    check("打字机首帧乱读（1–2 字、窄、落在后一行的开头）：照并", len(segs_of([sign, p, q])) == 1, texts(segs_of([sign, p, q])))
+    # 首帧乱读只认读到 1–2 次的（diff 审查 neon S2）：长命的 1–2 字短台词后接同一处的长句时拆开、看得见；
+    # 读到 1–2 次的照并——已知代价：有别的行挂着时它并进下一句、按杂行藏掉（前面紧接着上一句时拆开本来看得见，neon 第 2 轮的反例）
+    for t, n in (("はい。", 3), ("うむ…", 6), ("はあ？", 2), ("え", 1)):
+        p, q = run(t, 2, 3, x0=560, n=n), run("いやそんな急がなくていいですから", 3, 7, x0=300)
+        got = segs_of([sign, p, q])
+        apart = not any(p in a and q in a for _, _, a in got)
+        check(f"居中的短台词 `{t}`（读到 {n} 次）后接同一处的长句：" + ("不并，看得见" if n > 2 else "当首帧乱读照并"),
+              (apart and any(p in a and id(p) not in bt.seg_hide(s, e, a, TOL)[0] for s, e, a in got)) if n > 2 else not apart, texts(got))
+    # 只管正文行以外的消失行、而且消失的是杂行或接上来的是正文行（peer 第 1 轮的探针，基线都是 1 条）
+    typo = run("飼盲・展", 1.5, 3, y=960, n=3)
+    check("开头读错一个字的打字机半截（正文行，`continues` 管）：照并",
+          len(segs_of([l1, typo, full])) == 1, texts(segs_of([l1, typo, full])))
+    for n in (1, 2):                                   # 只读到 1–2 次的半截按 flicker 是杂行，走 replaced_at_cut（diff 审查的探针）
+        t2 = run("飼盲・展", 1.5, 3, y=960, n=n)
+        check(f"开头读错一个字、只读到 {n} 次的打字机半截（杂行，`continues` 接上不算换句）：照并",
+              len(segs_of([l1, t2, full])) == 1 and len(segs_of([t2, full])) == 1, texts(segs_of([l1, t2, full])))
+    body = run("今日はいい天気ですね", 0, 10)
+    c19, c20 = run("19", 0, 3, y=960, x0=1500, n=6), run("20", 3, 10, y=960, x0=1500, n=14)
+    check("长命的 1–2 字行在同一处换字（跳动的计数）：不切开正文", len(segs_of([body, c19, c20])) == 1, texts(segs_of([body, c19, c20])))
+    j1, j2 = run("凛", 0, 3, y=850, n=6), run("禀", 3, 10, y=850, n=14)
+    check("没打名牌标的单字名字抖动：不切开正文", len(segs_of([j1, j2, body])) == 1, texts(segs_of([j1, j2, body])))
     big = run("でもご心配なく、ずばり地脈共鳴！この", 0, 20, x0=100)
     frag = bt.Run([100 + 40 * 8, 900, 100 + 40 * 18, 940], "ずばり地脈共鳴！この", int(1 * S), int(2.5 * S), 3, 0.9)
     frag.nameplate = False
@@ -1372,6 +1593,14 @@ def t_ui_alarm_gate() -> None:
     # 真发生过的那三个占比：49.2% 必须报、34% 不许报（那是真字幕里的字）
     check("49.2%（贴着门没被剔）要报警", track_health.UI_NEAR <= 0.492 < track_health.UI_SHARE)
     check("34%（真字幕的字）不许报警", 0.34 < track_health.UI_NEAR)
+    # 最常见短行同票时按文本取：原来 Counter.most_common 按插入次序、每条 cue 的行又先进集合，同一份产物两次跑会印出不同的短行
+    with tempfile.TemporaryDirectory() as td:
+        srt = Path(td) / "tie.srt"
+        srt.write_text("".join(f"{i + 1}\n00:00:0{i},000 --> 00:00:0{i},500\n{t}\n\n"
+                               for i, t in enumerate(["Bbb", "Aaa", "Bbb", "Aaa"])), encoding="utf-8")
+        h = track_health.health(srt)
+        check("体检的最常见短行同票时按文本取（Aaa 先于 Bbb，与出现次序无关）",
+              (h["top_short"], h["top_share"]) == ("Aaa", 0.5), (h["top_short"], h["top_share"]))
 
 
 def t_prefix_min() -> None:
@@ -1439,6 +1668,35 @@ def t_vote_independent() -> None:
           picks == {"vote": "本当に帰る火", "conf": "本当に帰る", "maxconf": "本当に帰る"}, picks)
 
 
+
+def t_forks() -> None:
+    """分叉（owner 2026-12-04）：短句带一串标点，相邻两句被标点抬过连 run 的门、并成一条；投票只留一句，另一句记进事件的 `forks`。"""
+    print("build_tracks 分叉")
+    from flowocr.analyze import build_tracks as bt
+    box = [420, 860, 590, 920]
+    seq = ["ぐっ……。"] * 6 + ["あっ……。"] * 4
+    runs = bt.build_runs([{"t_us": i * 500_000, "box": list(box), "text": t, "conf": 0.98} for i, t in enumerate(seq)],
+                         500_000, 0.35, 0.55, 1)
+    ev = bt.event_dict(runs[0], 0, 0) if len(runs) == 1 else {}
+    check("前提：`あっ……。` 被标点抬过了门、并进 `ぐっ……。` 那条 run（切分照旧）", len(runs) == 1 and runs[0].text == "ぐっ……。",
+          [r.text for r in runs])
+    check("另一句记成分叉：文字、起止（采样级，止于 run 的终点）、票数",
+          ev.get("forks") == [{"text": "あっ……。", "t_start": 3_000_000, "t_end": runs[0].t_end, "n": 4, "edge": "tail"}], ev.get("forks"))
+    mid = bt.build_runs([{"t_us": i * 500_000, "box": list(box), "text": t, "conf": 0.98}
+                         for i, t in enumerate(["ぐっ……。"] * 6 + ["あっ……。"] * 2 + ["ぐっ……。"])], 500_000, 0.35, 0.55, 1)
+    check("分叉之后还有一票读成定下来的文字（A、B、A，哪怕只剩一票）：不记 `edge`，匹配器不切",
+          len(mid) == 1 and [("edge" in f) for f in bt.forks(mid[0])] == [False], [(r.text, bt.forks(r)) for r in mid])
+    two = bt.build_runs([{"t_us": i * 500_000, "box": list(box), "text": t, "conf": 0.98}
+                         for i, t in enumerate(["ぐっ……。"] * 6 + ["あっ……。"] * 2 + ["え……。"] * 3)], 500_000, 0.35, 0.55, 1)
+    check("同一头两段分叉（A、B、C）：只有最外的 C 记 `edge`，B 切到尾会盖住 C",
+          len(two) == 1 and [(f["text"], f.get("edge")) for f in bt.forks(two[0])] == [("あっ……。", None), ("え……。", "tail")],
+          [(r.text, bt.forks(r)) for r in two])
+    jit = bt.build_runs([{"t_us": i * 500_000, "box": list(box), "text": t, "conf": 0.98}
+                         for i, t in enumerate(["本当に帰る"] * 4 + ["本当に帰る火"] + ["本当に帰る..."] * 3)], 500_000, 0.35, 0.55, 1)
+    check("不记分叉：一票的读错（`本当に帰る火`）、只差标点读法的（`本当に帰る...`）；没有分叉的事件不写这个键",
+          len(jit) == 1 and "forks" not in bt.event_dict(jit[0], 0, 0), [(r.text, bt.forks(r)) for r in jit])
+
+
 def t_dur_cap() -> None:
     """时长闸门只剩下限：上限那道悬崖已经去掉（2026-09-08）。"""
     print("build_tracks 时长闸门")
@@ -1469,94 +1727,57 @@ def t_dur_cap() -> None:
           bt.label_region(resident, 2))
 
 
-def t_band_regions() -> None:
-    print("build_tracks.band_regions")
+def t_main_band() -> None:
+    print("build_tracks.in_band / member_in_band（主带判据）")
     from flowocr.analyze import build_tracks as bt
 
-    # 主轨 cy=0.82 字高 0.039（约 42px/1080）；第二行差 2 倍字高
-    rep = [
-        (0, "subtitle", {"cy": 0.820, "h": 0.039}),
-        (1, "dialogue-or-caption", {"cy": 0.898, "h": 0.038}),   # 同带第二行 dcy=2.0
-        (2, "dialogue-or-caption", {"cy": 0.500, "h": 0.039}),   # 太远
-        (3, "static-overlay", {"cy": 0.840, "h": 0.010}),        # 同高度但字太小
-        (4, "misc", {"cy": 0.860, "h": 0.120}),                  # 同高度但字太大
-    ]
-    got = bt.band_regions(rep, 0, 3.0)
-    check("同一条带的第二行会被并进来", got == [1], str(got))
-    check("差太远的不并", 2 not in got)
-    check("字高比不对的不并（太小/太大各一个）", 3 not in got and 4 not in got)
-    check("主轨自己不在返回里", 0 not in got)
-    check("阈值收到 1 倍字高就不再并", bt.band_regions(rep, 0, 1.0) == [])
-
-    # --main-band-strict：两道现成的闸门，都不引入新常数
-    rep2 = rep + [(5, "static-overlay", {"cy": 0.900, "h": 0.038}),   # 几何过线但 label 不对
-                  (6, "dialogue-or-caption", {"cy": 0.895, "h": 0.038})]  # 画面另一侧
-    check("松模式下 static-overlay 也会被并进来（这就是现在的默认行为）",
-          5 in bt.band_regions(rep2, 0, 3.0))
-    check("**label 闸门把 label 不对的挡掉**",
-          5 not in bt.band_regions(rep2, 0, 3.0, need_label=True))
-    check("label 闸门仍然并同带的正文", 1 in bt.band_regions(rep2, 0, 3.0, need_label=True))
-    # x 判据：主轨横贯画面，候选缩在最右侧且 cx 差远 -> 该挡
-    geom = {0: (960.0, 300.0, 1620.0, 880.0, 920.0, 42.0),
-            6: (1850.0, 1800.0, 1900.0, 960.0, 1000.0, 41.0),
-            1: (960.0, 300.0, 1620.0, 960.0, 1000.0, 41.0)}
-    got = bt.band_regions(rep2, 0, 3.0, need_x=True, geom=geom, W=1920)
-    check("**x 判据挡掉画面另一侧的**（x 不重叠且 cx 差 >0.08W）", 6 not in got, str(got))
-    check("x 对得上的照并", 1 in got, str(got))
-    check("**两道闸门互相独立**：只开 x 时 label 不对的照旧能进",
-          5 in bt.band_regions(rep2, 0, 3.0, need_x=True,
-                               geom={**geom, 5: geom[1]}, W=1920))
-    # **不能只测选中的**：默认关的时候一个都不选
-    check("--main-band 0 等于关（调用方不该调用它，这里只保证语义）",
-          bt.band_regions(rep, 0, 0.0) == [])
-    # **默认值本身是个结论，不是随手填的**（2026-09-08 owner 拍板由 0 改成 3）。
-    # 放个绊线：谁把它改回 0，等于把"主轨=单个区域"那套脆弱性放回来，
-    # 而那正是四次"主轨换区域"事故的共同病根。
-    check("--main-band 默认是开的（MAIN_BAND_DEFAULT > 0）",
-          bt.MAIN_BAND_DEFAULT > 0, str(bt.MAIN_BAND_DEFAULT))
-
-
-def t_band_windows() -> None:
-    print("build_tracks.band_windows（--main-band-unit window）")
-    import statistics
-    from flowocr.analyze import build_tracks as bt
-    W, H, M = 1920, 1080, 60_000_000
+    # 主带 cy=0.82 字高 0.039（约 42px/1080）；第二行差 2 倍字高
+    mf = {"cy": 0.820, "h": 0.039}
+    second = {"cy": 0.898, "h": 0.038}            # 同带第二行 dcy=2.0
+    far = {"cy": 0.500, "h": 0.039}               # 太远
+    small = {"cy": 0.840, "h": 0.010}             # 同高度但字太小
+    big = {"cy": 0.860, "h": 0.120}               # 同高度但字太大
+    band = lambda f, dcy=3.0, **kw: bt.in_band(mf, f, None, None, dcy, 0.7, 1.4, **kw)
+    check("同一条带的第二行在带上", band(second))
+    check("差太远的不在带上", not band(far))
+    check("字高比不对的不在带上（太小/太大各一个）", not band(small) and not band(big))
+    check("容差收到 1 倍字高，第二行就不在带上", not band(second, 1.0))
+    # x 判据：主带横贯画面，候选缩在最右侧且 cx 差远 -> 该挡
+    mg = (960.0, 300.0, 1620.0, 880.0, 920.0, 42.0)
+    side = (1850.0, 1800.0, 1900.0, 960.0, 1000.0, 41.0)
+    same = (960.0, 300.0, 1620.0, 960.0, 1000.0, 41.0)
+    check("**x 判据挡掉画面另一侧的**（x 不重叠且 cx 差 >0.08W）",
+          not bt.in_band(mf, second, mg, side, 3.0, 0.7, 1.4, W=1920))
+    check("x 对得上的照旧在带上", bt.in_band(mf, second, mg, same, 3.0, 0.7, 1.4, W=1920))
+    # 逐条判时，中心落在主带行上的一条字高上限放宽（框被 `？`、全角数字撑高；2026-12《魔裁》f2 / f3）；离主带行远的高字照挡
+    W, H = 1920, 1080
 
     def run(cy, h, t0):
         return bt.Run([600, cy - h / 2, 1300, cy + h / 2], "あいうえお", int(t0), int(t0 + 2e6), 4, 0.9)
-
-    # 区域 1 是混合区域：窗 0 里是字幕带上的两行（cy 885、字高 42），窗 1、2 里是上方的大字（cy 460、字高 90），
-    # 整块的中位几何离主轨远（整块判不并），按窗拆开窗 0 那块就在带上
-    runs = ([run(885, 42, k * M + 1e6) for k in range(3)]          # 0–2：主轨
-            + [run(885, 42, 5e6), run(885, 42, 9e6)]               # 3–4：区域 1 的窗 0
-            + [run(460, 90, M + 1e6), run(460, 90, M + 5e6), run(460, 90, 2 * M + 1e6), run(460, 90, 2 * M + 5e6)])
-    ids = {0: [0, 1, 2], 1: [3, 4, 5, 6, 7, 8]}
-    feats = {ri: {"cy": statistics.median(runs[i].cy for i in v) / H,
-                  "h": statistics.median(runs[i].h for i in v) / H} for ri, v in ids.items()}
-    rep = [(0, "subtitle", feats[0]), (1, "dialogue-or-caption", feats[1])]
-    geom = {ri: bt.region_geom(runs, v) for ri, v in ids.items()}
-    check("整块判：混合区域不并", bt.band_regions(rep, 0, 3.0, need_x=True, geom=geom, W=W) == [])
-    got = bt.band_windows(runs, ids, rep, 0, {0}, M, 3.0, 0.7, 1.4, False, geom[0], W, H)
-    check("**按窗判：只并带上那个窗的 run**", got == {1: [3, 4]}, str(got))
-    # 块过了带、块里单条不在带上的不进来：窗 0 再加一条下方的小字（cy 1010、字高 25），块的中位几何仍在带上
-    runs2 = runs + [run(1010, 25, 7e6)]
-    ids2 = {0: [0, 1, 2], 1: [3, 4, 9, 5, 6, 7, 8]}
-    got2 = bt.band_windows(runs2, ids2, rep, 0, {0}, M, 3.0, 0.7, 1.4, False, geom[0], W, H)
-    check("**块过了带，成员逐条再过一次**：块里单条不在带上的不并", got2 == {1: [3, 4]}, str(got2))
-    check("--main-band-unit 只有 region / window（逐条 run 的对照臂量下来更差，已删）",
-          next(a for a in bt.make_parser()._actions if a.dest == "main_band_unit").choices == ("region", "window"))
-    check("已经整块并进来的区域不再拆", bt.band_windows(runs, ids, rep, 0, {0, 1}, M, 3.0, 0.7, 1.4, False, geom[0], W, H) == {})
-    check("label 闸门照样管按窗的块",
-          bt.band_windows(runs, ids, [(0, "subtitle", feats[0]), (1, "misc", feats[1])], 0, {0}, M,
-                          3.0, 0.7, 1.4, True, geom[0], W, H) == {})
-    # 下游"在不在主轨"按事件判：区域整块在主轨里，或事件带 band_merged（按窗补进来的）
+    runs = [run(885, 42, 1e6), run(885, 66, 5e6), run(800, 66, 9e6), run(300, 40, 13e6)]
+    ref = {"cy": 885 / H, "h": 42 / H}
+    got = [bt.member_in_band(runs, i, ref, None, 3.0, 0.7, 1.4, W, H) for i in range(len(runs))]
+    check("逐条过带：中心在主带行上、框高 1.6 倍的照进；离主带行 2 倍字高、同样高的不进；远处的不进",
+          got == [True, True, False, False], str(got))
+    # 主带取种子区域的**核心**（`main_core`）：混了带外 run 的区域，带外那几条不进核心、不把主带拉偏
+    seed = [run(885, 42, t) for t in (1e6, 3e6, 5e6, 7e6, 9e6)] + [run(300, 40, 11e6), run(310, 40, 13e6)]
+    core, mf2, g2 = bt.main_core(seed, list(range(len(seed))), W, H, 3.0, 0.7, 1.4, False)
+    check("main_core：混合区域里带外的 run 不进核心，主带是核心的中位；不看 x 时没有签名",
+          core == [0, 1, 2, 3, 4] and abs(mf2["cy"] - 885 / H) < 1e-9 and g2 is None, f"{core} {mf2}")
+    odd = [run(100, 100, 1e6), run(900, 20, 3e6)]   # cy、字高各取中位后谁都不在带上
+    core, _, _ = bt.main_core(odd, [0, 1], W, H, 3.0, 0.7, 1.4, False)
+    check("main_core：一条都不过时退回整个区域（主带总有参照）", core == [0, 1], str(core))
+    # 几何三档（`main_tiers`）：标准档 / 只过边缘档（`mainpick.EDGE`，字高比下限放到 0.6）/ 出带
+    from flowocr.analyze import mainpick
+    tri = [run(885, 42, 1e6), run(885, 27, 3e6), run(300, 42, 5e6)]
+    got = bt.main_tiers(tri, ref, None, 3.0, 0.7, 1.4, mainpick.EDGE, W, H)
+    check("main_tiers：标准档 in、只过边缘档 edge（字高 0.64 倍）、远处 out", got == ["in", "edge", "out"], str(got))
+    # **默认值本身是个结论，不是随手填的**（2026-09-08 owner 拍板由 0 改成 3）：0 现在直接报错（`check_main_band`）
+    check("--main-band 默认是正数（MAIN_BAND_DEFAULT > 0）",
+          bt.MAIN_BAND_DEFAULT > 0 and bt.make_parser().get_default("main_band") == bt.MAIN_BAND_DEFAULT, str(bt.MAIN_BAND_DEFAULT))
+    # 下游"在不在主轨"按事件判：事件带 `main` 标（`flowocr-tracks/2`），不看区域
     from flowocr.artifacts import tracksio
-    check("**按窗补进来的事件算主轨**（区域不在 regions 里，靠 band_merged）",
-          tracksio.in_main({"region": 7, "flags": ["band_merged"]}, {0, 3}))
-    check("整块并进来的区域里的事件算主轨", tracksio.in_main({"region": 3, "flags": []}, {0, 3}))
-    check("同一块区域里没补进来的事件不算", not tracksio.in_main({"region": 7, "flags": []}, {0, 3}))
-    check("--main-band-unit 默认是 region（按窗是实验开关，翻默认归 owner）",
-          bt.make_parser().get_default("main_band_unit") == "region")
+    check("在不在主轨只看事件的 `main` 标", tracksio.in_main({"region": 7, "flags": ["main"]}) and not tracksio.in_main({"region": 3, "flags": []}))
 
 
 def t_pick_main() -> None:
@@ -1701,11 +1922,13 @@ def t_audit7() -> None:
                             "srt": "g-region00-misc.srt", "ui_lines": ["Auto"],
                             "cues": [{"id": "r00c0", "t_start": 0, "t_end": 1_000_000,
                                       "events": [0, 1]}]},
-                           {"id": "main", "kind": "main", "regions": [0], "label": "misc",
+                           {"id": "main", "kind": "main", "seed": 0, "band": {"cy": .85, "h": .04, "x0": .1, "x1": .9, "y0": .8, "y1": .9, "n_core": 1}, "label": "misc",
                             "srt": "g-main.srt", "ui_lines": [],
                             "cues": [{"id": "mainc0", "t_start": 0, "t_end": 1_000_000,
                                       "events": [0, 1]}]}],
-                "provenance": {"main_srt": "g-main.srt", "main_track": "main"}}
+                "provenance": {"main_track": "main"}}
+        for e in doc3["events"]:
+            e["flags"].append("main")
         tracksio.validate(doc3)
         _ex.export_srt(doc3, _d)
         main_txt = (_d / "g-main.srt").read_text(encoding="utf-8")
@@ -1777,7 +2000,7 @@ def t_audit7() -> None:
     # ---- ⑥名牌判据只接 run 级 Item（`cover` 在点观测上恒 ≈ 1，§3.3）----
     pts = [ug.Item((0, 0, 10, 10), t, t, "名") for t in range(0, 20_000_000, 500_000)]
     try:
-        ug.pick_nameplates(pts)
+        ug.pick_nameplates(pts, body=set())
         ok = False
     except ValueError:
         ok = True
@@ -1891,6 +2114,987 @@ def t_motion() -> None:
     check("散点图只有一个点也不除零（上下界相等）", len(pm.scatter([(1.0, 1.0)])) > 2)
 
 
+def t_link_predict() -> None:
+    """`--link-predict`（text-fx 计划识别的 a 条）：逐 run 的运动预测、第一步与外推落空时放宽、按轨迹点判在动。"""
+    print("link_predict")
+    from flowocr.analyze import build_tracks as bt
+    W, H = 1920, 1080
+
+    def ob(i, x, y, text, w=300, h=40):
+        return {"t_us": i * 500_000, "box": [x, y, x + w, y + h], "text": text, "conf": .9}
+
+    def runs(o, on=True):
+        return bt.build_runs(o, 500_000, .35, .55, 1, link_predict=(W, H) if on else None)
+
+    # 一行独自横移，每个采样间隔挪 1.5 倍框宽：旧连链每帧断，开关开着连成一条、带完整轨迹
+    fast = [ob(i, 1500 - i * 450, 500, "独自横移的一行字") for i in range(4)]
+    check("快速独移：关着每帧一条", len(runs(fast, False)) == 4, len(runs(fast, False)))
+    rf = runs(fast)
+    check("快速独移：开着连成一条、moving、4 个轨迹点",
+          len(rf) == 1 and rf[0].moving and [b[0] for b in rf[0].boxes] == [0, 500_000, 1_000_000, 1_500_000],
+          [(r.text, r.moving, r.boxes) for r in rf])
+    # 第一步之后靠速度外推：第 3 帧开始变速 20%，预测框 IoU 仍过门
+    var = [ob(i, x, 500, "独自横移的一行字") for i, x in enumerate((1500, 1050, 510, 0))]
+    check("变速 20% 靠外推接上", len(runs(var)) == 1, len(runs(var)))
+    # 同文两道（同文弹幕）：第一步有同文本候选就不连
+    lanes = [ob(i, 1500 - i * 450, y, "同样的弹幕文字") for i in range(3) for y in (300, 600)]
+    rl = runs(lanes)
+    check("同文两道：第一步不连（每帧各起一条）", len(rl) == 6, len(rl))
+    # 打字机刚打出的半截是上一句的前缀：不算同一串字，不走第一步（zzz-s1 typewriter #7）
+    tw = [{"t_us": 0, "box": [626, 883, 1214, 911], "text": "ヴェリナ、あたしもノルムーのことが心配よ。", "conf": .9},
+          {"t_us": 500_000, "box": [542, 864, 678, 893], "text": "ヴェリナ", "conf": .9},
+          {"t_us": 1_000_000, "box": [540, 864, 1202, 891], "text": "ヴェリナ様。空巡局が現在、中央エレベータ付近に", "conf": .9}]
+    rt = runs(tw)
+    check("前缀不算同一串字：半截接上自己那句（打字机），不接上一句", [(r.t_start, r.n_obs) for r in rt] == [(0, 1), (500_000, 2)],
+          [(r.t_start, r.text, r.n_obs) for r in rt])
+    # 太短的字不走第一步
+    short = [ob(i, 1500 - i * 450, 500, "OK", w=60) for i in range(3)]
+    check("不足 3 字不走第一步", len(runs(short)) == 3, len(runs(short)))
+    # 慢速平移：每帧挪 0.35 字高（框 IoU 一直过门），从第一次位移起就有轨迹点
+    slow = [ob(i, 800 - i * 14, 500, "慢慢左移的一行") for i in range(6)]
+    rs = runs(slow)
+    check("慢速平移：开着从第一次位移起就有轨迹点",
+          len(rs) == 1 and rs[0].moving and len(rs[0].boxes) == 6, [(r.moving, len(r.boxes)) for r in rs])
+    old = runs(slow, False)
+    check("慢速平移：关着（旧判据）前几帧没有轨迹点", len(old) == 1 and len(old[0].boxes) < 6,
+          [(r.moving, len(r.boxes)) for r in old])
+    # 框抖、读丢末字只挪一侧边：不算在动
+    jit = [{"t_us": i * 500_000, "box": [400 + (i % 2) * 3, 500, 700 - (i % 3) * 25, 540],
+            "text": "不动的字幕一行" if i % 3 else "不动的字幕一", "conf": .9} for i in range(8)]
+    rj = runs(jit)
+    check("框抖 / 读丢末字：不算在动", len(rj) == 1 and not rj[0].moving, [(r.moving, r.boxes) for r in rj])
+    # 小字上下沿一起抖 4 px（0.2 字高）：不算在动
+    small = [{"t_us": i * 500_000, "box": [200, 353 + (i % 2) * 4, 430, 373 + (i % 2) * 4], "text": "任务追踪栏的一行",
+              "conf": .9} for i in range(6)]
+    check("小字整体抖 0.2 字高：不算在动", not any(r.moving for r in runs(small)), [(r.moving, r.boxes) for r in runs(small)])
+    # 小字：先读到半截（框高 20），再读到整句（框高 22–30），上下沿一起下移 6–8 px——是框抖，不算在动
+    grow = [{"t_us": 0, "box": [202, 353, 432, 373], "text": "ゲットのところに向かう", "conf": .9}] + [
+        {"t_us": i * 500_000, "box": [114, 359, 472, 381], "text": "クエストターゲットのところに向かう", "conf": .9} for i in range(1, 5)]
+    check("小字框高变了、上下沿一起挪 6 px：不算在动（像素下限）", not any(r.moving for r in runs(grow)),
+          [(r.moving, r.boxes) for r in runs(grow)])
+    # 从右边进屏：右沿贴画面边、只有左沿在挪，也算在动
+    enter = [{"t_us": i * 500_000, "box": [W - 100 - i * 100, 500, W, 540], "text": "进屏的一行字幕"[:3 + i],
+              "conf": .9} for i in range(4)]
+    re_ = runs(enter)
+    check("从右边进屏（右沿贴边）：算在动", len(re_) == 1 and re_[0].moving, [(r.text, r.moving) for r in re_])
+    # 停顿前补的点用上一次观测到的框（不是并集框）
+    walk = [ob(i, 1000 if i < 3 else 1000 - (i - 2) * 300, 500, "走走停停的一行") for i in range(5)]
+    rw = runs(walk)
+    # 外推落空也退回第一步：缓动加速到 3 倍、折线拐弯、停顿后再起动
+    ease = [ob(i, x, 500, "缓动加速的一行") for i, x in enumerate((1500, 1380, 1050, 600))]
+    check("缓动加速 3 倍：外推落空退回第一步，连成一条", len(runs(ease)) == 1, len(runs(ease)))
+    corner = [ob(i, x, y, "折线拐弯的一行") for i, (x, y) in enumerate(((1200, 200), (900, 300), (600, 400), (700, 700), (800, 1000)))]
+    check("折线拐弯：连成一条", len(runs(corner)) == 1, len(runs(corner)))
+    # 纵滚面板：一行慢慢上滚出顶边，下一个采样点底下进来同文本的一行——往回跳、远超外推量，不连
+    back = [ob(i, 400, y, "重复出现的一行") for i, y in enumerate((120, 90, 60))] + [ob(3, 400, 900, "重复出现的一行")]
+    check("滚出去的一行不被底下新进来的同文本行接上", len(runs(back)) == 2, [(r.t_start, r.boxes) for r in runs(back)])
+    # 静止的一行消失，下一个采样点隔着几十行远的另一处出现同文本（另一个面板的新行）：跨行太远，不连
+    far = [ob(i, 1040, 160, "重复出现的一行", w=350, h=34) for i in range(3)] + [ob(3, 80, 900, "重复出现的一行", w=350, h=34)]
+    check("静止行不被跨行很远的同文本新行接上", len(runs(far)) == 2, [(r.t_start, r.boxes) for r in runs(far)])
+    resume = [ob(i, x, 500, "停一下再走的一行") for i, x in enumerate((1500, 1100, 700, 700, 700, 300, 0))]
+    rr = runs(resume)
+    check("停顿后再起动：连成一条，停顿段两端都有轨迹点",
+          len(rr) == 1 and [b[0] for b in rr[0].boxes] == [0, 500_000, 1_000_000, 2_000_000, 2_500_000, 3_000_000],
+          [(r.text, r.boxes) for r in rr])
+    # 按键提示换位：停着、一跳、又停着——拆回两条；停着、一跳、就没了——也拆
+    hop = [ob(i, 1500 if i < 3 else 900, 500, "状態／効果") for i in range(6)]
+    rh = runs(hop)
+    check("停—跳—停：拆成两条，都不算在动", len(rh) == 2 and not any(r.moving for r in rh)
+          and [(r.t_start, r.n_obs) for r in rh] == [(0, 3), (1_500_000, 3)], [(r.t_start, r.n_obs, r.moving) for r in rh])
+    gone = [ob(i, 1500, 500, "状態／効果") for i in range(3)] + [ob(3, 900, 500, "状態／効果")]
+    rg = runs(gone)
+    check("停—跳—没了：拆成两条", len(rg) == 2 and not any(r.moving for r in rg), [(r.t_start, r.n_obs) for r in rg])
+    check("停顿段收尾点是上一次观测的框",
+          len(rw) == 1 and rw[0].boxes[:2] == [(0, [1000, 500, 1300, 540]), (1_000_000, [1000, 500, 1300, 540])],
+          rw[0].boxes if rw else None)
+    # 打字机：半截的窄框长成整句后，锚框换成长好的框——下一帧整句左沿 +9 px、右沿 +12 px 是框抖，不算在动
+    # （e-zzz-s2 97 s：拿半截的框比，左沿 +9 px 过了门，静止的对白被判在动）
+    full = "ならば一緒に行きましょう、ね？"
+    typed = [{"t_us": 0, "box": [625, 912, 697, 958], "text": "なら", "conf": .9},
+             {"t_us": 500_000, "box": [634, 921, 1256, 949], "text": full, "conf": .9}] + [
+        {"t_us": i * 500_000, "box": [634, 921, 1268, 949], "text": full, "conf": .9} for i in (2, 3)]
+    rty = runs(typed)
+    check("打字机长成整句后框抖：一条、不算在动、锚框是整句的框",
+          len(rty) == 1 and not rty[0].moving and rty[0].boxes == [(0, [634, 921, 1256, 949])],
+          [(r.text, r.moving, r.boxes) for r in rty])
+    # 贴边字的框高抖动不算在动：原神右下角的 UID 底边离画面下沿几个像素，读数框高 20–32 px 来回变、上下沿反向跳
+    # （gi2 一条事件 139 个轨迹点）；真截断时贴边那一侧停在边上（滚出顶边的片尾字幕上沿 0 不动、下沿往上走）
+    uid = [{"t_us": i * 500_000, "box": [1676, 1060, 1860, 1074] if i % 2 else [1676, 1050, 1860, 1078],
+            "text": "UID:1802502318", "conf": .9} for i in range(8)]         # 框高 28 ↔ 14：上沿 ±10、下沿反向 ∓4，下沿贴着画面下沿
+    ru = runs(uid)
+    credit = [{"t_us": i * 500_000, "box": [800, 0, 1100, 60 - 10 * i], "text": "Executive Producer", "conf": .9}
+              for i in range(1, 5)]                                          # 滚出顶边：上沿 0，下沿每步 −10
+    rc = runs(credit)
+    check("贴画面边的常驻字框高抖动（上下沿反向跳）不算在动；滚出顶边的字（上沿贴着不动、下沿上移）照样在动、速度按下沿量",
+          len(ru) == 1 and not ru[0].moving and len(rc) == 1 and rc[0].moving
+          and bt.edge_shift(1052, 1072, 1044, 1078, 0, 1080, 10, 3) == 0.0
+          and bt.edge_shift(0, 30, 0, 20, 0, 1080, 15, 3) == -10 and bt.edge_shift(0, 30, 1, 20, 0, 1080, 15, 3) == -10,
+          ([(r.moving, len(r.boxes)) for r in ru], [(r.moving, r.boxes[:2]) for r in rc]))
+    # 贴边抖动门的边界（AGY 审 UID 修正第 1 轮）：上 / 左贴边那一侧也拦；同向挪不拦；只拦超过门的；门有像素下限；只查垂直于行的方向
+    check("贴边抖动门：上沿贴边反向跳拦、同向挪放、恰在门上放",
+          bt.edge_shift(2, 22, 8, 16, 0, 1080, 10, 3) == 0.0
+          and bt.edge_shift(1065, 1080, 1035, 1075, 0, 1080, 10, 3) == -30
+          and bt.edge_shift(1050, 1076, 1060, 1073, 0, 1080, 13, 3) == 10
+          and bt.edge_shift(1050, 1076, 1060, 1072, 0, 1080, 13, 3) == 0.0
+          and bt.edge_shift(2, 22, 8, 16, 0, 1080, 10) == -6,
+          None)
+    check("贴边抖动门只查垂直于行的方向：横滚出入屏丢 / 进一个字（贴边那侧反跳一个字宽）照样是位移；"
+          "滚出顶边被裁矮后上沿抖 2 px 不吞下沿的位移；竖排的列查 x，贴边容差按列宽（离顶边 100 px 的 400 px 长列不算贴边）",
+          bt.box_shift([5, 500, 405, 540], [15, 500, 375, 540], 1920, 1080) == (-30, 0.0)
+          and bt.box_shift([1625, 500, 1905, 540], [1555, 500, 1920, 540], 1920, 1080) == (-70, 0.0)
+          and bt.box_shift([800, 0, 1100, 30], [800, 2, 1100, 20], 1920, 1080) == (0.0, -10)
+          and bt.box_shift([1890, 100, 1916, 500], [1896, 100, 1912, 500], 1920, 1080, vert=True) == (0.0, 0.0)
+          and bt.box_shift([1890, 100, 1916, 500], [1896, 100, 1912, 500], 1920, 1080) == (6, 0.0)
+          and bt.box_shift([1600, 100, 1626, 500], [1600, 120, 1626, 560], 1920, 1080, vert=True) == (0.0, 20),
+          [bt.box_shift([5, 500, 405, 540], [15, 500, 375, 540], 1920, 1080),
+           bt.box_shift([800, 0, 1100, 30], [800, 2, 1100, 20], 1920, 1080)])
+    col = [{"t_us": i * 500_000, "box": [1600, 100 + 20 * i, 1626, 500 + 20 * i], "text": "縦書きの説明文です", "conf": .9}
+           for i in range(4)]                                                # 列宽 26、列长 400，每步下移 20 px
+    rcol = runs(col)
+    check("竖排的列：在动的门按列宽（0.3 × 26 < 8 px 下限），每步下移 20 px 判在动（按列长要 120 px）",
+          len(rcol) == 1 and rcol[0].moving, [(r.moving, r.boxes) for r in rcol])
+
+
+def t_split_hops() -> None:
+    """`split_hops`：在动的 run 里"停着一跳、又停住或跳回来"的那几步拆开；一直在挪的不拆；拆出来的段占原 run 在组、行轨里的位置；
+    `seam_hops`：回抠之后同一跳的段界对齐到量到的时刻。"""
+    print("split_hops")
+    from flowocr.analyze import build_tracks as bt
+    W, H = 1920, 1080
+
+    def ob(i, x, y, text, w=300, h=40):
+        return {"t_us": i * 500_000, "box": [x, y, x + w, y + h], "text": text, "conf": .9}
+
+    def runs(o):
+        return bt.build_runs(o, 500_000, .35, .55, 1, link_predict=(W, H), keep_boxes=True)
+
+    def split(o):
+        out = []
+        for r in runs(o):
+            out += bt.split_hops(r, 500_000, W, H) or [r]
+        return out
+
+    # gi1 240 s 的对话记录面板：整块读到一次、一弹上去两行多、读到一次、又回位——整块一起挪，连链按滚动位移连成在动的，拆成三段静止的
+    lines = ("格好よく撮ってくれよな", "ってちがーう！なんでここにいるんだよ", "旅人がまもなく旅立つって聞いたから")
+    bounce = [ob(i, 600, 560 + 60 * j - (85 if i == 1 else 0), x) for i in range(5) for j, x in enumerate(lines)]
+    rb, sb = runs(bounce), split(bounce)
+    first = [r for r in sb if r.text == lines[0]]
+    check("读一次—整块跳两行多—又跳回：连链把三票连成在动的，拆开后三段都不动、起止接在采样点上",
+          sum(r.moving for r in rb) == 3 and not any(r.moving for r in sb)
+          and [(r.t_start, r.t_end, r.n_obs, r.box) for r in first]
+          == [(0, 500_000, 1, [600, 560, 900, 600]), (500_000, 1_000_000, 1, [600, 475, 900, 515]),
+              (1_000_000, 2_500_000, 3, [600, 560, 900, 600])],
+          ([(r.moving, r.n_obs) for r in rb], [(r.t_start, r.t_end, r.n_obs, r.box) for r in first]))
+    near = [ob(0, 900, 500, "入場する選択肢")] + [ob(i, 870, 500, "入場する選択肢") for i in range(1, 4)]
+    far = [ob(0, 1000, 500, "入場する選択肢")] + [ob(i, 870, 500, "入場する選択肢") for i in range(1, 4)]
+    check("停着一步不到一行（中心挪 30 px、字高 40）不拆；挪过一行（130 px）又停住拆成两段、都不动",
+          [(r.n_obs, r.moving) for r in split(near)] == [(4, True)]
+          and [(r.n_obs, r.moving) for r in split(far)] == [(1, False), (3, False)],
+          ([(r.n_obs, r.moving) for r in split(near)], [(r.n_obs, r.moving) for r in split(far)]))
+    # 横排的单个窄字（宽 30、高 40）挪 35 px：不到一个字高，不拆（字高取框高，不取短边的框宽）
+    nb = [[900, 500, 930, 540]] + [[865, 500, 895, 540]] * 3
+    nts = [i * 500_000 for i in range(4)]
+    narrow = bt.Run(box=nb[-1], text="あ", t_start=0, t_end=2_000_000, n_obs=4, conf=.9, texts=["あ"] * 4, reused=[False] * 4,
+                    confs=[.9] * 4, times=nts, moving=True, boxes=[(0, nb[0]), (500_000, nb[1])], last=nb[-1],
+                    oboxes=[tuple(b) for b in nb])
+    check("横排单个窄字挪不到一个字高（框宽比字高窄）不拆", bt.split_hops(narrow, 500_000, W, H) is None,
+          [(p.t_start, p.n_obs, p.box) for p in bt.split_hops(narrow, 500_000, W, H) or ()])
+    # 采样网格不等距（第二票比名义间隔早一帧，433 ms）：前段的末票占满一个间隔会越过后段首票，夹到后段首票
+    # （越过的话叠着的那一点被段切分切成碎段丢掉，cue 首尾和两段起止对不上；末票另由 seam_info 带给回抠）
+    uneven = [{**o, "t_us": t} for o, t in zip(far, (0, 433_333, 933_333, 1_433_333))]
+    check("采样间隔不等距：拆开的前段终点不越过后段首票", [(r.t_start, r.t_end) for r in split(uneven)]
+          == [(0, 433_333), (433_333, 1_933_333)], [(r.t_start, r.t_end) for r in split(uneven)])
+    # 竖排的列：贴边容差按横排字高，一列 400 px 高的字离左右边 200 px 内就算贴边；竖排不按贴边挡，停着一跳照样拆
+    col = [[150, 300, 190, 700]] + [[150, 440, 190, 840]] * 3
+    vrun = bt.Run(box=col[-1], text="縦書き", t_start=0, t_end=2_000_000, n_obs=4, conf=.9, texts=["縦書き"] * 4, reused=[False] * 4,
+                  confs=[.9] * 4, times=[i * 500_000 for i in range(4)], moving=True, boxes=[(0, col[0]), (500_000, col[1])],
+                  last=col[-1], oboxes=[tuple(b) for b in col])
+    check("竖排的列离左边不到半个列高：不按贴边挡，停着一跳照样拆", bt.vertical_run(vrun)
+          and [p.n_obs for p in bt.split_hops(vrun, 500_000, W, H) or [vrun]] == [1, 3],
+          (bt.vertical_run(vrun), [(p.t_start, p.n_obs) for p in bt.split_hops(vrun, 500_000, W, H) or [vrun]]))
+    two = [ob(0, 700, 240, "あれは、言ってもよかったのか。"), ob(1, 1000, 240, "あれは、言ってもよかったのか。")]
+    check("只读到两处（跳过去之后没有下一票）不拆：分不出换位和快速平移（f-zzz-s3 2048.5 s 气泡随镜头右移）",
+          any(r.moving for r in runs(two)) and all(bt.split_hops(r, 500_000, W, H) is None for r in runs(two)),
+          [(r.moving, r.n_obs) for r in runs(two)])
+    pan = [ob(i, 1500 - 200 * i, 300, "镜头平移的气泡") for i in range(5)]
+    slide = [ob(0, 1500, 300, "滑入后慢滑"), ob(1, 1100, 300, "滑入后慢滑")] + [ob(i, 1100 - 20 * (i - 1), 300, "滑入后慢滑") for i in range(2, 5)]
+    # f-zzz-s3 1867 s：气泡随镜头抖，868 → 930 → 894 px，跳过去之后既没停住、也没回到原处
+    shake = [ob(0, 1500, 300, "随镜头晃的气泡"), ob(1, 1300, 300, "随镜头晃的气泡"), ob(2, 1360, 300, "随镜头晃的气泡")] + [
+        ob(i, 1320, 300, "随镜头晃的气泡") for i in range(3, 5)]
+    # 跳过去停了一票、接着一直挪（列表一下翻过去再滚）：跳的后一段仍在动
+    resume = [ob(0, 600, 800, "翻过去再滚的一行"), ob(1, 600, 600, "翻过去再滚的一行"), ob(2, 600, 600, "翻过去再滚的一行"),
+              ob(3, 600, 560, "翻过去再滚的一行"), ob(4, 600, 520, "翻过去再滚的一行")]
+    shapes = [[(r.n_obs, r.moving) for r in split(x)] for x in (pan, slide, shake, resume)]
+    check("一直在挪的不拆：顺着同一方向平移（气泡随镜头）、大步滑入后同向慢滑、跳过去接着挪到第三处（随镜头来回晃）、"
+          "跳过去停一下又接着挪（跳的前后有一段仍在动，hsr 1:46 对话记录界面来回滚）",
+          shapes == [[(5, True)]] * 4, shapes)
+    # gi1 3:00:51 连链判成在动的一句对白：打字机长字（只动右沿），再一次读丢句首 `ふん、`（左沿 +80、右沿 +264），又读全——
+    # 框宽跟着读到的字变，不是同一串字整框换位，不拆
+    T = ["ふん、", "ふん、失礼ね…私がここにいるんだから、境門は片付いたに", "失礼ね…私がここにいるんだから、境門は片付いたに決まってるで"] + [
+        "ふん、失礼ね…私がここにいるんだから、境門は片付いたに決まっ"] * 3
+    bs = [[407, 925, 493, 961], [408, 927, 1234, 961], [488, 921, 1498, 965]] + [[408, 925, 1498, 965]] * 3
+    ts = [i * 500_000 for i in range(6)]
+    misread = bt.Run(box=bs[-1], text=T[-1], t_start=0, t_end=3_000_000, n_obs=6, conf=.9, texts=T, reused=[False] * 6,
+                     confs=[.9] * 6, times=ts, moving=True, boxes=[(t, b) for t, b in zip(ts, bs[:4])], last=bs[-1],
+                     oboxes=[tuple(b) for b in bs])
+    check("读丢、读多头尾几个字（框宽跟着变、两侧边都可能挪）不算一跳、不拆（gi1 3:00:51）",
+          bt.split_hops(misread, 500_000, W, H) is None,
+          [(p.t_start, p.n_obs, p.box) for p in bt.split_hops(misread, 500_000, W, H) or ()])
+    edge = [ob(0, 1700, 300, "出屏的一行字", w=220), ob(1, 1820, 300, "出屏的一行", w=100)] + [ob(i, 1820, 300, "出屏的一行", w=100) for i in (2, 3)]
+    check("贴着画面左右边的（出入屏截断）不拆", all(bt.split_hops(r, 500_000, W, H) is None for r in runs(edge)),
+          [(r.moving, r.oboxes) for r in runs(edge)])
+    # 贴着上边（滚出顶边的一行，`edgeclip.virtualize` 换整行高的虚框、`trackkf` 外推出屏）：同样的一跳也不拆
+    top = [ob(0, 1000, 2, "入場する選択肢")] + [ob(i, 870, 2, "入場する選択肢") for i in range(1, 4)]
+    check("只贴着画面上边或下边的也不拆（同样的一跳离开上边就拆）",
+          [(r.n_obs, r.moving) for r in split(top)] == [(4, True)] and [(r.n_obs, r.moving) for r in split(far)] == [(1, False), (3, False)],
+          [(r.n_obs, r.moving) for r in split(top)])
+    a, b = bt.Run([0, 0, 1, 1], "a", 0, 1, 1, .9), bt.Run([0, 0, 1, 1], "b", 0, 1, 1, .9)
+    p1, p2 = bt.Run([0, 0, 1, 1], "b1", 0, 1, 1, .9), bt.Run([0, 0, 1, 1], "b2", 0, 1, 1, .9)
+    tracks, groups, wr = bt.reindex_runs([a, b], [a, p1, p2], [[0, 1]], [([1], 3, [0])], [{"runs": [0, 1]}], {id(b): [p1, p2]})
+    check("拆出来的段占原 run 在行轨、组、窗区域里的位置，组的其他字段不变",
+          tracks == [[0, 1, 2]] and groups == [([1, 2], 3, [0])] and wr == [{"runs": [0, 1, 2]}], (tracks, groups, wr))
+
+    # 面板两行一起跳上去又跳回（各拆三段：0–0.5、0.5–1.0、1.0–2.5 s），另有一行同一时刻往别处跳、一行段界一个都没量到
+    A, B, A2, B2, S = [0, 100, 300, 140], [0, 15, 300, 55], [0, 160, 300, 200], [0, 75, 300, 115], [300, 300, 600, 340]
+
+    def ev(i, s, e, box, how=None, first=None):
+        return {"id": i, "t_start": s, "t_end": e, "t_end_how": how, "t_full": s, "t_full_how": {"first": first, "full": first},
+                "t_full_end": e if how else None, "box": box, "flags": []}
+    evs = [ev(0, 0, 300_000, A, "curve"), ev(1, 500_000, 1_000_000, B), ev(2, 820_000, 2_500_000, A, first="single"),
+           ev(3, 0, 500_000, A2), ev(4, 500_000, 1_000_000, B2), ev(5, 1_000_000, 2_500_000, A2),
+           ev(6, 0, 450_000, [0, 300, 300, 340], "ncc"), ev(7, 500_000, 1_000_000, S),
+           ev(8, 3_000_000, 3_500_000, A), ev(9, 3_500_000, 4_000_000, B, "curve"), ev(10, 4_600_000, 5_000_000, A, first="single")]
+    pre = {e["id"]: (e["t_start"], e["t_end"]) for e in evs}
+    pre.update({0: (0, 500_000), 2: (1_000_000, 2_500_000), 6: (0, 500_000), 10: (4_000_000, 5_000_000)})
+    doc = {"events": evs}
+    up, down, side = (0.0, -85.0), (0.0, 85.0), (300.0, 0.0)
+    def last(pre, seams):                      # 等距网格：前段末票 = 回抠之前的终点 − 一个间隔
+        return [(a, b, v, h, pre[a][1] - 500_000) for a, b, v, h in seams]
+    n = bt.seam_hops(doc, last(pre, [(0, 1, up, 40), (1, 2, down, 40), (3, 4, up, 40), (4, 5, down, 40), (6, 7, side, 40),
+                                     (8, 9, up, 40), (9, 10, down, 40)]), pre)
+    got = [(e["t_start"], e["t_end"], e["t_end_how"], e["t_full_how"]["first"], e["t_full"]) for e in evs]
+    paths = [(e.get("boxes"), "moving" in e["flags"]) for e in evs]
+    check("段界接上挪的那一段：一起跳的几行各取中位，前段画到离开（量到的终点，没量到取末票）、后段从离开起从旧位置挪到新位置"
+          "（量到的起点，没量到取首票），接上的前段终点都记 hop（量到的就是中位的那行也记）；往别处跳的另算，落在前段末票和后段首票之外的量数不算",
+          n == (3, 8) and got == [
+              (0, 300_000, "hop", None, 0), (300_000, 500_000, "hop", "hop", 300_000), (500_000, 2_500_000, None, "hop", 500_000),
+              (0, 300_000, "hop", None, 0), (300_000, 500_000, "hop", "hop", 300_000), (500_000, 2_500_000, None, "hop", 500_000),
+              (0, 450_000, "hop", None, 0), (450_000, 1_000_000, None, "hop", 450_000),
+              (3_000_000, 3_500_000, None, None, 3_000_000), (3_500_000, 4_000_000, "curve", None, 3_500_000),
+              (4_600_000, 5_000_000, None, "single", 4_600_000)]
+          and paths[1] == ([[300_000, A], [500_000, B]], True) and paths[2] == ([[500_000, B], [820_000, A]], True)
+          and paths[5] == ([[500_000, B2], [820_000, A2]], True) and paths[7] == ([[450_000, [0, 300, 300, 340]], [500_000, S]], True)
+          and all(p == (None, False) for p in paths[8:]),
+          (n, got, paths))
+
+    def hops(evs, seams, pre):
+        doc = {"events": evs}
+        return bt.seam_hops(doc, last(pre, seams), pre), {e["id"]: e for e in evs}
+    # 前段只读到一票（0 s）、离开没量到，后段量到 0.35 s 到达：前段画到到达为止、在那里切开不挪（不留 0.35–0.5 s 两处都有字）
+    _, e1 = hops([ev(0, 0, 500_000, A), ev(1, 350_000, 1_500_000, B, first="single")], [(0, 1, up, 40)],
+                 {0: (0, 500_000), 1: (500_000, 1_500_000)})
+    check("前段只读到一票、只量到后段的到达：前段画到到达、后段从那里起，不叠着画、不挪",
+          (e1[0]["t_end"], e1[0]["t_end_how"], e1[1]["t_start"], e1[1].get("boxes"), "moving" in e1[1]["flags"])
+          == (350_000, "hop", 350_000, None, False), (e1[0], e1[1]))
+    # 一条 run 拆成三段（X0 两票 0–1.0、X1 一票 1.0、X2 1.5 起）：第一跳量到离开 0.6 s，第二跳只量到到达 1.2 s；段界按后一跳在前的次序给
+    X0, X1, X2 = [0, 500, 300, 540], [0, 415, 300, 455], [0, 500, 300, 540]
+    three = [ev(0, 0, 600_000, X0, "curve"), ev(1, 1_000_000, 1_500_000, X1), ev(2, 1_200_000, 3_000_000, X2, first="single")]
+    _, e3 = hops(three, [(1, 2, down, 40), (0, 1, up, 40)], {0: (0, 1_000_000), 1: (1_000_000, 1_500_000), 2: (1_500_000, 3_000_000)})
+    check("三段的中间段：段界给的次序颠倒也按时间先后接，中间段从第一跳离开时起挪、在第二跳的离开时刻（末票）走，后段挪到量到的到达",
+          [(e3[i]["t_start"], e3[i]["t_end"]) for i in range(3)] == [(0, 600_000), (600_000, 1_000_000), (1_000_000, 3_000_000)]
+          and e3[1]["boxes"] == [[600_000, X0], [1_000_000, X1]] and e3[2]["boxes"] == [[1_000_000, X1], [1_200_000, X2]],
+          [(e["t_start"], e["t_end"], e.get("boxes")) for e in three])
+    # 到达正好是后段的终点（后段只有挪的那一段）：照样带上挪的轨迹，不画成停在新位置
+    _, ee = hops([ev(0, 0, 700_000, A, "curve"), ev(1, 1_000_000, 1_000_000, B, "curve")], [(0, 1, up, 40)],
+                 {0: (0, 1_000_000), 1: (1_000_000, 1_500_000)})
+    check("到达正好落在后段终点：后段整段是挪的那一段，带轨迹",
+          ee[1]["t_start"] == 700_000 and ee[1].get("boxes") == [[700_000, A], [1_000_000, B]] and "moving" in ee[1]["flags"], ee[1])
+    # 量到的两头交叉（离开 0.8 s 晚于到达 0.7 s）：在中点 0.75 s 切开、不挪
+    _, ex = hops([ev(0, 0, 800_000, A, "curve"), ev(1, 700_000, 1_500_000, B, first="single")], [(0, 1, up, 40)],
+                 {0: (0, 1_000_000), 1: (1_000_000, 1_500_000)})
+    check("离开不早于到达：在两者中点切开、不挪",
+          (ex[0]["t_end"], ex[1]["t_start"], ex[1].get("boxes")) == (750_000, 750_000, None), (ex[0], ex[1]))
+    # 一起跳的两行量到的离开是 0.65、0.75 s，中位 0.7 s：先离开的那行推后到 0.7 s，它量到的完全显示结束（0.65 s）要清掉，不然多画 50 ms 淡出
+    _, ef = hops([ev(0, 0, 650_000, A, "curve"), ev(1, 1_000_000, 1_500_000, B), ev(2, 0, 750_000, A2, "curve"),
+                  ev(3, 1_000_000, 1_500_000, B2)], [(0, 1, up, 40), (2, 3, up, 40)],
+                 {0: (0, 1_000_000), 1: (1_000_000, 1_500_000), 2: (0, 1_000_000), 3: (1_000_000, 1_500_000)})
+    check("前段的终点被对齐挪过（hop）：完全显示结束清空，不画假淡出",
+          (ef[0]["t_end"], ef[0]["t_end_how"], ef[0]["t_full_end"], ef[2]["t_end"], ef[2]["t_full_end"]) == (700_000, "hop", None, 700_000, None),
+          (ef[0], ef[2]))
+    # 只一行量到离开（0.65 s，中位就是它自己）：终点不变，也记 hop、清掉量到的完全显示结束——跳走不是淡出
+    _, e5 = hops([{**ev(0, 0, 650_000, A, "curve"), "t_full_end": 600_000}, ev(1, 1_000_000, 1_500_000, B)], [(0, 1, up, 40)],
+                 {0: (0, 1_000_000), 1: (1_000_000, 1_500_000)})
+    check("单行量到的离开就是中位：终点不动，照样记 hop、清淡出",
+          (e5[0]["t_end"], e5[0]["t_end_how"], e5[0]["t_full_end"], e5[1]["t_start"]) == (650_000, "hop", None, 650_000), e5[0])
+    # 采样网格不等距：前段两票（0、0.5 s），后段首票 0.933 s（间隔短一帧），前段终点夹到 0.933 s。离开没量到、到达量到 0.7 s：
+    # 离开取 seam 带来的末票 0.5 s，不按"终点 − 一个间隔"反推成 0.433 s（早于前段自己最后一次观测）
+    un = [ev(0, 0, 933_333, A), ev(1, 700_000, 2_000_000, B, first="single")]
+    bt.seam_hops({"events": un}, [(0, 1, up, 40, 500_000)], {0: (0, 933_333), 1: (933_333, 2_000_000)})
+    check("不等距网格：离开没量到时取建轨带来的前段末票，不早于前段最后一次观测",
+          (un[0]["t_end"], un[1]["t_start"], un[1].get("boxes")) == (500_000, 500_000, [[500_000, A], [700_000, B]]), un)
+    # 只开 --link-predict（横滚拼接、出入屏截断、轨迹关键帧都关）也要逐票的框：拆段按它重放
+    ap_ = bt.make_parser()
+    only = {**{k: ap_.get_default(k) for k in bt.RUN_ARGS}, "link_marquee": False, "link_edge": False, "track_keyframes": False,
+            "link_predict": True}
+    mr = bt.make_runs(far, W, H, 500_000, only)
+    check("只开 --link-predict：run 留着逐票的框，停着一跳照样拆", all(len(r.oboxes) == r.n_obs for r in mr)
+          and [len(bt.split_hops(r, 500_000, W, H) or [r]) for r in mr if r.moving] == [2], [(r.moving, r.oboxes) for r in mr])
+
+    # 回抠里对齐（`refine_tracks(seams=…)`）：cue 首尾只按回抠之前的快照刷新一次。拆段的后段 b（回抠量到 0.85 s 到达）和另一行 c（0.8 s）
+    # 同在一条 cue 里，对齐把 b 挪到离开的 0.6 s；先刷新、对齐之后再刷新一次的话，第二次只认得 0.8 s 的 c，cue 盖不住 b
+    import contextlib
+    import io
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from flowocr.analyze import refine_boundaries as RBX
+    meas = {0: (0, 600_000, "curve", None), 1: (850_000, 2_000_000, None, "single"), 2: (800_000, 2_000_000, None, "single")}
+
+    def fake_apply(j, v_ocr, v_cell):
+        r = j["run"]
+        s, e, how, first = meas[r["id"]]
+        r["t_start"], r["t_end"] = s, e
+        if how:
+            r["t_end_how"] = how
+        if first:
+            r["t_full_how"], r["t_full"] = {"first": first, "full": first}, s
+        j.update(refined=True, moved=True, d_start=0.0, d_end=0.0)
+    cdoc = {"frame_us": 500_000, "size": [W, H], "regions": [{"index": 0, "label": "subtitle"}],
+            "events": [{"id": i, "region": 0, "t_start": s, "t_end": e, "box": bx, "text": "x", "flags": [], "t_full": s}
+                       for i, s, e, bx in ((0, 0, 1_000_000, A), (1, 1_000_000, 2_000_000, B), (2, 1_000_000, 2_000_000, S))],
+            "tracks": [{"id": "r00", "cues": [{"id": "c0", "t_start": 0, "t_end": 1_000_000, "events": [0]},
+                                              {"id": "c1", "t_start": 1_000_000, "t_end": 2_000_000, "events": [1, 2]}]}]}
+    got_last: list = []                        # refine_tracks 把 seams 的前段末票作 last_of 传给证据认领
+    with tempfile.TemporaryDirectory() as td, patch.object(RBX, "attach_ocr", lambda jobs, p: None), \
+            patch.object(RBX, "refine_from_obs",
+                         lambda *a, **k: got_last.append(k.get("last_of")) or {"jobs_with_on": len(a[0]), "jobs_with_off": 1}), \
+            patch.object(RBX, "apply", fake_apply), patch.object(RBX, "text_effect_of", lambda *a: {}):
+        op = Path(td) / "o.jsonl"
+        op.write_text("", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            st = RBX.refine_tracks(cdoc, fps=60.0, obs=op, seams=[(0, 1, up, 40, 500_000)])
+    c0, c1 = cdoc["tracks"][0]["cues"]
+    check("回抠里对齐段界：cue 首尾只按回抠之前的快照刷新一次，盖住被对齐挪早的成员；统计记进 boundary_refined；前段末票作 last_of 传给证据认领",
+          (c0["t_end"], c1["t_start"], cdoc["events"][1]["t_start"], st["hop"], cdoc["boundary_refined"].get("hop"), got_last)
+          == (600_000, 600_000, 600_000, (1, 1, 1), {"seams": 1, "measured": 1, "set": 1}, [{0: 500_000}]),
+          (c0, c1, cdoc["events"][1], st["hop"], got_last))
+
+
+def t_marquee() -> None:
+    """`--link-marquee`（text-fx 计划识别的 b 条）：比屏宽的横滚碎成的短 run 并回一条，带整句虚框；不该并的不并。"""
+    print("marquee")
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.analyze import marquee as mq
+    from flowocr.analyze.refine_boundaries import entering_clipped
+    W, H = 1920, 1080
+    T = "今日の天気は晴れのち曇り、午後から所により雨が降るでしょう。お出かけの際は傘をお持ちください。明日は全国的に晴れる見込みです。"
+
+    def roll(text, v, h=40, y=900, t0=0, x0=W, edit=None, F=500_000):
+        """整句从 x0 起每个采样间隔左移 v 像素，一字 h 宽；每刻读到完整落在画面里的那一段。"""
+        out, i = [], 0
+        while x0 - i * v + len(text) * h >= 0:
+            x = x0 - i * v
+            vis = [j for j in range(len(text)) if x + j * h >= 0 and x + (j + 1) * h <= W]
+            if vis:
+                s = text[vis[0]:vis[-1] + 1]
+                out.append({"t_us": t0 + i * F, "box": [x + vis[0] * h, y, x + (vis[-1] + 1) * h, y + h],
+                            "text": edit(i, s) if edit else s, "conf": .9})
+            i += 1
+        return out
+
+    def go(o, F=500_000):
+        runs = bt.build_runs(sorted(o, key=lambda x: x["t_us"]), F, .35, .55, 1, keep_boxes=True, link_predict=(W, H))
+        return runs, mq.stitch_marquee(runs, W, F, 1)
+
+    def desc(rs):
+        return [(r.t_start, r.n_obs, r.moving, r.scrolling, r.text) for r in rs]
+
+    def ed(i, s):
+        if i == 3:
+            s = s.replace("晴", "睛", 1)                  # 1 字读错
+        if i == 5:
+            s = s.replace("でしょう", "てしょう")          # 浊点读丢（假名折算）
+        return s
+    o = roll(T, 600, x0=W - 80, edit=ed)                  # 第一次读数只露 2 字（贴右沿的短尾巴）
+    before, after = go(o)
+    check("横滚：带读错、浊点读丢、贴右沿 2 字的碎片并成一条，moving + scrolling、整句文本",
+          len(before) > 1 and len(after) == 1 and after[0].moving and after[0].scrolling and after[0].text == T
+          and after[0].n_obs == len(o), desc(after))
+    check("拼接比较字时折掉浊点、半浊点（接缝只有几个字、不容读错时也接得上）",
+          [mq.key(c) for c in "でざパ"] == [mq.key(c) for c in "てさハ"] and mq.key("で") != mq.key("た"))
+    vb = after[0].boxes
+    check("横滚：整句虚框首点伸出右边、宽 = 整句、往左走",
+          vb[0][1][2] > W and abs((vb[0][1][2] - vb[0][1][0]) - 40 * len(T)) <= 40 and vb[-1][1][0] < vb[0][1][0] - W,
+          vb[:2] + vb[-1:])
+    check("refine：首点越出画面的虚框不认首个观测框里量的全字出现",
+          entering_clipped({"boxes": [list(b) for b in vb]}, (W, H))
+          and not entering_clipped({"boxes": [[0, [10, 10, 200, 50]]]}, (W, H))
+          and not entering_clipped({"boxes": [list(b) for b in vb]}, None))
+    o = roll(T, 600, x0=W - 80)
+    r4, k = o[4], len(o[4]["text"]) - 2                   # 第 5 次读数被 det 切开：切下的 2 个字单独成链、按位置落在整句中间
+    o[4:5] = [{**r4, "box": [r4["box"][0], 900, r4["box"][0] + 40 * k, 940], "text": r4["text"][:k]},
+              {**r4, "box": [r4["box"][0] + 40 * k + 6, 900, r4["box"][2], 940], "text": r4["text"][k:]}]
+    _, after = go(o)
+    check("横滚：落在前面几条链范围里的重读不另接到句尾，整句宽取各链最远的右端（fx-dev marquee-2 的「风越」）",
+          len(after) == 1 and after[0].text == T and abs(after[0].boxes[0][1][2] - after[0].boxes[0][1][0] - 40 * len(T)) <= 40,
+          (desc(after), after[0].boxes[:1] if after else None))
+    slow = roll(T, 30, F=250_000)                         # 每采样间隔挪不到一字：常有相邻两次读数一样
+    _, after = go(slow, 250_000)
+    long_ = [r for r in after if r.scrolling]
+    check("横滚：慢速偶发同读数也并成一条", any(a["text"] == b["text"] for a, b in zip(slow, slow[1:]))
+          and len(long_) == 1 and long_[0].text == T, desc(after))
+    _, after = go(roll(T, 30))                            # 同样的慢速、0.5 s 一采样：滚 72 s
+    span = [r for r in after if r.moving and len(r.text) > 10]
+    check("横滚：连着滚超过 60 s 在 run 边界切开（D2）",
+          len(span) == 2 and all(r.t_end - r.t_start <= mq.MARQUEE_SPAN_US for r in span), desc(after))
+    if len(span) == 2:
+        a, b = sorted(span, key=lambda r: r.t_start)
+        ta = dict((t, q) for t, q in a.boxes)
+        check("横滚 D2 切开的后段（只从左沿滑出、单看判不出宽）照样按横滚画；前段的轨迹走到切点、不原地停，接缝两侧右沿对得上",
+              a.scrolling and b.scrolling and a.boxes[-1][0] == a.t_end == b.t_start
+              and abs(ta[a.t_end][2] - b.boxes[0][1][2]) <= 40, (desc(span), a.boxes[-2:], b.boxes[:1]))
+        from flowocr.output import script as SC
+        bands = [SC.scroll_band(bt.event_dict(r, k, 0)) for k, r in enumerate((a, b))]
+        check("横滚 D2 切开的两段，阶段 3 都按横滚画（带 `marquee`、有条带）：后段的整句比条带还窄，不能靠宽度认",
+              all(bands) and b.boxes[0][1][2] - b.boxes[0][1][0] <= b.box[2] - b.box[0], (bands, b.box, b.boxes[0]))
+    _, after = go(roll(T, 35))                            # 每 0.5 s 挪 35 px：切点后的尾段只剩一条 run（Codex 验收第 3 轮的例子）
+    mv = sorted((r for r in after if r.moving), key=lambda r: r.t_start)
+    check("横滚 D2 切开后只剩一条 run 的尾段也接着按横滚画（继承前一段的判定，不当单条窄 run 筛掉）",
+          len(mv) >= 2 and all(r.marquee for r in mv) and mv[-1].t_start >= mq.MARQUEE_SPAN_US, desc(after))
+
+    def pan(text, x0, t0, t1, v=8):
+        return [{"t_us": t0 + i * 500_000, "box": [x0 - i * v, 900, x0 - i * v + 40 * len(text), 940], "text": text, "conf": .9}
+                for i in range((t1 - t0) // 500_000)]
+    A = pan("abcdefghij", 1500, 0, 66_000_000)
+    runs = [r for lo, hi in ((0, 15), (15, 30), (30, 45), (45, 60), (60, 66))      # 一句窄字连着平移 66 s，碎成几条 run
+            for r in bt.build_runs([o for o in A if lo * 1e6 <= o["t_us"] < hi * 1e6], 500_000, .35, .55, 1,
+                                   keep_boxes=True, link_predict=(W, H))]
+    runs += bt.build_runs(pan("uvwxyzabcd", W - 400, 61_000_000, 67_000_000), 500_000, .35, .55, 1,
+                          keep_boxes=True, link_predict=(W, H))                   # 同道下一句普通平移，从右沿进来
+    after = mq.stitch_marquee(sorted(runs, key=lambda r: (r.t_start, r.cy, r.cx)), W, 500_000, 1)
+    check("窄链封顶后另起的续段，前一段不是横滚时不和同道下一句平移接成一条（Codex 验收第 4 轮的例子）",
+          not any(r.marquee for r in after) and all(r.text in ("abcdefghij", "uvwxyzabcd") for r in after), desc(after))
+    import numpy as np
+    pa = vars(bt.make_parser().parse_args(["x.jsonl", "--outdir", "o"]))
+    shut = [x for x in roll(T, 300) if not 4_100_000 < x["t_us"] < 4_400_000]
+    full = np.ones((H, W), bool)
+    cut = bt.make_runs(shut, W, H, 500_000, pa, [(4_100_000, full), (4_400_000, full)])
+    check("横滚拼接、出入屏截断不跨自选范围的时间切点接回去（4.10–4.40 s 关掉的那段：切成两条，各带截断标记）",
+          len(bt.make_runs(shut, W, H, 500_000, pa)) == 1 and len(cut) == 2
+          and cut[0].clip_end == 4_100_000 and cut[1].clip_start == 4_100_000, desc(cut))
+    gap = [x for x in roll(T, 300) if not 4_000_000 < x["t_us"] < 5_500_000]      # 4.0 s 之后、5.5 s 之前没读数
+    pa3 = {**pa, "gap_frames": 3}
+    far = bt.make_runs(gap, W, H, 500_000, pa3, [(4_600_000, full), (4_900_000, full)])
+    check("关掉的那段（4.60–4.90 s）落在两次读数之间、两端都离切点超过一个间隔（不带截断标记）：横滚拼接也不接过去",
+          len(bt.make_runs(gap, W, H, 500_000, pa3)) == 1 and len(far) == 2, desc(far))
+
+    def resident(sec, uid=False):
+        """常驻字的一条 run，`sec` 秒：贴着右沿、原地不动、读数在两种之间变（竖排提示字）；
+        `uid`：右下角的水印，中途整个框挪了 12 px（过在动的门；gi2 的 UID 是读数时宽时窄、框沿跳过门）。"""
+        if uid:
+            o = [{"t_us": i * 500_000, "box": [1676 + (12 if i >= sec else 0), 1052, 1860 + (12 if i >= sec else 0), 1072],
+                  "text": "UID:1802502318", "conf": .9} for i in range(2 * sec)]
+        else:
+            o = [{"t_us": i * 500_000, "box": [1850, 0, 1916, 240], "text": "※質問やらも" + ("ー" if i % 2 else ""), "conf": .9}
+                 for i in range(2 * sec)]
+        rs = [r for r in go(o)[0] if r.n_obs > 1]
+        return rs[0] if len(rs) == 1 else None
+    r50, r70, u70 = resident(50), resident(70), resident(70, uid=True)
+    check("横滚：一条 run 超过 60 s 的是常驻字、不算候选（原地不动的提示字、框沿跳过在动门的水印都是），不超过的照算"
+          "（不然长片上每次试接都重拼它，按时长的平方变慢）",
+          r50 is not None and r70 is not None and u70 is not None and not r70.moving and u70.moving
+          and mq.candidate(r50, W) and not mq.candidate(r70, W) and not mq.candidate(u70, W),
+          (r50 and desc([r50]), r70 and desc([r70]), u70 and desc([u70])))
+    T2 = ("Breaking news: See you tomorrow at the station, the mayor said today, "
+          "while fans shouted See you tomorrow back at the crowd outside the hall.")
+
+    def cut2(o, h=20):                                     # 短语第二次出现时 det 在它前面的空格处切开：它单独一块贴着右沿进屏
+        out = []
+        for x in o:
+            s, k = x["text"], x["text"].rfind(" See y")
+            if k > 0 and x["text"].find("See y") < k:
+                b = x["box"]
+                out += [dict(x, text=s[:k], box=[b[0], b[1], b[0] + k * h, b[3]]),
+                        dict(x, text=s[k + 1:], box=[b[0] + (k + 1) * h, b[1], b[2], b[3]])]
+            else:
+                out.append(x)
+        return out
+    _, after = go(cut2(roll(T2, 200, h=20)))
+    check("横滚：重复出现的短语不被摆回前一处", len(after) == 1 and after[0].text == T2, desc(after))
+
+    def split(o):                                          # det 在句号后把一行切成两块
+        out = []
+        for x in o:
+            s, k = x["text"], x["text"].find("。")
+            if 0 < k < len(s) - 1:
+                b = x["box"]
+                out += [dict(x, text=s[:k + 1], box=[b[0], b[1], b[0] + (k + 1) * 40, b[3]]),
+                        dict(x, text=s[k + 1:], box=[b[0] + (k + 1) * 40, b[1], b[2], b[3]])]
+            else:
+                out.append(x)
+        return out
+    _, after = go(split(roll(T, 600)))
+    check("横滚：det 在句间切开的两块不互相串字", {r.text for r in after}
+          == {"今日の天気は晴れのち曇り、午後から所により雨が降るでしょう。", "お出かけの際は傘をお持ちください。明日は全国的に晴れる見込みです。"},
+          desc(after))
+    for name, (xs, xl) in (("居中", (760, 680)), ("左对齐", (100, 100))):
+        o = [{"t_us": 0, "box": [xs, 900, xs + 400, 940], "text": "それじゃあまた明日ね", "conf": .9}] + [
+            {"t_us": i * 500_000, "box": [xl, 900, xl + 560, 940], "text": "また明日ね、駅前で待ってるよ", "conf": .9}
+            for i in range(1, 6)]
+        before, after = go(o)
+        check(f"1 次读数的短句换成 5 次静止的长句（{name}）：不拼", len(before) == 2 and after == before, desc(after))
+    hop = [{"t_us": i * 500_000, "box": [1560, 900, 1920, 940] if i < 4 else [0, 900, 400, 940],
+            "text": "天気は晴れのち曇り" if i < 4 else "晴れのち曇りでしょう", "conf": .9} for i in range(8)]
+    before, after = go(hop)                                # 贴着右边静止、跳到左边又静止；文本首尾接得上
+    check("静止—一跳—静止：不拼", after == before, desc(after))
+    lanes = []
+    for k, s in enumerate(("前方高能预警", "这个好看啊啊啊", "哈哈哈哈哈哈", "第一次看这个")):
+        lanes += roll(s, 300, y=100, t0=k * 1_500_000)
+    _, after = go(lanes)
+    check("同一条道、同速先后飞过的弹幕：不并", all(sum(s in r.text for s in ("前方高能预警", "这个好看啊啊啊", "哈哈哈哈哈哈", "第一次看这个")) <= 1
+                                     for r in after) and len([r for r in after if len(r.text) >= 6]) == 4, desc(after))
+    def hb(i, x0, x1, s):
+        return {"t_us": i * 500_000, "box": [x0, 230, x1, 252], "text": s, "conf": .9}
+    # q-hsr-s2 157.5–176.5 s 右上角的按键提示：`状態/効果` 读一次后左跳 68 px 停着、中间跳回去一阵；右边的 `L2 + R2` det 时切时连
+    frag = {2: "R2", 3: "L2 + R2", 5: "R2", 6: "L2 + R2", 7: "R2", 13: "R2", 14: "R2", 15: "+ R2", 16: "R2",
+            25: "L2 + R2", 26: "+ R2", 27: "R2", 28: "+ R2", 29: "L2 + R2", 38: "+R2"}
+    hint = []
+    for i in range(39):
+        if i == 12:
+            hint.append(hb(i, 1694, 1882, "状態/効果L2+R2"))
+            continue
+        x = 1762 if i == 0 or 30 <= i <= 36 else 1694
+        hint.append(hb(i, x, x + 98, "状態/効果"))
+        if i in frag:
+            f = frag[i]
+            hint.append(hb(i, 1880 - 14 * len(f.replace(" ", "")) - 6 * f.count(" "), 1880, f))
+    before, after = go(hint)
+    check("原地的按键提示只跳了一下（往左挪的大半是一步）：不当成横滚并", after == before, desc(after))
+    two = roll(T, 600)[:2]
+    before, after = go(two)
+    check("只有两次读数的：不并（只有一步，验不了推进单调）", after == before, desc(after))
+    credits = [{"t_us": i * 500_000, "box": [800, y, 1080, y + 40], "text": s, "conf": .9}
+               for i in range(20) for k, s in enumerate(("監督　山田太郎", "脚本　佐藤花子", "音楽　鈴木一郎", "撮影　田中次郎"))
+               for y in [1000 + k * 120 - i * 60] if 0 <= y <= 1040]
+    before, after = go(credits)
+    check("纵滚的片尾字幕表：不动", after == before and not any(r.scrolling for r in after), desc(after))
+    check("keep_boxes 关着（开关关着）不留逐次读数框",
+          all(not r.oboxes for r in bt.build_runs(lanes, 500_000, .35, .55, 1, link_predict=(W, H))))
+
+
+def t_edgeclip() -> None:
+    """`--link-edge`（text-fx 计划识别的 c 条）：进屏 / 出屏时贴边露出的一两个字并回在动的那条，截断时刻换成整句虚框；
+    贴边的静止字、别的条带上的、读错的单字不并。"""
+    print("edgeclip")
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.analyze import edgeclip as ec
+    from flowocr.analyze import marquee as mq
+    W, H, F, h = 1920, 1080, 500_000, 40
+
+    def fly(text, v, x0, y=200, t0=0, split=None, sign=-1):
+        """一句字从 x0 起每个采样间隔挪 v 像素（sign -1 往左）；框是看得见的部分（截断的字也框进去），文本是露出 ≥60% 的字。
+        `split`：(第几次读数, 在第几个字前切开) —— det 在那一刻把这一行切成两块。"""
+        out, i = [], 0
+        while True:
+            x = x0 + sign * i * v
+            if (sign < 0 and x + len(text) * h <= 0) or (sign > 0 and x >= W):
+                break
+            js = [j for j in range(len(text)) if min(W, x + (j + 1) * h) - max(0, x + j * h) >= 0.6 * h]
+            if js:
+                a, b = max(0, x), min(W, x + len(text) * h)
+                if split and split[0] == i:
+                    c = x + split[1] * h
+                    out += [{"t_us": t0 + i * F, "box": [a, y, c - 4, y + h], "text": text[js[0]:split[1]], "conf": .9},
+                            {"t_us": t0 + i * F, "box": [c + 4, y, b, y + h], "text": text[split[1]:js[-1] + 1], "conf": .9}]
+                else:
+                    out.append({"t_us": t0 + i * F, "box": [a, y, b, y + h], "text": text[js[0]:js[-1] + 1], "conf": .9})
+            i += 1
+        return out
+
+    def go(o):
+        runs = bt.build_runs(sorted(o, key=lambda x: (x["t_us"], x["box"][0])), F, .35, .55, 1, keep_boxes=True,
+                             link_predict=(W, H))
+        runs = mq.stitch_marquee(runs, W, F, 1)
+        after = ec.absorb(runs, W, F, 1)
+        return runs, after, ec.virtualize(after, W, 1080)
+
+    def desc(rs):
+        return [(r.t_start, r.n_obs, r.moving, r.text) for r in rs]
+
+    T = "そろそろ出発しようか"
+    o = fly(T, 186, W - 45)                                # 第一次读数只露出「そ」，最后一次只剩「か」
+    before, after, nv = go(o)
+    check("进屏的头一个字、出屏的最后一个字各成一条（并之前）",
+          o[0]["text"] == "そ" and o[-1]["text"] == "か" and len(before) == 3, desc(before))
+    r = after[0] if len(after) == 1 else None
+    check("进屏 / 出屏贴边的一个字并回整句：一条 run、起止盖住首末读数、读数一个不少",
+          r is not None and r.text == T and r.t_start == 0 and r.n_obs == len(o), desc(after))
+    if r is not None:
+        b0, b1 = r.boxes[0][1], r.boxes[-1][1]
+        check("截断时刻换成整句虚框：首点保留左沿、伸出右边，末点保留右沿、伸出左边，宽 = 整句",
+              nv >= 2 and b0[0] == o[0]["box"][0] and abs(b0[2] - b0[0] - h * len(T)) <= h
+              and b1[2] == o[-1]["box"][2] and b1[0] < 0 and abs(b1[2] - b1[0] - h * len(T)) <= h, r.boxes[:2] + r.boxes[-1:])
+    o = fly("駅前の本屋が閉まった", 186, 45 - 10 * h, sign=1)   # 从左边进屏、往右走、从右边出屏：贴左边的是尾、贴右边的是头
+    _, after, _ = go(o)
+    check("往右走的：从左边进屏露出的尾、从右边出屏剩下的头也并回去",
+          o[0]["text"] == "た" and o[-1]["text"] == "駅" and len(after) == 1 and after[0].n_obs == len(o), desc(after))
+    T2 = "ありがとう、助かったよ"
+    o = fly(T2, 230, W - 45, y=400, split=(1, 6))          # 第 2 次读数在「、」后切开，右块「助」贴着右边
+    check("同刻切开的一块贴着右边", [x["text"] for x in o if x["t_us"] == F] == ["ありがとう、", "助"], o[:4])
+    _, after, _ = go(o)
+    lane = [r for r in after if r.box[1] < 500]
+    check("同刻 det 切开、贴右边的一块并进那一刻的读数（不另记一次读数）",
+          len(lane) == 1 and lane[0].n_obs == len({x["t_us"] for x in o}), desc(after))
+    if len(lane) == 1:
+        ob = dict(zip(lane[0].times, lane[0].oboxes)).get(F)
+        cut = [x["box"] for x in o if x["t_us"] == F]
+        check("那一块也并进那一刻的读数框（`trackkf` 按读数框量露出长度）",
+              ob is not None and ob[0] == min(c[0] for c in cut) and ob[2] == max(c[2] for c in cut), (ob, cut))
+    TL = "冬の港町では朝から雪が降り続いていて船の汽笛が遠くで鳴っているのが聞こえた明日の朝には晴れるだろうか"   # 比画面宽：没有不贴边的读数
+    o = fly(TL, 186, W - 170, y=600)                      # 最后一次读数只剩末字
+    _, after, nv = go(o)
+    lane = [r for r in after if r.box[1] > 500]
+    b1 = lane[0].boxes[-1][1] if len(lane) == 1 else None
+    check("比画面宽的横滚：出屏剩下的末字并回去后，末点按横滚的虚框宽换成整句虚框（不是贴左沿那一小截）",
+          b1 is not None and o[-1]["text"] == TL[-1] and b1[2] == o[-1]["box"][2] and b1[0] < 0
+          and abs(b1[2] - b1[0] - h * len(TL)) <= 2 * h, (desc(after), lane[0].boxes[-3:] if lane else None))
+    o = fly(T, 186, W - 45)
+    hud = [{"t_us": t, "box": [W - 40, 205, W, 235], "text": "そ", "conf": .9} for t in range(0, 4 * F, F)]
+    _, after, _ = go(o[1:] + hud)                          # 贴右边一直停着的「そ」：位置跟不上外推
+    check("贴边停着的同字不并", sum(r.text == "そ" for r in after) == 1, desc(after))
+    _, after, _ = go(o[1:] + [{**o[0], "box": [W - 45, 600, W, 640]}])   # 别的条带上的
+    check("别的条带上贴边的一个字不并", sum(r.text == "そ" for r in after) == 1, desc(after))
+    _, after, _ = go(o[1:] + [{**o[0], "text": "女"}])     # 一个字读错了：一个字的不容错
+    check("贴边只一个字、又不是整句的头：不并", sum(r.text == "女" for r in after) == 1, desc(after))
+    mid = [x for x in o if x["box"][0] > 600]              # 在屏中间就没了；下一个采样点左边冒出一个「か」，离外推的尾差几百像素
+    _, after, _ = go(mid + [{"t_us": mid[-1]["t_us"] + F, "box": [0, 200, 40, 240], "text": "か", "conf": .9}])
+    check("贴边的一个字离宿主外推的位置太远：不并", sum(r.text == "か" for r in after) == 1, desc(after))
+    nxt = {**o[0], "t_us": o[-1]["t_us"] + F}             # 这一条从左边出完，紧接着同一条道从右边进来下一条、头一个字一样
+    _, after, _ = go(o + [nxt])
+    check("出屏之后紧接着从对边进来的同字头不并（方向对不上）",
+          sum(r.text == "そ" for r in after) == 1 and max(r.t_end for r in after if r.text == T) <= nxt["t_us"], desc(after))
+
+
+def t_trackkf() -> None:
+    """`--track-keyframes`（text-fx 计划识别的 d 条）：首 / 末次读数被可视范围截着时，进屏 / 出屏 = 那次读数时刻 ∓ 露出长度 ÷ 速度；
+    可视范围的边不必是画面边（ticker 条带）。整句都露出来的按离画面边的路程推（横竖两维取先到、整体平移）；
+    离画面边超过一个间隔的路、不匀速的、带时间切点的不动。上下边截断补整行高的虚框。"""
+    print("trackkf")
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.analyze import trackkf as kf
+    W, F, T = 1920, 500_000, "そろそろ出発しようか"
+
+    def run(x0, v, n, lo=0, hi=W, t0=10 * F, y=100, h=40, T=T, **kw):
+        """整句宽 w、每个采样间隔挪 v；可视范围是 [lo, hi]，读数框是看得见的那段、文本按露出的字数取头 / 尾。"""
+        times, full, vis, texts, w = [], [], [], [], 40 * len(T)
+        for i in range(n):
+            x = x0 + i * v
+            a, b = max(lo, x), min(hi, x + w)
+            if b - a < 20:
+                continue
+            k = max(1, round((b - a) / 40))
+            times.append(t0 + i * F)
+            full.append([x, y, x + w, y + h])
+            vis.append((a, y, b, y + h))
+            texts.append(T if k >= len(T) else T[:k] if x + w > hi else T[-k:])
+        return bt.Run(box=list(vis[-1]), text=T, t_start=times[0], t_end=times[-1] + F, n_obs=len(times), conf=.9,
+                      texts=texts, reused=[False] * len(times), moving=True, confs=[.9] * len(times),
+                      boxes=list(zip(times, full)), times=times, oboxes=vis, **kw)
+
+    r = run(1800, -186, 12)                                # 首次读数露出 120 px、末次读数露出 154 px
+    k = kf.run_keyframes(r, W, 1080, F)
+    te, tx = r.times[0] - 120 / 186 * F, r.times[-1] + 154 / 186 * F
+    check("往左走：进屏 = 首读时刻 − 露出 ÷ 速度、出屏 = 末读时刻 + 露出 ÷ 速度，框按速度平移",
+          k is not None and abs(k["enter"][0] - te) <= 1 and abs(k["exit"][0] - tx) <= 1
+          and abs(k["enter"][1][0] - W) <= 1 and abs(k["exit"][1][2]) <= 1, (k, te, tx))
+    k_in = kf.run_keyframes(r, W, 1080, F, (r.times[0], r.times[-1] + 4 * F))
+    k_out = kf.run_keyframes(r, W, 1080, F, (r.times[0] - 3 * F, r.times[-1]))
+    check("**首读在这段 obs 的第一个采样帧上不外推进屏、末读在最后一个上不外推出屏**（窗口外没有采样点，外推会落到窗口外）；另一端照旧",
+          k_in is not None and k_in["enter"] is None and abs(k_in["exit"][0] - tx) <= 1
+          and k_out is not None and k_out["exit"] is None and abs(k_out["enter"][0] - te) <= 1, (k_in, k_out))
+    k_odd = kf.run_keyframes(r, W, 1080, F, (r.times[0] - int(0.6 * F), r.times[-1] + int(0.6 * F)))
+    check("采样点不等距：首 / 末读离窗口头尾超过半个间隔、外推的时刻却落在窗口外（进屏早 0.65 个间隔、出屏晚 0.83 个），不外推",
+          k_odd is None or (k_odd["enter"] is None and k_odd["exit"] is None), k_odd)
+    r = run(1500, -186, 9, hi=1600)                        # 条带右沿在 1600：首读露出 100 px
+    k = kf.run_keyframes(r, W, 1080, F)
+    check("可视范围的边不是画面边（ticker 条带）：照样按露出长度外推",
+          k is not None and abs(k["enter"][0] - (r.times[0] - 100 / 186 * F)) <= 1, k)
+    r = run(1000, -186, 5)
+    check("首读、末读都露出整句（在屏中间冒出来、消失）：不外推", kf.run_keyframes(r, W, 1080, F) is None)
+    r = run(1000, -186, 5, T=T[:3])
+    check("短字整句露出、一个间隔走得比它宽：也不外推（没被截着）", kf.run_keyframes(r, W, 1080, F) is None)
+    r = run(368, 0, 4, T="がのオレでも、人間とフェイの関係")
+    r.boxes = [(t, [368, 100, 368 + 40 * (2 + 5 * i), 140]) for i, (t, _) in enumerate(r.boxes)]   # 打字机往右长
+    r.oboxes = [tuple(b) for _, b in r.boxes]
+    r.texts = [r.text[:2 + 5 * i] for i in range(len(r.boxes))]
+    check("打字机往右长（左沿不动）：不当成进屏", kf.run_keyframes(r, W, 1080, F) is None)
+    r = run(1800, -186, 12)
+    del r.boxes[0]
+    k = kf.run_keyframes(r, W, 1080, F)
+    check("轨迹首点不是首次读数：进屏不外推", k is None or k["enter"] is None, k)
+    r = run(1700, -186, 12)                                # 首读露出 220 px > 一个间隔的位移 186 px
+    k = kf.run_keyframes(r, W, 1080, F)
+    check("露出的比一个采样间隔走的还多（上一个采样点就该读到）：进屏不外推", k is None or k["enter"] is None, k)
+    r = run(1800, -186, 12)
+    r.boxes[2] = (r.boxes[2][0], [x - 300 for x in r.boxes[2][1]])
+    k = kf.run_keyframes(r, W, 1080, F)
+    check("头三个点不匀速：进屏不外推", k is None or k["enter"] is None, k)
+    r = run(1800, -186, 12, clip_start=10 * F, clip_end=20 * F)
+    check("带时间切点的两端都不外推", kf.run_keyframes(r, W, 1080, F) is None)
+    r = run(1800, -186, 12)
+    r.boxes.insert(0, (r.times[0] - F, list(r.boxes[0][1])))
+    r.times.insert(0, r.times[0] - F); r.oboxes.insert(0, r.oboxes[0]); r.texts.insert(0, r.texts[0])
+    k = kf.run_keyframes(r, W, 1080, F)
+    check("先停着再起动（首点之后才动）：进屏不外推", k is None or k["enter"] is None, k)
+    r = run(1800, -186, 12)
+    k = kf.run_keyframes(r, W, 1080, F)
+    # 回抠量的起点比外推还早（L013 那样）：全字被抬到新起点
+    ev = {"id": 3, "t_start": r.times[0] - 400_000, "t_full": r.times[0] - 400_000, "t_end": r.t_end, "t_full_end": r.t_end - 1,
+          "t_full_how": {"first": "single", "full": "agree"}, "t_end_how": "moving", "flags": [], "boxes": [list(p) for p in r.boxes]}
+    n = kf.apply({"events": [ev]}, {3: k})
+    check("写回：起止换成外推、来源记 track、补首末轨迹点、全字不早于新起点、清掉完全显示结束",
+          n == {"enter": 1, "exit": 1, "start": 0, "stop": 0, "corner": 0} and ev["t_start"] == k["enter"][0] and ev["t_end"] == k["exit"][0]
+          and ev["t_full_how"] == {"first": "track", "full": "agree"} and ev["t_end_how"] == "track" and ev["t_full_end"] is None
+          and ev["t_full"] == ev["t_start"] and ev["boxes"][0][0] == ev["t_start"] and ev["boxes"][-1][0] == ev["t_end"]
+          and all(a[0] < b[0] for a, b in zip(ev["boxes"], ev["boxes"][1:])), ev)
+
+    # 竖着走、贴上下边（滚动的片尾字幕）：截短的点换成整行高的虚框；首 / 末读露出整句的，按离画面边的路程外推
+    from flowocr.analyze import edgeclip as ec
+    H = 1080
+
+    def vrun(y0, v, n, h=32, t0=10 * F, x=(100, 700)):
+        """整行高 h、每个采样间隔竖着挪 v；读数框是画面里看得见的那段（露出不到 6 px 的读不到）。"""
+        times, full, vis = [], [], []
+        for i in range(n):
+            y = y0 + i * v
+            a, b = max(0, y), min(H, y + h)
+            if b - a < 6:
+                continue
+            times.append(t0 + i * F)
+            full.append([x[0], y, x[1], y + h])
+            vis.append([x[0], a, x[1], b])
+        return bt.Run(box=list(vis[-1]), text="Executive Producer", t_start=times[0], t_end=times[-1] + F,
+                      n_obs=len(times), conf=.9, texts=["Executive Producer"] * len(times), reused=[False] * len(times),
+                      moving=True, confs=[.9] * len(times), boxes=[(t, list(b)) for t, b in zip(times, vis)],
+                      times=times, oboxes=[tuple(b) for b in vis])
+
+    r = vrun(1068, -78, 15)                                # 首读露出 12 px（贴底）、末读 [.., 0, .., 8]（贴顶）
+    nv = ec.virtualize([r], W, H)
+    check("上下边截断：贴底的首点保留上沿、贴顶的末点保留下沿，高换成整行高；中间的点不动",
+          nv == 2 and r.boxes[0][1] == [100, 1068, 700, 1100] and r.boxes[-1][1] == [100, -24, 700, 8]
+          and r.boxes[1][1] == [100, 990, 700, 1022], (nv, r.boxes[0], r.boxes[-1]))
+    k = kf.run_keyframes(r, W, H, F)
+    check("上下边截断换成虚框后：进屏 = 首读 − 露出高 ÷ 速度、出屏 = 末读 + 露出高 ÷ 速度",
+          k is not None and abs(k["enter"][0] - (r.times[0] - 12 / 78 * F)) <= 1
+          and abs(k["exit"][0] - (r.times[-1] + 8 / 78 * F)) <= 1, k)
+    r = vrun(1030, -77, 14)                                # 首读整行露出、上沿离底 50 px；末读 [.., 29, .., 61] 整行露出
+    k = kf.run_keyframes(r, W, H, F)
+    check("首 / 末读露出整句、离画面边不到一个间隔的路：按画面边外推（进屏 = 首读 − 50/77 间隔、出屏 = 末读 + 61/77 间隔）",
+          k is not None and abs(k["enter"][0] - (r.times[0] - 50 / 77 * F)) <= 1
+          and abs(k["exit"][0] - (r.times[-1] + 61 / 77 * F)) <= 1 and abs(k["exit"][1][3]) <= 1, k)
+    r = vrun(900, -77, 10)                                 # 首读上沿离底 180 px > 一个间隔 77 px；末读下沿 239 px
+    check("整句露出、离画面边超过一个间隔的路（在屏里冒出来、消失）：不外推", kf.run_keyframes(r, W, H, F) is None)
+    def mk(bxs):
+        ts = [10 * F + i * F for i in range(len(bxs))]
+        return bt.Run(box=list(bxs[-1]), text="なつかしい", t_start=ts[0], t_end=ts[-1] + F, n_obs=len(ts), conf=.9,
+                      texts=["なつかしい"] * len(ts), reused=[False] * len(ts), moving=True, confs=[.9] * len(ts),
+                      boxes=[(t, list(b)) for t, b in zip(ts, bxs)], times=ts, oboxes=[tuple(b) for b in bxs])
+
+    r = mk([[1790 - 150 * j, 8 + 60 * j, 1910 - 150 * j, 40 + 60 * j] for j in range(4, -1, -1)])     # 往右上斜着走
+    k = kf.run_keyframes(r, W, H, F)
+    check("斜着走（往右上）、末读整句露出：横竖各算离画面边的时刻、取先到的——下沿离顶边 40 px（2/3 间隔）先于后沿离右边 130 px（13/15 间隔）",
+          k is not None and k["exit"] is not None and abs(k["exit"][0] - (r.times[-1] + 40 / 60 * F)) <= 1
+          and k["enter"] is None, k)
+    r = mk([[500, 189, 720, 221], [500, 112, 720, 144], [500, 35, 600, 67]])     # 往上滚，末读少读了右边一截
+    k = kf.run_keyframes(r, W, H, F)
+    check("整句露出、末读比邻点窄（读少了一截）：横向两条边挪得不一样不算平移，出屏按竖向推（67/77 间隔），外推框整体平移、宽高不变",
+          k is not None and k["exit"] is not None and abs(k["exit"][0] - (r.times[-1] + 67 / 77 * F)) <= 1
+          and k["exit"][1] == [500.0, -32.0, 600.0, 0.0], k)
+    r = mk([[100, 65, 700, 97], [100, 25, 700, 57], [100, 0, 700, 17]])          # 往上走 40 px / 间隔，末读被顶边截掉 15 px（不到半个字高，不换虚框）
+    k = kf.run_keyframes(r, W, H, F)
+    check("上沿贴边截掉不到半个字高、算整句露出：速度按没贴边的下沿量（40 px / 间隔，不是上沿的 25），出屏 = 末读 + 17/40 间隔",
+          k is not None and k["exit"] is not None and abs(k["exit"][0] - (r.times[-1] + 17 / 40 * F)) <= 1, k)
+    r = mk([[1094, 185, 1516, 232], [1098, 111, 1516, 153], [1096, 32, 1518, 79]])   # 片尾字幕（fx-real L062）：两条边均速 76.5，离顶边 79
+    k = kf.run_keyframes(r, W, H, F)
+    check("出屏推出来 1.03 个间隔、下一个采样点上只剩 2.5 px 露着（读不出）：不丢，夹到一个间隔，框整体上移 76.5",
+          k is not None and k["exit"] == (r.times[-1] + F, [1096.0, -44.5, 1518.0, 2.5]), k)
+    r = mk([[396, 985, 1500, 1028], [398, 911, 1500, 951], [398, 834, 1502, 874]])   # 片尾字幕进屏（fx-real L074）：离底边 95、每间隔上移 75.5
+    k = kf.run_keyframes(r, W, H, F)
+    check("进屏推出来 1.26 个间隔（超出不到 CLAMP）、上一个采样点上只露 19.5 px（字高 43，读不出）：夹到一个间隔，框整体下移 75.5",
+          k is not None and k["enter"] == (r.times[0] - F, [396.0, 1060.5, 1500.0, 1103.5]), k)
+    r = mk([[140, 18, 1776, 46], [136, 93, 1780, 127], [132, 161, 1784, 208]][::-1])  # 第三个点的框读高了 19 px（fx-real L007）
+    k = kf.run_keyframes(r, W, H, F)
+    check("核对匀速的第三个点两条边挪得不一样（框读歪）：取均值、交给 AGREE 门，不否掉出屏（46/78 间隔）",
+          k is not None and k["exit"] is not None and abs(k["exit"][0] - (r.times[-1] + 46 / 78 * F)) <= 1, k)
+    ex = lambda bxs, text=None: (lambda r: (kf.run_keyframes(r, W, H, F) or {}).get("exit"))(
+        mk(bxs) if text is None else bt.Run(**{**mk(bxs).__dict__, "text": text, "texts": [text] * len(bxs)}))
+    def clipped(vb, text="なつかしい"):
+        """轨迹点是整行虚框（`virtualize` 写的），读数框是虚框裁进画面的那一截。"""
+        r = mk(vb)
+        r.oboxes = [(b[0], max(b[1], 0), b[2], min(b[3], H)) for b in vb]
+        r.box, r.text, r.texts = list(r.oboxes[-1]), text, [text] * len(vb)
+        return r
+    slow = {"截着、每间隔上移 4 px（不到 STILL 个字高）、末读露出 2 px（半个间隔就走完）":
+            clipped([[100, y, 700, y + 32] for y in range(62, -31, -4)]),
+            "截着、每间隔上移 8 px、末读露出 15 px（要 1.9 个间隔，超出过 CLAMP）": clipped([[100, y, 700, y + 32] for y in range(39, -18, -8)]),
+            "整句露出、每间隔左移 12 px、离左边 29 px（要 2.4 个间隔）": mk([[25, 500, 53, 540], [13, 500, 41, 540], [1, 500, 29, 540]])}
+    exr = lambda r: (kf.run_keyframes(r, W, H, F) or {}).get("exit")
+    check("慢的不推：截着的也要每间隔挪过 STILL 个字高；超出一个间隔的时长不到 CLAMP（0.5）、那个采样点上露出不到半个字高，两条都满足才夹（AGY 审第 2 轮）",
+          all(exr(r) is None for r in slow.values()), {k: exr(r) for k, r in slow.items()})
+    r = clipped([[100, 20, 700, 52], [100, -20, 700, 12]])        # 两个点：整行读到一次，末读被顶边截到 12 px
+    check("整行高取没贴上下边的读数（edgeclip.full_height = 32），不取全部读数框高的中位（22，会把截到 12 px 的末读当成整句露出）：按截着的推，出屏 = 末读 + 12/40 间隔",
+          (exr(r) or [0])[0] == r.times[-1] + round(12 / 40 * F), exr(r))
+    from flowocr.analyze import edgeclip as ec2
+    def vcol(text):                                              # 往上走的竖条，末读被顶边截到 150 px；轨迹点还没换虚框
+        r = clipped([[1600, y, 1626, y + 400] for y in (300, 200, 100, 0, -250)], text)
+        r.boxes = [(t, list(b)) for t, b in zip(r.times, r.oboxes)]
+        return r
+    rv, rh = vcol("縦書きの説明文です"), vcol("12345")
+    nv, nh = ec2.virtualize([rv], W, H), ec2.virtualize([rh], W, H)
+    check("virtualize 不动竖排的列（贴边容差、整行高都按横排定）；同样的框配读数像横排的字照换（对照）",
+          nv == 0 and rv.boxes[-1][1] == [1600, 0, 1626, 150] and nh >= 1, (nv, nh, rv.boxes[-1], rh.boxes[-1]))
+    rp = mk([[30, 100, 56, 500], [20, 100, 46, 500]])
+    rp.text, rp.box = "縦書きの説明文です", [20, 100, 46, 500]
+    check("predict_box：竖排的列贴边容差按列宽（13 px）——离左边 20 px 的列不算贴边、左沿跟着挪；按列长（200 px）会把左沿钉住",
+          bt.predict_box(rp, rp.times[-1] + F, (-10 / F, 0.0), W, H)[0] == 10, bt.predict_box(rp, rp.times[-1] + F, (-10 / F, 0.0), W, H))
+    diag = [[1450, 120, 1550, 160], [1615, 110, 1715, 150], [1780, 20, 1880, 60]]     # 往右上斜着走，末一步竖向快了 9 倍
+    even = [[1450, 200, 1550, 240], [1615, 110, 1715, 150], [1780, 20, 1880, 60]]     # 对照：竖向匀速
+    check("核对匀速的第三个点只在胜出的那一维（竖向）上算：竖向变速被 AGREE 否掉，不会换到横向那一维蒙混过去（竖向匀速的照推，60/90 间隔）",
+          ex(diag) is None and ex(even) is not None and abs(ex(even)[0] - (12 * F + 60 / 90 * F)) <= 1, (ex(diag), ex(even)))
+    e = ex([[10, 180, 500, 220], [10, 100, 500, 140], [10, 20, 400, 60]])          # 左对齐往上滚，末读少读右边 100 px
+    e2 = ex([[10, 190, 180, 230], [10, 110, 180, 150], [10, 30, 80, 70]])           # 短行，末读读窄
+    check("靠左边的纵滚末读读窄：非主方向不认单边，横向不动（框 [10, 400]），出屏按竖向 60/80 间隔；短行也不由横向抢先（70/80）",
+          e is not None and e[1] == [10.0, -40.0, 400.0, 0.0] and e[0] == 10 * F + 2 * F + round(0.75 * F)
+          and e2 is not None and e2[0] == 12 * F + round(70 / 80 * F), (e, e2))
+    jump = [[896, 804, 1016, 844], [1554, 286, 1674, 326]]                          # 两个点、一步跳 16 个字高（gi1 连错的两块 UI 那种）
+    check("整句露出的只有两个轨迹点不推进出屏（核不了匀速，验收 S1）",
+          (kf.run_keyframes(mk(jump), W, H, F) or {}).get("enter") is None and ex(jump) is None)
+    col = [[1630, 250, 1656, 550], [1730, 250, 1756, 550], [1830, 250, 1856, 550]]   # 竖条框每间隔右移 100 px
+    check("竖排的列不推进出屏（字高、整句长、贴边容差都是按横排定的，同 edgeclip.virtualize）；同样的框配读数像横排的字照推（对照）",
+          exr(clipped(col, "縦書きの説明文です")) is None and exr(clipped(col, "12345")) is not None)
+    r = run(1760, -186, 3, T=T[:3])                        # 横着走的短字：首读 [1760, 1880] 整句露出，末读右沿 1508
+    k = kf.run_keyframes(r, W, H, F)
+    check("横着走同理：首读整句露出、前沿（左沿）离画面右边 160 px，进屏 = 首读 − 160/186 间隔；末读后沿离左边远，出屏不外推",
+          k is not None and abs(k["enter"][0] - (r.times[0] - 160 / 186 * F)) <= 1 and k["exit"] is None, k)
+
+
+
+def t_trackkf_inner() -> None:
+    """`--track-keyframes` 的起动 / 停下 / 拐弯：停着的点和相邻在动段的直线求交、拐弯两侧直线求交，插成轨迹点。
+    首 / 末点只靠外推认停着的要更多证据；缓动、变速、在动的点不够、贴边截短、几乎掉头、两侧太短、直线对不上的都不插。"""
+    print("trackkf 起动 / 停下 / 拐弯")
+    import types
+    from flowocr.analyze import trackkf as kf
+    F, w, h = 500_000, 400, 40
+
+    def box(x, y):
+        return [round(x, 1), round(y, 1), round(x + w, 1), round(y + h, 1)]
+
+    def seq(pts):
+        """[(秒, x, y)…]（框左上角）直接当轨迹点。"""
+        b = [(round(t * 1e6), box(x, y)) for t, x, y in pts]
+        return types.SimpleNamespace(moving=True, boxes=b, box=b[-1][1], text="なつかしい", oboxes=[],
+                                     clip_start=None, clip_end=None)
+
+    def run(knots, t0, t1, edit=None):
+        """折线轨迹 knots = [(秒, x, y)…]（段内匀速、两头之外停着），从 t0 到 t1 每个采样间隔读一次；
+        停着的一串只留头尾两个点（同建轨）。`edit` 就地改 [(秒, x, y)…]。"""
+        def at(t):
+            if t <= knots[0][0]:
+                return knots[0][1:]
+            for (ta, xa, ya), (tb, xb, yb) in zip(knots, knots[1:]):
+                if t <= tb:
+                    f = (t - ta) / (tb - ta)
+                    return xa + (xb - xa) * f, ya + (yb - ya) * f
+            return knots[-1][1:]
+        pts = [(t0 + i * .5, *at(t0 + i * .5)) for i in range(round((t1 - t0) / .5) + 1)]
+        if edit:
+            edit(pts)
+        keep = [p for j, p in enumerate(pts) if not (0 < j < len(pts) - 1 and pts[j - 1][1:] == p[1:] == pts[j + 1][1:])]
+        return seq(keep)
+
+    def got(r, kind=None):
+        k = kf.run_keyframes(r, 1920, 1080, F)
+        return [p for p in (k["inner"] if k else []) if kind is None or p[4] == kind]
+
+    def at_time(p, t, x, y):
+        p[[round(q[0] * 2) for q in p].index(round(t * 2))] = (t, x, y)
+
+    walk = [(10.3, 1000, 500), (11.8, 400, 500)]            # 10.3 s 起动、每秒 400 px 往左、11.8 s 停下
+    ins = got(run(walk, 9.0, 13.0))
+    check("走走停停：起动、停下各插一个点，时刻对到 ≤1 ms，框是停着的那个、插在那根弦里",
+          [p[4] for p in ins] == ["start", "stop"] and abs(ins[0][2] - 10_300_000) <= 1000 and abs(ins[1][2] - 11_800_000) <= 1000
+          and ins[0][3][0] == 1000 and ins[1][3][0] == 400 and ins[0][:2] == [10_000_000, 10_500_000], ins)
+    rv = run(walk, 9.0, 13.0)
+    rv.box, rv.text = [400, 500, 426, 900], "縦書きの説明文です"          # 竖排的列：只不推进出屏，起动 / 停下照算
+    check("竖排的列照插起动、停下（只跳过进出屏外推）", [p[4] for p in got(rv)] == ["start", "stop"], got(rv))
+    ins = got(run(walk, 10.0, 13.0))
+    check("首点就是停着的那次读数（没有停着的邻点）：外推离它够远、第三点对得上，照样插起动",
+          [p[4] for p in ins][:1] == ["start"] and abs(ins[0][2] - 10_300_000) <= 1000, ins)
+    uni = [(9.0, 1600, 500), (13.0, 0, 500)]                 # 一直每秒 400 px 往左
+    check("匀速穿过首点（一直在动）：不插", got(run(uni, 10.0, 12.5)) == [])
+    ins = got(run(uni, 10.0, 12.5, edit=lambda p: at_time(p, 10.0, p[0][1] - 12, 500)))
+    check("首点比匀速的位置往前多了 0.3 个字高（抖动）：不当成首点停着", ins == [], ins)
+    ins = got(run(uni, 10.0, 12.5, edit=lambda p: at_time(p, 12.5, p[-1][1] + 75, 500)))
+    r = run(uni, 10.0, 12.5)
+    r.boxes[-1] = (r.boxes[-1][0], [r.boxes[-1][1][0] + 150] + r.boxes[-1][1][1:])
+    check("末点的框比邻点窄（贴着可视范围的边截短了、中心挪了 75 px）：不当成停下；同样挪了但没变窄的当停下",
+          got(r) == [] and [p[4] for p in ins] == ["stop"], (got(r), ins))
+    ins = got(run([(9.0, 1520, 500), (10.3, 1260, 500), (12.0, 580, 500)], 9.5, 12.0))
+    check("变速（200 → 400 px/s，没停过）：不插起动、停下", ins == [], ins)
+    ins = got(run([(10.3, 1000, 500), (10.8, 940, 500), (11.3, 760, 500), (11.8, 400, 500), (13.0, 0, 500)], 9.0, 12.0))
+    check("缓动起步（头两段速度差得多）：不插起动", all(p[4] != "start" for p in ins), ins)
+    ins = got(run([(10.3, 1000, 500), (11.1, 680, 500)], 9.0, 12.5))
+    check("起动后只在动两个点就停下（第三段里已经停了）：不插起动、停下", ins == [], ins)
+    ins = got(run([(10.3, 1000, 500), (10.8, 800, 500)], 9.0, 12.5))
+    check("中间只有一个在动的点：不插", ins == [], ins)
+    ins = got(run([(10.3, 1000, 500), (10.45, 940, 500)], 9.0, 12.5))
+    check("起动后不到一个采样间隔就停下（之后一直停着）：不插", ins == [], ins)
+    ins = got(run([(10.3, 1000, 500), (10.45, 940, 500), (11.3, 940, 500), (12.8, 340, 500)], 9.0, 13.5), "start")
+    check("先挪一小步（不到一个间隔）停一下再走：小步不插，再起动的那次照插",
+          len(ins) == 1 and abs(ins[0][2] - 11_300_000) <= 1000, ins)
+    ins = got(run([(10.3, 1000, 400), (10.45, 1000, 460), (11.95, 400, 460)], 9.0, 13.0), "start")
+    check("起步那根弦里先往下走了一截再往左（停着的点不在后面那段直线上）：不插起动", ins == [], ins)
+    ins = got(run([(10.3, 1200, 300), (11.3, 800, 300), (12.8, 800, 900)], 9.0, 13.5), "start")
+    check("起动后第三段就拐了弯：不插起动", ins == [], ins)
+    ins = got(run([(9.75, 1000, 500), (12.5, -100, 500)], 9.0, 12.0, edit=lambda p: at_time(p, 10.0, 1000, 500)), "start")
+    check("弦里走得比后面一个采样间隔还远（推出来的起动早于停着的那次读数）：不插", ins == [], ins)
+    ins = got(run([(10.3, 1600, 500), (13.3, 400, 500)], 9.0, 14.0, edit=lambda p: [p.pop(3), p.pop(3)]), "start")
+    check("停着之后隔了两次没读到才读到在动的：外推超过一个采样间隔，不插", ins == [], ins)
+    poly = [(10.3, 1200, 300), (12.2, 440, 300), (13.9, 440, 980)]   # 12.2 s 往左转往下，各 400 px/s
+    ins = got(run(poly, 9.5, 14.5))
+    co = [p for p in ins if p[4] == "corner"]
+    check("折线：拐点插一个点，时刻 ≤1 ms、框落在拐点上；挨着的两根弦不插",
+          len(co) == 1 and abs(co[0][2] - 12_200_000) <= 1000 and abs(co[0][3][0] - 440) <= 1 and abs(co[0][3][1] - 300) <= 1
+          and co[0][:2] == [12_000_000, 12_500_000], ins)
+    ins = got(run(poly, 9.5, 14.5, edit=lambda p: at_time(p, 12.0, 520 + 2, 300 + 5)), "corner")
+    check("拐点前那个点抖了几个像素：照样只在拐点那根弦里插一个（挨着的弦两头都在直线上，不插）",
+          len(ins) == 1 and ins[0][:2] == [12_000_000, 12_500_000], ins)
+    ins = got(run([(10.3, 1200, 300), (12.2, 440, 300), (14.1, 1200, 330)], 9.5, 14.5), "corner")
+    check("几乎掉头（方向差过 150°）：不当拐弯", ins == [], ins)
+    ins = got(run([(10.3, 1200, 300), (12.2, 1177, 300), (13.9, 1177, 320)], 9.5, 14.5), "corner")
+    check("拐弯两侧每段走不到一个字高：不当拐弯", ins == [], ins)
+
+    def shift_b(p):                                         # 拐弯之后那段（12.5 s、13.0 s）整体往右挪 60 px：和前一段的直线碰不上
+        for t in (12.5, 13.0):
+            q = next(q for q in p if q[0] == t)
+            at_time(p, t, q[1] + 60, q[2])
+    ins = got(run(poly, 9.5, 14.5, edit=shift_b), "corner")
+    check("拐点两侧的直线在弦里碰不上（相距过半个字高）：不当拐弯", ins == [], ins)
+    ins = got(seq([(10.0, 1400, 300), (10.5, 1200, 300), (11.0, 1000, 300), (11.5, 1040, 540), (12.0, 1040, 740), (12.5, 1040, 940)]))
+    check("两条直线在弦外才碰上（轨迹点自相矛盾）：不当拐弯", ins == [], ins)
+    r = run(walk, 9.0, 13.0)
+    k = kf.run_keyframes(r, 1920, 1080, F)
+    ev = {"id": 1, "t_start": 9_000_000, "t_end": 13_000_000, "boxes": [list(p) for p in r.boxes]}
+    gone = {"id": 2, "t_start": 9_000_000, "t_end": 13_000_000, "boxes": [list(p) for p in r.boxes if p[0] != 10_500_000]}
+    n = kf.apply({"events": [ev, gone]}, {1: k, 2: k})
+    check("写回：插在弦的两点之间、时刻严格递增、起止不动；弦不在了（那个点没了）就不插",
+          n["start"] == 1 and n["stop"] == 2 and len(ev["boxes"]) == len(r.boxes) + 2 and ev["t_start"] == 9_000_000
+          and all(a[0] < b[0] for a, b in zip(ev["boxes"], ev["boxes"][1:])) and len(gone["boxes"]) == len(r.boxes), (n, ev, gone))
+
+
+
 def t_motion_gates() -> None:
     """两道运动闸门（text-motion 计划第 2/3 步）：**默认都不生效**。
 
@@ -1979,6 +3183,17 @@ def t_cluster_ruler() -> None:
               and k0 != CL.layer_key(fake, CL._args("f5", ["--iou", "0.5"])))
         check("`load()` 用的就是 `layer_key`（别再出现『函数改了、真正的键没改』）",
               "key = layer_key(obs, a)" in Path(CL.__file__).read_text(encoding="utf-8"))
+        check("层缓存的键认在动的字的开关（翻 `--link-*` / `--track-keyframes` 要重建 run）",
+              all(k0 != CL.layer_key(fake, CL._args("f5", [f])) for f in
+                  ("--no-link-predict", "--no-link-marquee", "--no-link-edge", "--no-track-keyframes")))
+    check("run 的参数表（`make_runs` 读的）都在层缓存的键里、都是 build_tracks 真有的参数",
+          set(bt.RUN_ARGS) <= set(CL.LAYER_ARGS) and all(k in a for k in bt.RUN_ARGS))
+    check("层缓存的键 hash 了 `make_runs` 在 build_tracks 之外调的模块（横滚拼接、出入屏截断）",
+          {m.__name__ for m in CL.RUN_MODULES} >= {"flowocr.analyze.marquee", "flowocr.analyze.edgeclip"})
+    rt = Path(CL.__file__).read_text(encoding="utf-8") + Path(bt.__file__).read_text(encoding="utf-8")
+    check("run 只由 `make_runs` 建：聚类的尺和管线都不直接调 `build_runs`（不然翻默认后尺上的 run 静默地是旧建轨）",
+          "bt.make_runs(" in rt and "runs = make_runs(obs," in rt
+          and "bt.build_runs(" not in Path(CL.__file__).read_text(encoding="utf-8"))
     from types import SimpleNamespace as _NS
     mv = _NS(moving=True, box=[0, 300, 10, 310], boxes=[(0, [0, 500, 10, 510]), (1_000_000, [0, 400, 10, 410]), (3_000_000, [0, 300, 10, 310])])
     check("摆帧画框：动过的 run 取 t 时刻轨迹上的框（`r.box` 是最后的位置，滚动面板上会画到别的行上，cluster-ruler §6.5）；没动过的照旧",
@@ -2006,11 +3221,21 @@ def t_cluster_ruler() -> None:
     check("标注两端全部 / 部分失联时不许进『预测正确』（`None == None` 不是同类）",
           SP.verdicts(asg, it_ok) == {"X": True, "Y": True} and SP.verdicts(asg, it_lost) is None
           and SP.verdicts({"Y": asg["Y"]}, it_gone) is None)
-    SP._ASSIGN["__fake__"] = asg
+    r = SP.score_doc({"tag": "__fake__", "items": [it_ok, it_lost, it_gone]}, {}, cache={"__fake__": (asg, None)})
+    # 缓存归调用方：同一片名、同名的额外臂换了实现，换一个 cache 就是新算的（模块级缓存时第二次读到第一次的分配，窗内聚类外审 2026-12-05）
+    o_assign = SP.assign_doc
+    calls = []
+    SP.assign_doc = lambda tag, arms, extra=None, build_args=None: (calls.append(extra["X"]) or ({"X": extra["X"]}, None))
     try:
-        r = SP.score_doc({"tag": "__fake__", "items": [it_ok, it_lost, it_gone]}, {})
+        doc1 = {"tag": "t", "items": [it_ok]}
+        got = [SP.score_doc(doc1, {}, {"X": m}, cache={})["X"] for m in (asg["X"], {})]
+        c1 = {}
+        SP.score_doc(doc1, {}, {"X": asg["X"]}, cache=c1)
+        SP.score_doc(doc1, {}, {"X": {}}, cache=c1)
     finally:
-        SP._ASSIGN.pop("__fake__", None)
+        SP.assign_doc = o_assign
+    check("评分缓存归调用方：换一个 cache 就重算（同名额外臂换实现读到的是新的）；同一个 cache 里同一部片子只算一次",
+          got[0][("S2", "same", "together")] == 1 and got[1][("S2", "lost")] == 1 and len(calls) == 3, (got, len(calls)))
     check("各臂的比较分母必须一致：一条臂对不回的样本，所有臂都记 lost",
           r["X"] == r["Y"] and r["X"][("S2", "lost")] == 2 and r["X"][("S2", "same", "together")] == 1, r)
     check("默认：`--slot-geom median`（owner 09-21）、`--cluster slots`（learned 是实验性的，不进默认）",
@@ -2034,6 +3259,196 @@ def t_cluster_ruler() -> None:
     check("带：同锚相邻行并、锚类型不同的不并", band[0] == band[1] != band[2], band)
     check("成对特征的顺序和 FEATURE_NAMES 一致（pair() 里有断言，这里核通道前缀）",
           {n.split(":")[0] for n in PF.FEATURE_NAMES} == set(PF.CHANNELS))
+
+
+def t_bridge_runs() -> None:
+    """事后续接（`build_tracks.plan_bridges` / `apply_bridges`，gap-bridge 计划）：同一行断了 1–2 个采样点又出现，
+    空档里每个采样点都有字还在的证据才续；`build_runs` 只出方案，聚类之后才按同组应用。"""
+    print("bridge_runs")
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.artifacts import obsio
+    F = 500_000
+    box = [100, 900, 700, 940]
+    full = "BlueAura was revived just now"
+    row = lambda i, b, text, **kw: {"t_us": i * F, "box": b, "text": text, "conf": .95, **kw}  # noqa: E731
+    head = [row(i, box, full) for i in range(3)]
+    tail = [row(i, box, full) for i in range(4, 7)]
+    texts = lambda rs: sorted((r.text, r.n_obs) for r in rs)  # noqa: E731
+
+    def br(obs, *a, bridge=bt.BRIDGE_MAX, **kw):
+        """建 run、按方案全部应用（不按分组挑）：等于聚类之后 A、B 都在同一组。"""
+        plan: list = []
+        rs = bt.build_runs(obs, *a, bridge=bridge, bridge_plan=plan, **kw)
+        return bt.apply_bridges(rs, plan, a[1])
+    # 1. 空档里什么都没有：不续（可能真消失了又出现）
+    gap = br(head + tail, F, .35, .55, 1)
+    check("空档里没有证据：照旧两条 run", len(gap) == 2, texts(gap))
+    # 2. 残片：框落在旧框里、文字是整行的一段（≥ 3 个内容字）——续成一条，残片的 run 删掉
+    frag = [row(3, [100, 900, 300, 940], "BlueAura was")]      # IoU 0.33：过不了普通匹配的几何门
+    one = br(head + frag + tail, F, .35, .55, 1)
+    off = br(head + frag + tail, F, .35, .55, 1, bridge=0)
+    check("残片当证据：续成一条、6 票、首尾覆盖整段，残片那条删掉",
+          len(one) == 1 and one[0].n_obs == 6 and one[0].t_start == 0 and one[0].t_end == 7 * F, texts(one))
+    pf = br(head + [row(3, box, full, probe=True), row(3, [560, 900, 700, 940], "just now")] + tail, F, .35, .55, 1)
+    check("补读已作证、同一刻还有一截窄残片（和旧框 IoU 不到 --reuse-link-iou，阶段 1 照样补读）：残片 run 照样删",
+          len(pf) == 1 and pf[0].n_obs == 6, texts(pf))
+    check("对照臂（--bridge 0）照旧两条：残片那一刻断开，整行回来按打字机生长接到残片上（空档 0 个采样点的形状）",
+          len(off) == 2 and min(r.t_start for r in off) == 0 and max(r.t_start for r in off) == 3 * F, texts(off))
+    fade = br(head + frag + [row(4, [100, 900, 220, 940], "BlueAura")], F, .35, .55, 1)
+    check("紧接着的只剩残片（淡出、被挡）：不续", len(fade) == 2, texts(fade))
+    # 3. 合并块：盖住旧框、文字含整行（和下一行并成了一块）；合并块那条 run 不删
+    merged = [row(3, [100, 860, 700, 1000], "Chad: Yes " + full)]   # 三行并成一块：IoU 0.29
+    got = br(head + merged + tail, F, .35, .55, 1)
+    check("合并块当证据：续成一条，合并块的 run 留着", len(got) == 2 and max(r.n_obs for r in got) == 6, texts(got))
+    # 4. 补读行（阶段 1 的 probe）：自己不建 run，只当证据；读成别的字不算
+    probe = [row(3, box, full, probe=True)]
+    got = br(head + probe + tail, F, .35, .55, 1)
+    check("补读行当证据：续成一条，补读行不进 run 的票", len(got) == 1 and got[0].n_obs == 6, texts(got))
+    bad = br(head + [row(3, box, "Ammo pack 40%", probe=True)] + tail, F, .35, .55, 1)
+    check("补读读出别的字：不续，补读行也不建 run", len(bad) == 2, texts(bad))
+    # 5. 空档两个采样点要每个都有证据
+    two = [row(i, box, full) for i in range(3)] + [row(3, box, full, probe=True)] + [row(i, box, full) for i in range(5, 8)]
+    check("空档 2 个采样点、只有 1 个有证据：不续", len(br(two, F, .35, .55, 1)) == 2)
+    # 6. 同框误读：并进旧行当票，不当成品文字。读得够花（text_sim < --sim、过不了普通匹配）、大半字还在才走到这条路
+    med = lambda i, t: row(i, [100, 900, 260, 940], t)  # noqa: E731
+    mis = [med(i, "MEDIPACK") for i in range(3)] + [med(3, "TPACK8B")] + [med(i, "MEDIPACK") for i in range(4, 7)]
+    got = br(mis, F, .35, .55, 1)
+    check("同框误读（纯文字行读花、带个读成数字的 8）：续成一条、误读并进票（7 票）、成品文字是多数那版；对照臂三条",
+          len(got) == 1 and got[0].n_obs == 7 and got[0].text == "MEDIPACK"
+          and len(br(mis, F, .35, .55, 1, bridge=0)) == 3, texts(got))
+    # 7. 1–2 字的旧行：残片 / 误读 / 补读都不算（HUD 上的数常是真变了；图标误读续长了会过默认叠加的时长门）
+    short = [row(i, [10, 10, 40, 30], "94") for i in range(3)] + [row(3, [10, 10, 40, 30], "82")] + \
+            [row(i, [10, 10, 40, 30], "94") for i in range(4, 7)]
+    check("1–2 字的旧行不拿误读当证据", len(br(short, F, .35, .55, 1)) == 3)
+    icon = [row(i, [10, 10, 40, 30], "X") for i in (0, 1, 2, 4, 5, 6)] + [row(3, [10, 10, 40, 30], "X", probe=True)]
+    check("1–2 字的旧行连补读也不认（图标误读续长了会过默认叠加的时长门）", len(br(icon, F, .35, .55, 1)) == 2)
+    nxt = head + [row(3, [100, 900, 300, 940], "BlueAura was")] + \
+        [row(i, [100, 900, 780, 940], "BlueAura was revived just now, again") for i in range(4, 7)]
+    check("紧接着的下一句以上一句开头：不是同一行回来，不续", len(br(nxt, F, .35, .55, 1)) == 2)
+    swap = head + [row(3, box, "Ammo pack collected")] + tail
+    check("同一位置真换了一句又换回来：那句不算误读、不被吞掉（照旧三条）", len(br(swap, F, .35, .55, 1)) == 3,
+          texts(br(swap, F, .35, .55, 1)))
+
+    key = "Main Objective: Find the key"     # 对 Objective complete：text_sim 0.52（过不了普通匹配）、char_share 0.65（过比例门）
+    obj = lambda c: ([row(i, box, key) for i in range(3)]  # noqa: E731
+                     + [row(3, box, "Objective complete", conf=c)] + [row(i, box, key) for i in range(4, 7)])
+    check("同一位置换成共用大半字的另一句、读得有把握（置信度 0.97、多出连续新字 complete）：不当误读，照旧三条",
+          len(br(obj(.97), F, .35, .55, 1)) == 3, texts(br(obj(.97), F, .35, .55, 1)))
+    check("同一读数没把握（置信度 0.6）：照旧当误读续成一条（读错的样子）",
+          len(br(obj(.6), F, .35, .55, 1)) == 1, texts(br(obj(.6), F, .35, .55, 1)))
+    check("new_span：零散读错只算最长那段（TPACK8B 对 MEDIPACK 是 2）、读半截不算（[T]）、换了一个词算整段，"
+          "碰巧对上的单个字母不算对上（failed 对 Find the key 是 6）",
+          bt.new_span("TPACK8B", "MEDIPACK") == 2 and bt.new_span("[T]", "[Return] to Type, [Tab] for Map") == 0
+          and bt.new_span("Objective failed", key) == 6, bt.new_span("Objective failed", key))
+
+    hud = [row(i, box, "60/180") for i in range(3)] + [row(3, box, "48/188")] + \
+          [row(i, box, "39/180") for i in range(4, 7)]
+    check("同一位置的数变了（字大半相同、数字串不同）：不当误读", len(br(hud, F, .35, .55, 1)) == 3,
+          texts(br(hud, F, .35, .55, 1)))
+    # 在动的字开着（逐票框、预测连链）：续接剥残片、并票之后，票、时刻、逐票框还是一一对应（轨迹关键帧在续接之后按它们算）
+    shapes = {"残片": head + frag + tail, "补读": head + probe + tail, "合并块": head + merged + tail, "误读": mis,
+              "紧接着的残片": head + frag + [row(i, box, full) for i in range(4, 7)]}
+    fx = {k: br(o, F, .35, .55, 1, keep_boxes=True, link_predict=(1920, 1080)) for k, o in shapes.items()}
+    check("开着逐票框续接（残片 / 补读 / 合并块 / 误读 / 紧接着的残片）：每条 run 的票数、时刻数、逐票框数相同，结果和不开时一样",
+          all(len(r.oboxes) == len(r.texts) == len(r.times) == r.n_obs for rs in fx.values() for r in rs)
+          and all(texts(rs) == texts(br(shapes[k], F, .35, .55, 1)) for k, rs in fx.items()),
+          {k: [(r.text, r.n_obs, len(r.oboxes)) for r in rs] for k, rs in fx.items()})
+    half = head + [row(3, box, full, probe=True), row(4, [100, 900, 300, 940], "BlueAura was")] + tail[1:]
+    check("B 首票只读到半截、下一票打字机长成整句：续接比的是首次读数的框（逐票框），开着在动的字和关着结果一样"
+          "（开着 --link-predict 时 boxes[0] 会换成长好的框）",
+          texts(br(half, F, .35, .55, 1, keep_boxes=True, link_predict=(1920, 1080))) == texts(br(half, F, .35, .55, 1)),
+          (texts(br(half, F, .35, .55, 1, keep_boxes=True, link_predict=(1920, 1080))), texts(br(half, F, .35, .55, 1))))
+    # 停着的 run 跳到别处没被确认、拆回两条（`unhop`）之后，观测 -> run 的归属表照样指向交出去的 run，条数等于各自的票数
+    seen: list = []
+    real = bt.plan_bridges
+
+    def spy(rs, by_t, probe_by_t, owner, *a, **kw):
+        ids = {id(r) for r in rs}
+        rows = [o for os in by_t.values() for o in os]
+        n: dict = {}
+        for o in rows:
+            n[id(owner[id(o)])] = n.get(id(owner[id(o)]), 0) + 1
+        seen.append(all(id(owner[id(o)]) in ids for o in rows)
+                    and all(n.get(id(r), 0) == r.n_obs == len(r.oboxes) for r in rs))
+        return real(rs, by_t, probe_by_t, owner, *a, **kw)
+    ob = lambda i, x, text: row(i, [x, 500, x + 300, 540], text)  # noqa: E731
+    hops = {"停—跳—停": [ob(i, 1500 if i < 3 else 900, "状態／効果") for i in range(6)],
+            "停—跳—没了": [ob(i, 1500, "状態／効果") for i in range(3)] + [ob(3, 900, "状態／効果")],
+            "停着之后起动": [ob(i, x, "停一下再走的一行") for i, x in enumerate((1500, 1500, 1500, 1100, 700, 300))]}
+    bt.plan_bridges = spy
+    try:
+        for o in hops.values():
+            bt.build_runs(o, F, .35, .55, 1, keep_boxes=True, link_predict=(1920, 1080), bridge_plan=[])
+    finally:
+        bt.plan_bridges = real
+    check("停着跳过去没被确认、拆回两条之后（停—跳—停 / 停—跳—没了 / 停着之后起动）：每条观测的归属都是交出去的 run，"
+          "每条 run 被指向的次数等于票数、等于逐票框数", len(seen) == 3 and all(seen), seen)
+    # 直接调 plan_bridges / apply_bridges：轨迹、滚动位移（peer review 的 B1 / S1 / S2）
+    def run_(b, t0, n, moving=False, boxes=None):
+        return bt.Run(box=list(b), text=full, t_start=t0 * F, t_end=(t0 + n - 1) * F, n_obs=n, conf=.9,
+                      texts=[full] * n, times=[(t0 + i) * F for i in range(n)], reused=[False] * n, confs=[.9] * n,
+                      moving=moving, boxes=boxes or [(t0 * F, list(b))])
+    up = [100, 860, 700, 900]
+
+    def bridged(rs, *a):
+        return bt.apply_bridges(rs, bt.plan_bridges(rs, *a), .35)
+    pr = lambda b: {3 * F: [row(3, b, full, probe=True)]}  # noqa: E731
+    flat = {t * F: (0.0, 0.0) for t in (0, 1, 2, 4, 5, 6)}
+    got = bridged([run_(up, 0, 3, True, [(0, box), (F, up)]), run_(up, 4, 3)], {}, pr(up), {}, flat, F, .35, .55)
+    ts = [t for t, _ in got[0].boxes]
+    check("续上一条在动的 run：轨迹时刻严格递增（A 的最后位置记在 A 自己的末票时刻）",
+          len(got) == 1 and ts == sorted(set(ts)) and (2 * F) in ts, [t // F for t in ts])
+    off = {t: (0.0, -300.0) for t in flat}                   # 片子早先滚过一次：累计位移不为 0，空档里这一点只有补读
+    got = bridged([run_(box, 0, 3), run_(box, 4, 3)], {}, pr(box), {}, off, F, .35, .55)
+    check("只有补读的空档采样点按它之前最近的累计位移算（早先滚过也续得上）", len(got) == 1)
+    scroll = {**{t * F: (0.0, 0.0) for t in (0, 1, 2)}, **{t * F: (0.0, -40.0) for t in (4, 5, 6)}}
+    got = bridged([run_(box, 0, 3), run_(up, 4, 3)], {}, pr(box), {}, scroll, F, .35, .55)   # 补读在旧框原位
+    check("空档里整体滚动了：续上的 run 按移动记轨迹，不取两处的并集框（字高不被撑大）",
+          len(got) == 1 and got[0].moving and got[0].box == up, (got[0].box, got[0].moving))
+    late = run_(box, 4, 3)                                    # B 的首票离 A 的末票只有半个采样间隔（按时间桶取帧的缺口）
+    late.t_start, late.times, late.boxes = 2 * F + F // 2, [2 * F + F // 2, 4 * F, 5 * F], [(2 * F + F // 2, list(box))]
+    try:
+        hp = bt.plan_bridges([run_(box, 0, 3), late], {}, {}, {}, flat, F, .35, .55)
+        ok, why = True, len(hp)
+    except IndexError as e:
+        ok, why = False, repr(e)
+    check("两个采样点只隔半个采样间隔：当紧接着算，不崩（原来算出 -1 个空档采样点）", ok, why)
+    # 聚类之后才应用：聚类吃的 run 和 --bridge 0 逐位相同；跨组的不续、链断了后面的也不续；重编号对得上
+    seq = head + frag + tail + [row(7, box, full, probe=True)] + [row(i, box, full) for i in range(8, 10)]
+    plan: list = []
+    on = bt.build_runs(seq, F, .35, .55, 1, bridge_plan=plan)
+    off = bt.build_runs(seq, F, .35, .55, 1, bridge=0)
+    check("开续接时喂给聚类的 run 和 --bridge 0 逐位相同（续接只出方案）",
+          [vars(r) for r in on] == [vars(r) for r in off] and len(plan) == 2, (len(plan), texts(on)))
+    kept = bt.apply_bridges(on, plan, .35, keep=lambda op: False)
+    check("方案项一处都不放行（A、B 不同组）：run 原样", len(kept) == len(on), texts(kept))
+    plan2: list = []
+    on2 = bt.build_runs(seq, F, .35, .55, 1, bridge_plan=plan2)
+    first = plan2[0]
+    chain = bt.apply_bridges(on2, plan2, .35, keep=lambda op: op is not first)
+    check("链式续接（A→B、A→C）第一处不放行：后面那处也不应用", len(chain) == len(on2), texts(chain))
+    tracks = [[0, 1], [2], [3]]
+    groups = [([0, 1, 3], 2, [0, 1]), ([2], 1, [1])]
+    wr = [{"win": 0, "tracks": [0], "runs": [0, 1]}, {"win": 1, "tracks": [1, 2], "runs": [2, 3]}]
+    rs = [bt.Run(box=[0, 0, 1, 1], text=str(i), t_start=i, t_end=i, n_obs=1, conf=1.0) for i in range(4)]
+    t2, g2, w2 = bt.reindex_runs(rs, [rs[0], rs[3]], tracks, groups, wr)      # 1 并进 0、2 是删掉的残片
+    check("续接后重编号：行轨、分组、窗区域成员跟着改，成员删空的组去掉，其他字段不动",
+          t2 == [[0], [], [1]] and g2 == [([0, 1], 2, [0, 1])] and [w["runs"] for w in w2] == [[0], [1]]
+          and w2[1]["tracks"] == [1, 2], (t2, g2, w2))
+    check("聚类尺（cluster_layers）不再认 --bridge：续接在聚类之后，不进 run / 窗区域那两层",
+          "bridge" not in __import__("flowocr.analyze.cluster_layers", fromlist=["LAYER_ARGS"]).LAYER_ARGS)
+    from flowocr.extract import ocr_args
+    vid = "x.mp4"
+    old = {k: v for k, v in ocr_args.config_of([vid, "--out", "x"]).items() if k not in ("reuse_probe", "reuse_probe_corr")}
+    check("加补读之前的 obs：--reuse-probe 0 的臂能复用，默认（补读开）的臂判要重建",
+          ocr_args.config_differs(old, ocr_args.config_of([vid, "--out", "x", "--reuse-probe", "0"])) == []
+          and ocr_args.config_differs(old, ocr_args.config_of([vid, "--out", "x"])) == ["reuse_probe"])
+    check("`fuzzy_in` 按对上的字数算：`128` 不是 `185` 的一段，`Thank you` 是聊天行的一段",
+          not bt.fuzzy_in("128", "185") and bt.fuzzy_in("Thank you", "> > BlueAura: Thank you"))
+    check("补读行认得出、建 run 的字段白名单里有 probe",
+          obsio.is_probe({"probe": True}) and not obsio.is_probe({}) and "probe" in obsio.RUN_FIELDS)
+    a = bt.make_parser().parse_args(["x.jsonl", "--outdir", "o"])
+    check("续接默认开（--bridge 2）、可关", a.bridge == bt.BRIDGE_MAX == 2)
 
 
 def t_rejoin_split() -> None:
@@ -2069,6 +3484,11 @@ def t_rejoin_split() -> None:
     b = bt.make_parser().parse_args(["x.jsonl", "--outdir", "o", "--no-seg-skip-footprint", "--no-rejoin-split"])
     check("切分前拿出框位 UI（--seg-skip-footprint）默认开、可关；切行拼接默认开、可关",
           a.seg_skip_footprint and a.rejoin_split and not b.seg_skip_footprint and not b.rejoin_split)
+    c = bt.make_parser().parse_args(["x.jsonl", "--outdir", "o", "--no-link-predict", "--no-link-marquee", "--no-link-edge",
+                                     "--no-track-keyframes"])
+    fx4 = ("link_predict", "link_marquee", "link_edge", "track_keyframes")
+    check("在动的字的四个建轨开关默认开、`--no-…` 关（defaults-log.md 1.93）",
+          all(getattr(a, k) is True for k in fx4) and all(getattr(c, k) is False for k in fx4))
     # 区域轨：水印和台词同一区域时分开切，台词 cue 的起点不被水印提前；水印的事件仍在轨里、自成 cue
     wm = bt.Run(box=[1700, 1000, 1900, 1030], text="ユーザーID", t_start=0, t_end=60_000_000, n_obs=100, conf=.9)
     line = bt.Run(box=[600, 900, 1300, 940], text="台詞の一行目です", t_start=30_000_000, t_end=34_000_000, n_obs=8, conf=.9)
@@ -2082,7 +3502,7 @@ def t_rejoin_split() -> None:
     joined = bt._joined([{"text": "HP", "box": [0, 0, 40, 20]}, {"text": "100", "box": [42, 0, 80, 20]},
                          {"text": "Enter", "box": [100, 0, 160, 20]}])
     check("拼接的空格按几何：紧挨着的直接拼，间隙 ≥0.3 行高才隔空格", joined == "HP100 Enter", joined)
-    check("--main-band-x 默认开（defaults.md 1.30）、--no-main-band-x 可关；--ruby-mark 默认开；--refine-salvage-end 默认开（1.32）",
+    check("--main-band-x 默认开（defaults-log.md 1.30）、--no-main-band-x 可关；--ruby-mark 默认开；--refine-salvage-end 默认开（1.32）",
           a.main_band_x and a.ruby_mark and a.refine_salvage_end
           and not bt.make_parser().parse_args(["x.jsonl", "--outdir", "o", "--no-main-band-x"]).main_band_x)
 
@@ -2114,7 +3534,7 @@ def t_rejoin_split() -> None:
             "regions": [{"index": 0, "label": "subtitle"}], "provenance": {}}
     check("振り仮名：全部区域叠加（dev / default_all）照画、按 UI 标；主轨叠加（default）不画",
           [(it.events[0]["id"], it.ui) for it in OVL.tracks_items(rdoc, "all")] == [(0, True), (1, False)]
-          and [it.events[0]["id"] for it in OVL.tracks_items({**rdoc, "provenance": {"main_track": "r00"}}, "main")] == [1])
+          and [it.events[0]["id"] for it in OVL.tracks_items(with_main({**rdoc, "events": [dict(e) for e in rdoc["events"]]}), "main")] == [1])
     from flowocr.artifacts import tracksio as TIO
     doc = {"events": [{"id": 0, "text": "こんれいいん", "flags": ["ruby"]}, {"id": 1, "text": "今令尹", "flags": []}]}
     check("振り仮名：cue_lines 剔 UI 的模式（SRT / 匹配器 / default）不给 ruby 事件，全部文字的模式照给（误标读得回来）",
@@ -2253,14 +3673,314 @@ def t_cluster_lines() -> None:
             (2, [ev(2, [100, 120, 600, 148], 1_000_000, 1_500_000), ev(3, [100, 150, 600, 178], 1_000_000, 1_500_000)])]
     check("叠加·画的框换成行数更多的那条时，段里已有的也要和新框同处，不同处就另起一段",
           [[e["id"] for e in sg.evs] for sg in SM.position_segments(swap, dcues, 0, 1_500_000)] == [[0, 1], [2, 3]])
+    WH = [1920, 1080]
     still = {"id": 9, "box": [586, 735, 692, 770], "t_start": 0, "t_end": 9_000_000}
     scroll = {**still, "boxes": [[0, [586, 963, 692, 999]], [500_000, [588, 739, 690, 768]], [1_000_000, [586, 735, 692, 770]],
                                  [1_500_000, [586, 677, 692, 713]], [2_000_000, [586, 663, 692, 713]], [5_000_000, [584, 735, 694, 780]]]}
     check("叠加·名牌层：不动的事件一段（框和起止就是事件的）；在动的沿轨迹按位置切段、同处的并成一段、首尾贴事件的起止（星铁对话记录里的 `ドロシー`）",
-          SM.event_segments(still) == [([586, 735, 692, 770], 0, 9_000_000)]
-          and [(a, b) for _, a, b in SM.event_segments(scroll)]
+          SM.event_segments(still, WH) == [([586, 735, 692, 770], 0, 9_000_000)]
+          and [(a, b) for _, a, b in SM.event_segments(scroll, WH)]
           == [(0, 500_000), (500_000, 1_500_000), (1_500_000, 5_000_000), (5_000_000, 9_000_000)],
-          SM.event_segments(scroll))
+          SM.event_segments(scroll, WH))
+    enter = {**still, "box": [1700, 735, 1920, 770],
+             "boxes": [[0, [1820, 735, 2120, 770]], [500_000, [1700, 735, 2000, 770]], [1_000_000, [1580, 735, 1880, 770]]]}
+    segs = SM.event_segments(enter, WH)
+    check("叠加·名牌层：轨迹点是伸出画面的整句虚框（进屏截断）时，按画面里看得见的部分摆块",
+          all(0 <= b[0] < b[2] <= 1920 for b, *_ in segs) and segs[0][0][2] == 1920, segs)
     check("叠加·打字机长字（小框落进大框）不切，只有一段时起止就是记录的起止",
           [(sg.start, sg.end) for sg in SM.position_segments(grow + [(2, [])], pcues, 983_000, 1_533_000)]
           == [(983_000, 1_533_000)])
+
+
+def t_offmain_groups() -> None:
+    """非主轨分组（`flowocr.analyze.offmain`）：分哪些、归哪组、组轨的 cue 怎么取、导出、清旧产物、字幕稿的 Name。"""
+    print("非主轨分组：归组、组轨、导出、清旧产物、Name")
+    import re
+    from flowocr.analyze import offmain
+    from flowocr.artifacts import tracksio
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.output import export, script
+    S = 1_000_000
+
+    def ev(i, text, region, t0, t1, conf=0.95, flags=(), junk=0.05):
+        return {"id": i, "region": region, "t_start": t0 * S, "t_full": None, "t_end": t1 * S, "box": [0, 900, 400, 940],
+                "text": text, "conf": conf, "n_obs": 4, "n_independent": 4, "flags": list(flags), "junk": junk}
+    evs = [ev(0, "主轨上的台词", 0, 0, 4), ev(1, "女子です", 0, 2, 3), ev(2, "MENU", 1, 0, 6), ev(3, "Ltx", 1, 2, 4, conf=0.59, junk=0.9),
+           ev(4, "Auto", 2, 0, 6, flags=["ui_footprint"]), ev(5, "名前", 0, 0, 3, flags=["nameplate"]), ev(6, "半", 0, 3, 4),
+           ev(7, "……", 1, 3, 6, junk=0.97)]
+    regions = [{"index": 0, "label": "subtitle"}, {"index": 1, "label": "misc"}, {"index": 2, "label": "misc"}]
+
+    def reg(i, cues):
+        return {"id": f"r{i:02d}", "kind": "region", "region": i, "label": regions[i]["label"],
+                "srt": f"t-regions/t-region{i:02d}.srt", "ui_lines": [], "cues": cues}
+
+    def cue(cid, a, b, ids, **kw):
+        return {"id": cid, "t_start": a * S, "t_end": b * S, "events": ids, **kw}
+    doc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": S // 2, "size": [1920, 1080],
+           "provenance": {"main_track": "r00"}, "regions": regions, "events": evs,
+           "tracks": [reg(0, [cue("a", 0, 1, [5, 0]), cue("b", 1, 3, [5, 1, 0], hide=[1]), cue("c", 3, 4, [6, 0], hide=[6], partial=[6])]),
+                      reg(1, [cue("d", 0, 2, [2]), cue("e", 2, 3, [2, 3]), cue("e2", 3, 4, [2, 3, 7]), cue("f", 4, 6, [2, 7])]),
+                      reg(2, [cue("g", 0, 3, [4]), cue("h", 3, 6, [4])])]})
+    for i in (2, 3, 7):                                # 画面字、乱读、纯标点在带外
+        evs[i]["box"] = [0, 100, 400, 140]
+    n = offmain.apply(doc, tag="t")
+    g = {e["id"]: (e.get("group"), e.get("group_why")) for e in evs}
+    check("主轨上看得见的、名牌、只当半截行的不分组", g[0] == g[5] == g[6] == (None, None), g)
+    check("主轨里被藏掉、在字幕带上的短台词归 speech、带 main-hidden", g[1] == ("speech", ["band", "main-hidden"]), g[1])
+    check("画面字归 scene，不是字（junk ≥ 门）归 noise，框位 UI 归 ui",
+          g[2][0] == "scene" and g[3] == ("noise", ["junk"]) and g[7] == ("noise", ["junk"]) and g[4] == ("ui", ["ui-footprint"]), g)
+    real_dots = {**evs[7], "junk": 0.2}
+    check("纯标点不一律进 noise：屏上真有的 `……` 按自己的分数走（带外归 scene）",
+          offmain.classify(real_dots, "misc", offmain.band_of([[0, 900, 400, 940]]), set(), set())[0] == "scene")
+    in_band_icon = {**evs[1], "text": "o", "junk": 0.9}
+    check("字幕带上的图标（读成 `o`）也归 noise：noise 判在 speech 前面",
+          offmain.classify(in_band_icon, "subtitle", offmain.band_of([[0, 900, 400, 940]]), set(), set()) == ("noise", ["junk"]))
+    gt = {t["id"]: t for t in doc["tracks"] if t["kind"] == "group"}
+    check("组轨一组一条、没有事件的组不出", set(gt) == {"g-ui", "g-speech", "g-noise", "g-scene"}
+          and n == {"speech": 1, "scene": 1, "noise": 2, "ui": 1}, (set(gt), n))
+    sc = [(c["t_start"], c["t_end"], c["events"]) for c in gt["g-scene"]["cues"]]
+    check("常驻行跨几条区域 cue：组轨里前后相接、成员相同的合成一条，起止不超出区域 cue（不按生命期撑）",
+          sc == [(0, 6 * S, [2])], sc)
+    sp = [(c["t_start"], c["t_end"]) for c in gt["g-speech"]["cues"]]
+    check("被藏掉的短台词：组 cue 的起止不超出它自己的一生（区域 cue 是并过的 1–3 s，它只在 2–3 s）", sp == [(2 * S, 3 * S)], sp)
+    ui = [(c["t_start"], c["t_end"]) for c in gt["g-ui"]["cues"]]
+    check("框位 UI 进 ui 组（组轨不剔 UI）", ui == [(0, 6 * S)], ui)
+    nz = [(c["t_start"], c["t_end"], c["events"]) for c in gt["g-noise"]["cues"]]
+    check("组成员变了就另起一条", nz == [(2 * S, 3 * S, [3]), (3 * S, 4 * S, [3, 7]), (4 * S, 6 * S, [7])], nz)
+    tracksio.validate(doc)
+    bad = {**doc, "tracks": doc["tracks"] + [{"id": "g-x", "kind": "group", "srt": "x.srt", "cues": [cue("z", 0, 1, [99])]}]}
+    try:
+        tracksio.validate(bad)
+        check("组轨里有不在区域轨里的事件要响", False)
+    except tracksio.SchemaError:
+        check("组轨里有不在区域轨里的事件要响", True)
+
+    def rejects(ev_over: dict) -> bool:
+        try:
+            tracksio.validate({**doc, "events": [{**doc["events"][0], **ev_over}, *doc["events"][1:]]})
+        except tracksio.SchemaError:
+            return True
+        return False
+    e0 = doc["events"][0]
+    off = [[e0["t_start"], [-300, 900, 100, 940]], [e0["t_end"], [1800, 900, 2200, 940]]]     # 伸出画面的虚框：合法
+    tick = {"box": [750, 900, 950, 940], "flags": ["moving", "scrolling", "marquee"]}       # 窄 ticker：条带 750–950
+    check("看得见的部分（`tracksio.visible`）：裁到画面里；横滚的再裁到条带里，整句虚框落在条带外、画面里的那截也看不见",
+          tracksio.visible(tick, [600, 900, 1400, 940], (1920, 1080)) == [750, 900, 950, 940]
+          and tracksio.visible(tick, [960, 900, 1700, 940], (1920, 1080)) is None
+          and tracksio.visible({**tick, "flags": ["moving"]}, [960, 900, 2100, 940], (1920, 1080)) == [960, 900, 1920, 940])
+    check("产物校验：轨迹的虚框可以伸出画面；宽高不为正的框、时刻不严格递增的轨迹要响",
+          not rejects({"boxes": off}) and rejects({"boxes": [off[0], [e0["t_start"], off[1][1]]]})
+          and rejects({"boxes": [off[0], [e0["t_end"], [100, 900, 100, 940]]]}) and rejects({"box": [10, 10, 5, 20]}),
+          e0["t_start"] < e0["t_end"])
+    n2 = offmain.apply(doc, tag="t")
+    check("重跑分组：组轨换掉、不重复", n2 == n and sum(t["kind"] == "group" for t in doc["tracks"]) == 4)
+    check("没有主轨时 speech 按区域标签判", offmain.classify(evs[1], "subtitle", None, set(), set())[0] == "speech"
+          and offmain.classify(evs[2], "misc", None, set(), set())[0] == "scene")
+    hud = {**evs[1], "text": "5057/5057"}
+    check("字幕带上的纯数字（HUD 的血量、计数）归 ui、带 numeric；带字母的不算",
+          offmain.classify(hud, "subtitle", None, set(), set()) == ("ui", ["numeric"])
+          and offmain.classify({**hud, "text": "Lv.80"}, "subtitle", None, set(), set())[0] == "speech")
+    # 只并进一部分进主轨的区域：同一条区域 cue 里主轨上的字幕和画面字同时消失，`keep=all` 拆成两条、各自的 `main` 对（diff 审查 neon S5.1）
+    pe = [ev(0, "主轨上的台词", 0, 0, 4, flags=["main"]), ev(1, "底部的字幕", 1, 0, 4, flags=["main"]), ev(2, "黒板の字", 1, 0, 4)]
+    pe[2]["box"] = [0, 100, 400, 140]
+    pdoc = {"schema": tracksio.SCHEMA, "tag": "p", "meta": {}, "frame_us": S // 2, "size": [1920, 1080],
+            "provenance": {"main_track": "main"}, "regions": regions[:2], "events": pe,
+            "tracks": [reg(0, [cue("a", 0, 4, [0])]), reg(1, [cue("b", 0, 4, [1, 2])]),
+                       {"id": "main", "kind": "main", "seed": 0, "band": {"cy": .85, "h": .04, "x0": .1, "x1": .9, "y0": .8, "y1": .9, "n_core": 1},
+                        "label": "subtitle", "srt": "p-main.srt", "ui_lines": [],
+                        "cues": [cue("m", 0, 4, [0, 1])]}]}
+    tracksio.validate(pdoc)
+    got = sorted((tuple(e["id"] for e in it.events), it.main) for it in script.tracks_items(pdoc, "all") if it.region == 1)
+    check("部分并入区域的一条 cue：主轨字幕和画面字分成两条，`main` 各自对", got == [((1,), True), ((2,), False)], got)
+    from flowocr.output import script as SC
+    e_main, e_scene = {"id": 0, "text": "字幕"}, {"id": 1, "text": "黒板", "group": "scene", "group_why": ["label:misc"]}
+    whole = SC.offmain_named(SC.Item(0, 1_000_000, [[0, 900, 100, 940], [500, 100, 540, 400]], ["字幕", "黒板"], "line",
+                                     events=[e_main, e_scene], region=1, row_events=[[e_main], [e_scene]]))
+    h, v = SC.part(whole, [0]), SC.part(whole, [1])
+    check("拆横竖混排的条目：各半条按自己的事件重填组名（横排主轨字幕不带画面字的组，diff 审查 neon S4）",
+          whole.offgroup == "scene" and (h.offgroup, h.grp) == ("", "") and (v.offgroup, v.grp) == ("scene", "label:misc"),
+          (whole.offgroup, h.offgroup, v.offgroup))
+    check("只有符号、没有数字的（`♪`、`〜`、`·`）不算 numeric",
+          all("numeric" not in offmain.classify({**hud, "text": t}, "subtitle", None, set(), set())[1] for t in ("♪", "〜", "·")))
+    band = offmain.band_of([[100, 900, 500, 940]] * 19 + [[100, 100, 500, 140]])
+    check("字幕带取主轨行框的分位数：零星的错行不把带撑大", band.y0 == 900 and band.y1 == 940, band)
+    check("带里：中心在带里、字高比 0.25–3.5；带外、太大都不算",
+          band.holds([200, 905, 300, 935]) and band.holds([200, 910, 260, 920]) and not band.holds([200, 500, 300, 540])
+          and not band.holds([100, 850, 500, 1000]), band)
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        export.export_srt(doc, d)
+        check("导出：区域轨写进 `<tag>-regions/`（先建目录），组轨写在顶层",
+              (d / "t-regions" / "t-region00.srt").exists() and (d / "t-offmain-ui.srt").exists())
+        check("组 SRT 不剔 UI", "Auto" in (d / "t-offmain-ui.srt").read_text(encoding="utf-8"))
+        (d / "t-region03-misc.srt").write_text("", encoding="utf-8")
+        (d / "u-offmain-ui.srt").write_text("", encoding="utf-8")
+        bt.clear_stale_products(d, "t")
+        left = sorted(q.relative_to(d).as_posix() for q in d.rglob("*") if q.is_file())
+        check("清旧产物：`<tag>-regions/` 里的、`<tag>-offmain-*`、分组之前顶层的区域 SRT 都删，别的 tag 不碰",
+              left == ["u-offmain-ui.srt"], left)
+    names = {script.actor_of(it) for it in script.offmain_names(script.tracks_items(doc, "all"))}
+    check("default_all 的 Name：分了组的是 `<组>/r<两位区域号>`，没分组的照旧 `r<区域号>`",
+          {"speech/r00", "scene/r01", "ui/r02", "r0"} <= names, sorted(names))
+    main_names = {script.actor_of(it) for it in script.tracks_items(doc, "main")}
+    check("default（keep=main）的 Name 不带组", all("/" not in x for x in main_names), sorted(main_names))
+    import flowocr.typeset.core as tc
+    pat = re.compile(tc.ACTOR_REGION)
+    check("阶段 4 从 `rN`、`组/rN`、`组+组/rN` 里都取得出区域号",
+          [int(pat.fullmatch(x).group(1)) for x in ("r3", "speech/r03", "speech+scene/r12")] == [3, 3, 12])
+    check("阶段 4 认 `grp` 参数", "grp" in tc.FO_PARAMS)
+
+
+def t_textscore() -> None:
+    """事件"不是字"的概率（`flowocr.analyze.textscore`）：模型随包、特征对得上、树的求值、打分写进事件。"""
+    print("textscore：模型、特征、树的求值、打分")
+    import numpy as np
+    from flowocr.analyze import offmain, textscore as TS
+    m = TS.model()
+    feats = TS.text_features("x")
+    check("模型随包、schema 对、树不空", m.trees and TS.MODEL_PATH.is_file())
+    # 一棵手搭的树：x0 <= 0.5 走左叶（+1），否则右叶（-1）；缺失值走左
+    tree = {"feature": [0, 0, 0], "threshold": [0.5, 0, 0], "left": [1, 0, 0], "right": [2, 0, 0],
+            "missing_left": [1, 0, 0], "is_leaf": [0, 1, 1], "value": [0, 1.0, -1.0]}
+    tm = TS.TreeModel({"schema": TS.SCHEMA, "names": ["a"], "baseline": 0.5, "trees": [tree]})
+    got = tm.raw(np.array([[0.2], [0.9], [np.nan]])).tolist()
+    check("树的求值：基线 + 叶值，<= 门走左，缺失值按 missing_left", got == [1.5, -0.5, 1.5], got)
+    S = 1_000_000
+
+    def ev(i, text, conf, n, box):
+        return {"id": i, "region": 0, "t_start": 0, "t_full": None, "t_end": n * S // 2, "box": box, "text": text, "conf": conf,
+                "n_obs": n, "n_independent": n, "flags": []}
+    doc = {"size": [1920, 1080], "regions": [{"index": 0, "label": "misc", "features": {"n_runs": 40, "fill_active": 0.5}}],
+           "events": [ev(0, "おはようございます", 0.99, 12, [500, 900, 1100, 950]), ev(1, "LtX", 0.55, 1, [1700, 80, 1740, 100])],
+           "tracks": [], "provenance": {}}
+    f = TS.features(doc, set(), None)
+    check("特征名和模型一致（改了特征要重训）", set(f[0]) == set(m.names), sorted(set(f[0]) ^ set(m.names)))
+    check("读数特征：大小写乱跳（`LtX` 三个字翻两次）、只有拉丁字", feats["ascii_only"] == 1.0 and abs(TS.text_features("LtX")["case_flip"] - 2 / 3) < 1e-9)
+    p = TS.score(doc, set(), None)
+    check("清楚的台词分低、单帧低置信度的乱码分高", p[0] < 0.2 and p[1] > 0.8, p)
+    bad = TS.TreeModel({"schema": TS.SCHEMA, "names": ["nope"], "baseline": 0.0, "trees": [tree]})
+    TS._MODEL, keep = bad, TS._MODEL
+    try:
+        TS.score(doc, set(), None)
+        check("特征名和模型对不上要抛", False)
+    except ValueError:
+        check("特征名和模型对不上要抛", True)
+    finally:
+        TS._MODEL = keep
+    check("offmain 的门在 textscore 写的字段上", offmain.JUNK_T == 0.5)
+
+
+def t_main_runs():
+    """主轨逐条 run（main-runs 计划）：门的判定、`flowocr-tracks/2` 主轨契约、`near_main` 分组和下游按事件判主轨。"""
+    print("\n主轨逐条 run")
+    from types import SimpleNamespace as NS
+    from flowocr.analyze import build_tracks as bt, mainpick as MP, offmain
+    from flowocr.artifacts import tracksio
+    from flowocr.output import script as SC
+    S = 1_000_000
+    run = lambda text, n=4: NS(text=text, n_obs=n)
+    flat = {"clen": 9, "dig": 0.0, "same_wins": 0}
+    check("门：纯数字、HUD 样、常驻短字、闪字、边缘档的短字是强信号（进 ui）",
+          MP.gate(run("5057/5057"), "in", flat, False, S // 2) == ("ui", ["numeric"])
+          and MP.gate(run("x9"), "in", {"clen": 2, "dig": 0.5, "same_wins": 0}, False, S // 2)[1] == ["hud"]
+          and MP.gate(run("OK"), "in", {**flat, "same_wins": 3}, False, S // 2)[1] == ["static", "short"]
+          and MP.gate(run("OK", 1), "in", flat, False, S // 2)[1] == ["short", "brief"]
+          and MP.gate(run("OK"), "edge", flat, False, S // 2)[1] == ["edge", "short"])
+    check("门：弱信号两个进 near_main、一个是 main_doubt、没有是 in；挂在正文上的名字不吃 short",
+          MP.gate(run("これは長いせりふです", 1), "edge", flat, False, S // 2) == ("near", ["edge", "brief"])
+          and MP.gate(run("これは長いせりふです"), "edge", flat, False, S // 2) == ("doubt", ["edge"])
+          and MP.gate(run("これは長いせりふです"), "in", flat, False, S // 2) == ("in", [])
+          and MP.gate(run("OK"), "in", flat, True, S // 2) == ("in", []))
+    check("门：纯标点照样算闪字（真台词靠前后同位救回）",
+          MP.gate(run("…！！！", 1), "in", flat, False, S // 2) == ("ui", ["short", "brief"]))
+    body = lambda t0, t1, x=300: NS(text="これは長いせりふです", box=[x, 900, x + 800, 940], t_start=t0 * S, t_end=t1 * S)
+    short = lambda t0, t1, x=300, text="え？": NS(text=text, box=[x, 902, x + 80, 942], t_start=t0 * S, t_end=t1 * S)
+    rs = [body(0, 3), short(3, 4), body(4, 8), short(9, 10, x=1500), body(30, 33), short(33, 34), short(5, 6, text="12")]
+    pk = MP.Pick(outcome={0: "in", 1: "ui", 2: "in", 3: "ui", 4: "in", 5: "near", 6: "ui"},
+                 why={0: [], 1: ["static", "short"], 2: [], 3: ["short", "brief"], 4: [], 5: ["short", "brief"], 6: ["numeric"]})
+    got = MP.momentum(rs, pk, list(range(len(rs))), S // 2)
+    check("前后同位：前后各有一行正文起笔同位的短 run 救回；位置不同、只有一边、强信号是 numeric 的不救", got == {1}, got)
+    check("前后同位：给了 skip（面板样）的不救", MP.momentum(rs, pk, list(range(len(rs))), S // 2, {1}) == set())
+    ui2 = MP.Pick(outcome={0: "in", 1: "ui", 2: "in"}, why={0: [], 1: ["short", "brief"], 2: []})
+    frag = [body(0, 3), short(3, 3, text="こ"), body(3.5, 8)]
+    lap = [body(0, 5), short(3, 4), body(4.5, 8)]
+    check("前后同位：紧接着上屏、开头就是它的正文在的不救（打字机首帧的碎片）；和它同时在屏的正文不算前一句",
+          MP.momentum(frag, ui2, [0, 1, 2], S // 2) == set() and MP.momentum(lap, ui2, [0, 1, 2], S // 2) == set()
+          and MP.leads_into("八ハ", "ハハッ…ハハハ") and not MP.leads_into("え？", "これは") and not MP.leads_into("…！", "……"))
+    check("--main-band 要正数：0、负数和 nan 报错（没有\"不看带\"的主轨），正数照常",
+          raises(lambda: bt.check_main_band(NS(main_band=0.0)), SystemExit) and raises(lambda: bt.check_main_band(NS(main_band=-1.0)), SystemExit)
+          and raises(lambda: bt.check_main_band(NS(main_band=float("nan"))), SystemExit)
+          and bt.check_main_band(NS(main_band=3.0)) is None)
+    check("旧的主轨挑法旋钮删干净了（--main-pick、--main-band-unit、--main-band-label）",
+          not {"main_pick", "main_band_unit", "main_band_label"} & {a.dest for a in bt.make_parser()._actions})
+
+    def mk():
+        evs = [{"id": i, "region": r, "t_start": 0, "t_end": S, "t_full": None, "box": box, "text": t, "conf": .9, "n_obs": 2,
+                "n_independent": 1, "flags": [], "junk": 0.1}
+               for i, (r, t, box) in enumerate([(0, "主轨のせりふ", [300, 900, 1500, 940]), (0, "HP", [300, 900, 400, 940]),
+                                                (1, "近いせりふ", [300, 905, 1500, 945]), (1, "黒板", [100, 100, 300, 140])])]
+        return with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {}, "frame_us": S // 2, "size": [1920, 1080],
+                          "provenance": {"main_track": "r00"}, "regions": [{"index": 0, "label": "subtitle"}, {"index": 1, "label": "subtitle"}], "events": evs,
+                          "tracks": [{"id": f"r0{r}", "kind": "region", "region": r, "label": "subtitle", "srt": f"t-r0{r}.srt", "ui_lines": [],
+                                      "cues": [{"id": f"c{r}", "t_start": 0, "t_end": S, "events": [i for i in range(4) if evs[i]["region"] == r]}]}
+                                     for r in (0, 1)]})
+    doc = mk()
+    doc["tracks"][-1]["cues"][0]["events"] = [0]           # 主轨只收 0；1 是同一块区域里被门挡掉的 UI
+    doc["events"][1]["flags"] = []
+    tracksio.validate(doc)
+    check("契约：同一块区域可以只有一部分进主轨（按事件的 main 标，不按区域）", True)
+
+    def broken(mut):
+        d = mk()
+        d["tracks"][-1]["cues"][0]["events"] = [0]
+        d["events"][1]["flags"] = []
+        mut(d)
+        return raises(lambda: tracksio.validate(d), tracksio.SchemaError)
+    check("契约：`regions[].panel` 只在非种子区域上", broken(lambda d: d["regions"][0].update(panel=True))
+          and not broken(lambda d: d["regions"][1].update(panel=True)))
+
+    def no_main(d, panel):
+        d["tracks"] = [tr for tr in d["tracks"] if tr.get("kind") != "main"]
+        d["provenance"]["main_track"] = ""
+        for e in d["events"]:
+            e["flags"] = [f for f in e["flags"] if f not in ("main", "main_doubt")]
+            e.pop("main_why", None)
+        if panel:
+            d["regions"][1]["panel"] = True
+    check("契约：没有主轨时任何区域都不许带 `panel`（没有主轨就没有面板判定）",
+          broken(lambda d: no_main(d, True)) and not broken(lambda d: no_main(d, False)))
+    check("契约：只带 main 的事件不许有 main_why；main_doubt 要有 main_why；main_why 只取约定的原因",
+          broken(lambda d: d["events"][0].update(main_why=["edge"]))
+          and broken(lambda d: d["events"][0].update(flags=["main", "main_doubt"]))
+          and broken(lambda d: d["events"][0].update(flags=["main", "main_doubt"], main_why=["huh"]))
+          and not broken(lambda d: d["events"][0].update(flags=["main", "main_doubt"], main_why=["edge"])))
+    check("契约：main 标和主轨 cue 对得上；主轨没有 regions、band 键齐；旧的 band_merged 不认",
+          broken(lambda d: d["events"][1].update(flags=["main"])) and broken(lambda d: d["tracks"][-1].update(regions=[0]))
+          and broken(lambda d: d["tracks"][-1]["band"].pop("y0")) and broken(lambda d: d["events"][3].update(flags=["band_merged"])))
+    check("契约：near_main 组的事件不带 main",
+          broken(lambda d: d["events"][0].update(group="near_main", group_why=["edge"], main_why=["edge"])))
+
+    n = offmain.apply(doc, "t", near={2: ["edge", "brief"], 3: ["short", "static"]}, strong={1: ["hud"]})
+    g = {e["id"]: (e.get("group"), e.get("group_why"), e.get("main_why")) for e in doc["events"]}
+    tracksio.validate(doc)
+    check("near_main 最先判、group_why 和 main_why 都记原因；强信号挡掉的进 ui、group_why 带 gate:<信号>；组轨 near_main 排第一",
+          g[2] == ("near_main", ["edge", "brief"], ["edge", "brief"]) and g[1][0] == "ui" and "gate:hud" in g[1][1]
+          and [t["id"] for t in doc["tracks"] if t["kind"] == "group"][0] == "g-near_main" and n.get("near_main") == 2, g)
+    doc["events"][3]["flags"] = ["ui_footprint"]
+    offmain.apply(doc, "t", near={3: ["short", "static"]})
+    check("带框位 UI 标的不进 near_main（照旧进 ui），重跑分组时旧的 main_why 清掉",
+          doc["events"][3]["group"] == "ui" and "main_why" not in doc["events"][3] and "main_why" not in doc["events"][2])
+    check("字幕稿里 near_main 排在 speech 前面", sorted(["scene", "speech", "near_main", "ui"], key=SC.group_rank) == ["near_main", "speech", "ui", "scene"])
+
+    doc = mk()
+    doc["tracks"][-1]["cues"][0]["events"] = [0]
+    doc["events"][1]["flags"] = []
+    got = sorted((tuple(e["id"] for e in it.events), it.main) for it in SC.tracks_items(doc, "all") if it.region == 0)
+    check("同一块区域、同一条 cue 里一部分进主轨：主轨的和门挡掉的分开成条，`main` 各自对", got == [((0,), True), ((1,), False)], got)
+    nomain = {**doc, "provenance": {}, "tracks": [t for t in doc["tracks"] if t["kind"] != "main"],
+              "events": [{**e, "flags": []} for e in doc["events"]]}
+    check("没有主轨时字幕稿条目全算主轨上的", all(it.main for it in SC.tracks_items(nomain, "all")))
+    from flowocr.analyze import scriptmatch as SM
+    ev_of = [[doc["events"][0], doc["events"][1]], [doc["events"][1]], [doc["events"][3]]]
+    check("cue_main：按 cue 里的事件带不带 main 标判（同一块区域里门挡掉的那条 cue 不算主轨）；只喂主轨时全算",
+          SM.cue_main([0, 1, 2], ev_of, doc) == [True, False, False] and SM.cue_main([0, 1], None, None) == [True, True])

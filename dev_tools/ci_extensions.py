@@ -1,4 +1,4 @@
-"""装成包之后从外部文件加载扩展（CI 用，本地也能跑）：拿 `ci_smoke.py` 产的 tracks.json，
+"""装成包之后从外部文件加载扩展（CI 用，本地也能跑），顺带核随包字体真在包里：拿 `ci_smoke.py` 产的 tracks.json，
 用**装好的** `flowocr-match` / `flowocr-render` 加载仓库里 `examples/` 的匹配器和输出预设，核对产物。
 
     python dev_tools/ci_extensions.py --tracks tmp/ci-smoke/out/smoke-tracks.json [--workdir tmp/ci-ext]
@@ -37,6 +37,9 @@ def main() -> int:
     if (REPO / "src") in where.parents and not a.allow_source:   # 装进仓库下 tmp\ 的 venv 也在 REPO 里，只认 src/ 才算源码树
         raise SystemExit(f"flowocr 是从源码树导入的（{where}）：这一步要在装成包的环境里跑")
     print(f"flowocr 来自 {where}")
+    from flowocr.output import export
+    if not (export.FONTS_BUNDLED / "BarlowCondensed-Regular.ttf").is_file():   # package-data 漏了字体，editable 安装看不出来
+        raise SystemExit(f"装好的包里没有随包字体：{export.FONTS_BUNDLED}")
     wd = Path(a.workdir)
     if wd.exists():
         shutil.rmtree(wd)

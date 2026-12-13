@@ -7,7 +7,7 @@
 # `OK.`）会不会乱咬，没人验过。这个脚本就是那次验证，跑一遍几十秒。
 #
 # 只动 `--ui-share` 一个旋钮，其它全默认；比三个数：
-#   总 cue（丢了多少内容）/ 空的区域 SRT（有没有整块被清空）/ 被剔掉的行数。
+#   总 cue（丢了多少内容）/ 导出为空的区域轨（有没有整块被清空）/ 被剔掉的行数。
 #
 # 用法：bash dev_tools/ui_share_ab.sh                      # 全部 60 秒切片
 #       bash dev_tools/ui_share_ab.sh out/zh-news/paddle-v6medium.jsonl
@@ -27,15 +27,17 @@ OBS_LIST=${*:-$(ls out/*/paddle-v6medium.jsonl 2>/dev/null)}
 OUT=tmp/ui-ab
 mkdir -p "$OUT"
 
-cnt() {   # $1 = 目录；打印 "总cue 空文件数"
-  local tot=0 zero=0 n
-  for f in "$1"/*.srt; do
-    [ -e "$f" ] || continue
-    n=$(grep -c -- '-->' "$f")
-    tot=$((tot + n))
-    [ "$n" = 0 ] && zero=$((zero + 1))
-  done
-  echo "$tot $zero"
+cnt() {   # $1 = 目录；打印 "总cue 空轨数 剔掉的行"：只数区域轨导出成 SRT 时的条数（`tracksio.track_blocks`，建轨不写 SRT），剔掉的行同建轨日志（`ui_drop_report`）
+  "$PY" - "$1" <<'PYEOF'
+import sys
+from pathlib import Path
+from flowocr.analyze.build_tracks import ui_drop_report
+from flowocr.artifacts import tracksio
+d = Path(sys.argv[1])
+doc = tracksio.load(next(d.glob("*-tracks.json")))
+n = [len(tracksio.track_blocks(doc, t)) for t in doc["tracks"] if t["kind"] == "region"]
+print(sum(n), sum(1 for k in n if k == 0), sum(x[2] for x in ui_drop_report(doc)))
+PYEOF
 }
 
 printf "%-18s %10s %8s  %10s %8s %10s\n" 素材 关-总cue 关-空 开-总cue 开-空 被剔的行
@@ -49,9 +51,8 @@ for OBS in $OBS_LIST; do
       > "$OUT/$NAME-ui$U.log" 2>&1 || { echo "[fail] $NAME ui=$U"; ok=0; }
   done
   [ "$ok" = 1 ] || continue
-  read -r C0 Z0 <<< "$(cnt "$OUT/$NAME-ui0")"
-  read -r C5 Z5 <<< "$(cnt "$OUT/$NAME-ui0.5")"
-  DROP=$(grep -o '共删掉 [0-9]* 行' "$OUT/$NAME-ui0.5.log" | head -1 | tr -dc '0-9')
+  read -r C0 Z0 _ <<< "$(cnt "$OUT/$NAME-ui0")"
+  read -r C5 Z5 DROP <<< "$(cnt "$OUT/$NAME-ui0.5")"
   MARK=""
   [ "$Z5" -gt "$Z0" ] && MARK="  ← **有区域被整个清空**"
   printf "%-18s %10s %8s  %10s %8s %10s%s\n" \

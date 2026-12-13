@@ -40,6 +40,9 @@
 
 用法（**臂名以 `-` 开头，必须写成 `--b=-xxx`**，空格形式会被 argparse 当成选项）：
     python dev_tools/hit_delta.py 1 2 3 4 5 --b=-sr20mb
+
+逐条配对的版本是 `evalset.py` 的 `script_hit` 尺（本文件的 `records` / `compare_report`，同一套判据）：
+每部片子参照圈出的区间里每一行对白一条记录（命中 / 填位 / 未命中），`compare` 列出判定变了的每一行，再印这里的这张表。
 """
 from __future__ import annotations
 
@@ -67,8 +70,26 @@ def reset(script) -> None:
         e.matched, e.sim = -1, 0.0
 
 
-def hits(script, subs_path: Path, ocr_path: Path, span, window: int, fuzzy: float) -> tuple[Counter, Counter, Counter]:
-    """跑一遍游标对齐，返回**有 OCR 文本支撑的**命中 (文本多重集, key 计数)，和**填位**的文本多重集。区间由参照字幕圈出，两臂共用。
+def load_script():
+    return SA.load_script(SCRIPT_RAW, SCRIPT_JP)
+
+
+def film_span(script, n: int, window: int, fuzzy: float) -> tuple[int, int]:
+    """参照字幕（随素材来的 `lower<N>_jp.ass`）对上剧本的下标区间：两臂共用的分母。"""
+    reset(script)
+    SA.align(script, SA.read_subs([GT / f"lower{n}_jp.ass"]), window, fuzzy)
+    got = [i for i, e in enumerate(script) if e.matched >= 0]
+    evalkit.require_nonzero(len(got), f"input{n} 的参照字幕对上剧本的条目", "圈不出区间，两臂就没有共同分母")
+    return min(got), max(got)
+
+
+def arm_files(md: Path, n: int, suffix: str) -> tuple[Path, Path]:
+    """一条臂的匹配器输出（`ours{N}{SUFFIX}_jp.ass`）和喂给匹配器的那份 OCR（`head2head.sh` 抄进来的 `ours{N}{SUFFIX}.srt`）。"""
+    return md / f"ours{n}{suffix}_jp.ass", md / f"ours{n}{suffix}.srt"
+
+
+def claims(script, subs_path: Path, ocr_path: Path, span, window: int, fuzzy: float) -> tuple[list[int], list[int]]:
+    """跑一遍游标对齐，返回区间里对白行的**有 OCR 文本支撑的**命中、**填位**（剧本下标，按剧本顺序）。区间由参照字幕圈出，两臂共用。
 
     命中要 OCR 读到过这一行（`script_align.text_support`）：匹配器输出的文本已换成剧本原文，游标对齐必然逐字命中，
     而匹配器会按上下文把剧本行填在没读到这句的 cue 上（2026-10-05 起分开记，见模块说明）。"""
@@ -76,11 +97,15 @@ def hits(script, subs_path: Path, ocr_path: Path, span, window: int, fuzzy: floa
     st = SA.align(script, SA.read_subs([subs_path]), window, fuzzy)
     ok = SA.text_support(script, st["sub_hit"], SA.read_timed([subs_path]), SA.read_ocr([ocr_path]))
     lo, hi = span
-    got = [(i, e) for i, e in enumerate(script)
-           if SA.is_dialogue(e) and lo <= i <= hi and e.matched >= 0]
-    sup = [e for i, e in got if i in ok]
-    return (Counter(e.text for e in sup), Counter(e.key for e in sup),
-            Counter(e.text for i, e in got if i not in ok))
+    got = [i for i, e in enumerate(script) if SA.is_dialogue(e) and lo <= i <= hi and e.matched >= 0]
+    return [i for i in got if i in ok], [i for i in got if i not in ok]
+
+
+def hits(script, subs_path: Path, ocr_path: Path, span, window: int, fuzzy: float) -> tuple[Counter, Counter, Counter]:
+    """`claims` 折成多重集：(命中的文本, 命中的 key, 填位的文本)。"""
+    sup, fill = claims(script, subs_path, ocr_path, span, window, fuzzy)
+    return (Counter(script[i].text for i in sup), Counter(script[i].key for i in sup),
+            Counter(script[i].text for i in fill))
 
 
 def overclaim(subs, have: Counter) -> int:
@@ -97,6 +122,96 @@ def classify(c: Counter, text_of: dict[str, str] | None) -> dict[str, int]:
     for k, n in c.items():
         out[evalkit.triviality(text_of[k] if text_of else k)] += n
     return out
+
+
+# ---- evalset 的 adapter（尺名 `script_hit`）---------------------------------------------------------------------
+HIT, FILL, NONE = "命中", "填位", "未命中"
+_CACHE: dict = {}
+
+
+def _script():
+    if "script" not in _CACHE:
+        s = load_script()
+        _CACHE["script"] = s
+        _CACHE["have"] = Counter(SA.norm(e.text) for e in s if SA.norm(e.text))
+    return _CACHE["script"]
+
+
+def records(sample: dict, arm: str, man: dict, resolve, unmeasured: str) -> list[dict]:
+    """一部片子一组记录：参照圈出的区间里每一行对白一条（同一个编号下的第几行），判定 `命中` / `填位` / `未命中`，
+    外加一条重复认领计数（`verdict` = 计数）。编号默认是归一化前的剧本文本（`by: "text"`，同本工具的默认口径：
+    同文本的几行只比条数，游标错开一格不算一增一减），`by: "key"` 用剧本 key。
+    `arm` 是 `head2head.sh` 的 SUFFIX（空串 = 默认臂），匹配器输出在清单的 `match_dir`（默认 `tmp/match`）。"""
+    window, fuzzy, by = man.get("window", 400), man.get("fuzzy", 0.75), man.get("by", "text")
+    script = _script()
+    n = sample["film"]
+    span_key = (n, window, fuzzy)
+    if span_key not in _CACHE:
+        _CACHE[span_key] = film_span(script, n, window, fuzzy)
+    lo, hi = _CACHE[span_key]
+    groups: dict[str, list[int]] = {}
+    for i in range(lo, hi + 1):
+        if SA.is_dialogue(script[i]):
+            groups.setdefault(script[i].text if by == "text" else script[i].key, []).append(i)
+    subs, ocr = arm_files(resolve(man.get("match_dir", "tmp/match")), n, arm)
+    measured = subs.exists() and ocr.exists()
+    sup, fill = claims(script, subs, ocr, (lo, hi), window, fuzzy) if measured else ([], [])
+    sup, fill = set(sup), set(fill)
+    out = []
+    for gid, idx in groups.items():
+        order = [i for i in idx if i in sup] + [i for i in idx if i in fill] + [i for i in idx if i not in sup | fill]
+        for k, i in enumerate(order):
+            v = unmeasured if not measured else HIT if i in sup else FILL if i in fill else NONE
+            out.append({"item": f"{gid}#{k + 1}", "kind": evalkit.triviality(script[i].text), "verdict": v,
+                        "metrics": {}, "text": script[i].text, "idx": i})
+    if measured:
+        oc = overclaim(SA.read_subs([subs]), _CACHE["have"])
+        out.append({"item": "@重复认领", "kind": "重复认领", "verdict": "计数", "count": True, "metrics": {"n": oc}})
+    else:
+        out.append({"item": "@重复认领", "kind": "重复认领", "verdict": unmeasured, "count": True, "metrics": {}})
+    return out
+
+
+def compare_report(A: dict, B: dict, arm_a: str, arm_b: str) -> None:
+    """`evalset compare` 里按本工具的表印：每部片子的命中、净、新增 / 丢失按三档、重复认领、填位（有内容）。"""
+    P, T, C = evalkit.CLASSES
+    name_a, name_b = arm_a or "默认", arm_b or "默认"
+    print(f"\n命中集合差（剧本命中，按清单的编号口径）：**{name_a} -> {name_b}**，分档口径同 evalkit.triviality")
+    print(f"{'片':<5}{'基准':>7}{'对比':>7}{'净':>6}{'新增':>6}{'丢失':>6}"
+          f"{P:>12}{T:>16}{C:>16}{'重复认领':>12}{'填位（有内容）':>16}")
+    samples = list(dict.fromkeys(k[1] for k in A if k[0] == "script_hit"))
+    rows = []
+    for s in samples:
+        keys = [k for k in A if k[0] == "script_hit" and k[1] == s and k in B
+                and {A[k]["verdict"], B[k]["verdict"]}.isdisjoint({"计数", "未测"})]
+        if not keys:
+            continue
+        ha = [k for k in keys if A[k]["verdict"] == HIT]
+        hb = [k for k in keys if B[k]["verdict"] == HIT]
+        gained = [k for k in keys if B[k]["verdict"] == HIT and A[k]["verdict"] != HIT]
+        lost = [k for k in keys if A[k]["verdict"] == HIT and B[k]["verdict"] != HIT]
+        cls = {c: sum(1 for k in gained if A[k]["kind"] == c) - sum(1 for k in lost if A[k]["kind"] == c)
+               for c in evalkit.CLASSES}
+        oa, ob = (X.get(("script_hit", s, "@重复认领"), {}).get("metrics", {}).get("n") for X in (A, B))
+        fa = [k for k in keys if A[k]["verdict"] == FILL]
+        fb = [k for k in keys if B[k]["verdict"] == FILL]
+        fac, fbc = (sum(1 for k in f if A[k]["kind"] == C) for f in (fa, fb))
+        net = len(hb) - len(ha)
+        print(f"{s:<5}{len(ha):>7}{len(hb):>7}{net:>+6}{len(gained):>+6}{-len(lost):>+6}"
+              + "".join(f"{cls[c]:>+12}" if c == P else f"{cls[c]:>+16}" for c in evalkit.CLASSES)
+              + f"{f'{oa}->{ob}':>12}" + f"{f'{len(fa)}({fac})->{len(fb)}({fbc})':>18}")
+        rows.append((s, cls[C], net, (ob or 0) - (oa or 0)))
+        gid = lambda k: k[2].rsplit("#", 1)[0]  # noqa: E731
+        first = {}
+        for k in ha:
+            first[gid(k)] = min(first.get(gid(k), A[k]["idx"]), A[k]["idx"])
+        lost_g = {gid(k): A[k]["text"] for k in lost if A[k]["kind"] == C}
+        ex = [lost_g[g] for g in sorted(lost_g, key=first.get)]
+        if ex:
+            print(f"      丢失的『{C}』样例：" + " | ".join(x[:26] for x in ex[:5]))
+    print(f"**只有 `{C}` 这一档是『该抓到而没抓到』**：" + "  ".join(f"{s} {d:+d}" for s, d, _, _ in rows))
+    print("**代价侧报警**（重复认领，是报警不是已确认的错）：每多拿 1 条净覆盖，重复认领涨几条——"
+          + "  ".join(f"{s} {(do / net if net else float('nan')):.1f}" for s, _, net, do in rows))
 
 
 def main() -> int:
@@ -118,7 +233,7 @@ def main() -> int:
     a = ap.parse_args()
 
     md = Path(a.match_dir)
-    script = SA.load_script(SCRIPT_RAW, SCRIPT_JP)
+    script = load_script()
     text_of = {e.key: e.text for e in script}
     P, T, C = evalkit.CLASSES
     # 两侧都要能写"默认"：把旧默认冻成命名臂之后，**基准臂常常是那条命名臂、
@@ -130,17 +245,11 @@ def main() -> int:
           f"{P:>12}{T:>16}{C:>16}{'重复认领':>12}{'填位（有内容）':>16}")
     rows = []
     for n in a.films:
-        pa, pb = md / f"ours{n}{a.a}_jp.ass", md / f"ours{n}{a.b}_jp.ass"
-        oa_, ob_ = md / f"ours{n}{a.a}.srt", md / f"ours{n}{a.b}.srt"     # 喂给匹配器的那份（head2head.sh 抄进来的）
+        (pa, oa_), (pb, ob_) = arm_files(md, n, a.a), arm_files(md, n, a.b)
         for p in (pa, pb, oa_, ob_):
             if not p.exists():
                 raise SystemExit(f"{p} 不在——那条臂还没跑过？")
-        reset(script)
-        SA.align(script, SA.read_subs([GT / f"lower{n}_jp.ass"]), a.window, a.fuzzy)
-        got = [i for i, e in enumerate(script) if e.matched >= 0]
-        evalkit.require_nonzero(len(got), f"input{n} 的参照字幕对上剧本的条目",
-                                "圈不出区间，两臂就没有共同分母")
-        span = (min(got), max(got))
+        span = film_span(script, n, a.window, a.fuzzy)
         ta, ka, fa = hits(script, pa, oa_, span, a.window, a.fuzzy)
         tb, kb, fb = hits(script, pb, ob_, span, a.window, a.fuzzy)
         ca, cb = (ta, tb) if a.by == "text" else (ka, kb)

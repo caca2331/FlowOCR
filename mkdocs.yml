@@ -1,0 +1,99 @@
+site_name: FlowOCR
+site_description: 提取视频里出现过的所有文字，带帧级时间轴、按位置分轨，导出 SRT / 原位叠加 ASS 或抹原文烧录。
+site_url: https://caca2331.github.io/FlowOCR/
+repo_url: https://github.com/caca2331/FlowOCR
+repo_name: caca2331/FlowOCR
+docs_dir: docs
+
+# 排除临时缓存目录（公开树不含私有文档；本机在 dev 分支预览已提交版本时，先跑 dev_tools/public_tree.py，再进入 tmp/public-tree/ 执行 mkdocs）
+exclude_docs: |
+  __pycache__/
+
+theme:
+  name: material
+  language: zh
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: light blue
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: 切换到深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: light blue
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: 切换到浅色模式
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+
+# 后续接入英文版时启用 alternate 切换：
+# extra:
+#   alternate:
+#     - name: 中文
+#       link: /
+#       lang: zh
+#     - name: English
+#       link: /en/
+#       lang: en
+
+nav:
+  - 首页: manual/README.md
+  - 快速上手:
+      - 安装与环境: manual/quickstart/install.md
+      - 第一次跑通: manual/quickstart/first-run.md
+      - 三种常见用法: manual/quickstart/workflows.md
+  - 完整指南:
+      - 输出格式与预设: manual/guide/outputs.md
+      - 字幕稿编辑与特效排版: manual/guide/editing.md
+      - 原文匹配: manual/guide/matching.md
+      - 烧进视频: manual/guide/burn.md
+      - 调优、加速与离线部署: manual/guide/tuning.md
+      - 自定义扩展: manual/guide/extensions.md
+      - 常见问题与排错: manual/guide/faq.md
+  - 图文示例:
+      - 示例导览: manual/examples/README.md
+      - RPG 实况全流程: manual/examples/rpg-walkthrough.md
+      - 全画面多位置与竖排翻译: manual/examples/screen-translation.md
+  - 开发文档:
+      - 文档地图: README.md
+      - 开发指南: dev-guide/README.md
+      - 验证与报数: dev-guide/verification.md
+      - 评测尺与真值口径: dev-guide/rulers.md
+      - 已知的坑: dev-guide/pitfalls.md
+      - 架构说明: architecture/README.md
+      - 全流程技术路径: architecture/pipeline.md
+      - 一级产物与导出契约: architecture/artifacts.md
+      - 字幕稿与排版契约: architecture/script-ass.md
+      - 采纳规则与当前默认: architecture/defaults.md
+      - 默认值决策日志: architecture/defaults-log.md

@@ -13,6 +13,9 @@
 * **没读到**：第二层的候选，带原因：不到 3 个内容字又没被认领（太短判不了）、有锚点但时段里搜不到读数（锚点没有读数支撑）、
   整行是一个说话人名（判不了）。
 
+落完类之后，绝区零两位主角各一版、没并成变体组的成对行（`version_pairs`）按录像二选一（`resolve_pairs`）：对得上录像的那版照上面的类计，
+另一版改记 **成对的没播那版**、和"匹配器决定不显示"一样不进覆盖分母（owner 2026-12-05）。两版在不同时刻各有读数的不算成对、两版照计。
+
 另出 **B 清单**（文本包外的字）：`unmatched` ∪ `unfed` 的事件，去掉常驻 UI、注音、不到 3 个内容字的，扣掉任一该出现行定位到的，按区域汇总，
 再用 gamescript 的检索把"文本包里有、单元没圈中"的单列。
 
@@ -44,6 +47,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from flowocr import paths
+from flowocr.artifacts import obsio
 from flowocr import provenance as PV
 from flowocr.analyze import game_align as GA
 from flowocr.analyze import gamescript as GS
@@ -54,7 +58,10 @@ from flowocr.artifacts import evalkit, tracksio
 from flowocr.artifacts import matchedio as MIO
 
 OUT, SIB, OFF, MISS, UNREAD = "已输出", "另一版本已输出", "匹配器决定不显示", "漏", "没读到"
-CATS = (OUT, SIB, OFF, MISS, UNREAD)
+PAIRED = "成对的没播那版"
+CATS = (OUT, SIB, OFF, MISS, UNREAD, PAIRED)
+NOT_DEN = (OFF, PAIRED)
+"""不进覆盖分母的两类。"""
 L_NOEV, L_NOFEED, L_OTHER, L_NONE = "建轨没留下", "没喂", "喂了、认成别的行", "喂了、没认上"
 L_HIDDEN, L_NOITEM, L_WEAK = "画不出来", "认领了、没生成条目", "定位弱（只找到一小段）"
 NAME_LIKE, NO_SUPPORT = "和说话人名同字，判不了", "锚点没有读数支撑"
@@ -162,6 +169,15 @@ def hms(t: float | None) -> str:
     return f"{h}:{r // 60:02d}:{r % 60:02d}"
 
 
+def recs_by_cue(matched: dict) -> dict[int, list[dict]]:
+    """喂入的 cue 下标 -> 由它组成的记录（按记录顺序）。一条 cue 可以落在几条记录里：naninovel 按分叉把一条 cue 切成两段、各认一行时，两段都记原下标。"""
+    out: dict[int, list[dict]] = defaultdict(list)
+    for r in matched["cues"]:
+        for i in r["cues"]:
+            out[i].append(r)
+    return out
+
+
 class Feed:
     """gametext 的喂法：事件 -> 所在区域轨 / cue、进没进匹配器、进了的话那条 cue 被认成了什么。"""
 
@@ -169,17 +185,20 @@ class Feed:
         pr = matched["provenance"]["params"]
         self.doc = doc
         with contextlib.redirect_stdout(io.StringIO()):          # feed_from_doc 会打印喂入统计
-            self.cues, evs_of, _ = SM.feed_from_doc(doc, pr["feed"], pr["feed_panel"])
+            self.cues, evs_of, _, reserve = SM.feed_from_doc(doc, pr["feed"], pr["feed_panel"])
         if len(self.cues) != matched["stats"]["cues_raw"]:
             raise SystemExit(f"投影出的 cue {len(self.cues)} 条，matched 记的是 {matched['stats']['cues_raw']} 条："
                              f"tracks 或喂法和产这份 matched 的不是同一份")
+        self.rec_of = recs_by_cue(matched)
+        # 保留 cue（`scored` 判成不是字的事件）只有被夹缝认上的才算喂进去（`scriptmatch.run_match`）
         self.fed_cue = {}
-        for i, evs in enumerate(evs_of):
+        for i, (evs, rv) in enumerate(zip(evs_of, reserve)):
+            if rv and i not in self.rec_of:
+                continue
             for e in evs:
                 self.fed_cue.setdefault(e["id"], i)
-        self.rec_of = {i: r for r in matched["cues"] for i in r["cues"]}
-        # 和匹配器用的同一份开头行（`GA.run` 带剧本行）
-        self.heads = GA.head_lines([(c.start, "\n".join(c.lines), "") for c in self.cues],
+        # 和匹配器用的同一份开头行（`GA.run` 带剧本行；保留 cue 不算）
+        self.heads = GA.head_lines([(c.start, "\n".join(c.lines), "") for c, rv in zip(self.cues, reserve) if not rv],
                                    GA.band_lines(ref.script))
         self.label = {r["index"]: r.get("label") for r in doc["regions"]}
         self.where = {}                                           # 事件 -> (区域轨, cue)
@@ -197,6 +216,8 @@ class Feed:
             return "不在任何区域轨的 cue 里"
         if self.feed_mode == "nonoise" and tr.get("label") == "noise":
             return "noise 区域"
+        if self.feed_mode == "scored" and e.get("junk", 0.0) >= SM.FEED_JUNK:
+            return f"不是字（junk {e['junk']:.2f}），保留着也没被夹缝认上"
         return self.cue_reason(e, tr, cue)
 
     def cue_reason(self, e: dict, tr: dict, cue: dict) -> str:
@@ -272,6 +293,72 @@ def select_lines(ref_doc: dict) -> list[Line]:
     return sorted(out.values(), key=lambda x: order[x.key])
 
 
+PAIR_GAMES = ("zzz",)
+"""只有绝区零按主角分成两行：原神 / 星铁的主角性别差异是同一行里的 `{M#…}{F#…}`，gamescript 按投出的性别渲染。"""
+PAIR_TR_MIN, PAIR_TR_MAX = 0.5, 0.7
+"""成对的门：两行的中文、英文译文（有的才算）相似度**都** ≥ `PAIR_TR_MIN`、**最高的** ≥ `PAIR_TR_MAX`。
+两位主角的说法日文常常差很多（`…ちゃん！お兄ちゃん！` / `…リン！リン！`，0.5 以下进不了变体组），译文多半几乎一样
+（整个包的 Main_GalGame 相邻行里，一句叫「お兄ちゃん」、一句叫「リン」的 386 对，中文相似度中位数 0.89；全部相邻行是 0.11）。"""
+PAIR_LEN = 0.5
+"""两行日文内容字数的短 / 长要 ≥ 这么多：挡住"选项按钮 + 选完说出口的那句"（`あの声が？` / `あの声が、また聞こえたんだね？`，
+两句都会上屏，译文却能像到 0.75）。"""
+PAIR_SAME = 0.95
+"""日文几乎逐字相同的两行不当成对：同一单元里隔开的重复（循环里的同一个选项）两次都上屏。"""
+PAIR_SKIP = ("Variant", "OffBand")
+"""不参与配对的处境：`Variant` 已并到代表行；`OffBand`（锚在字幕带外，绝区零多是选项按钮）和"选完说出口的那句"译文常常很像，
+让它参与"互为最像"会把那句从真正的另一版手里抢走（zzz 整场 `あんまりよくないんじゃ…` 抢了 `なんか、普通にやばそうじゃない…？`）。"""
+
+
+def version_pairs(units: list[dict], gendered: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
+    """绝区零两位主角各一版、没折成变体组的成对行：(前一行 key, 后一行 key)，只按文本包的结构和译文判，不看这段录像。
+
+    同一单元里的行（处境在 `PAIR_SKIP` 里的不参与；`gendered` 里的不参与——原文带 `{M#…}{F#…}` 的是主角自己的话，
+    两位主角共用一行、按性别渲染，选项按钮多半是这种，它和"选完说出口的那句"两句都上屏），两两比译文，取**互为最像**的一对，
+    过 `PAIR_TR_MIN` / `PAIR_TR_MAX` / `PAIR_LEN` / `PAIR_SAME` 四道门。互为最像在过门之前定：最像的那个过不了门（选项按钮 + 说出口那句），
+    就不退而配次像的——宁可少配，有意保守。不要求相邻：`Main_GalGame` 的两版相邻（`_025` / `_026`），
+    `Main_Chat` 是前半一位主角、后半另一位、倒着排（`_02` 对 `_21`）。
+    分不出的风险是"别人说的相近一句"：同一单元里两个人前后说意思相同的话（`レイン？ま、まさかあなた…` / `じゃなくて、リン様の正体が…`），
+    译文也会很像；`resolve_pairs` 两版各有一段读数落在对方之外的照样两句都计，只读到一句、另一句整句没读到的才会去掉一句。"""
+    def tnorm(t):
+        return GS.cnorm(t or "")
+    out = []
+    for u in units:
+        ls = [ln for ln in u["lines"] if ln["status"] not in PAIR_SKIP and ln["key"] not in gendered and GS.cnorm(ln["text"])]
+        ja = [GS.cnorm(ln["text"]) for ln in ls]
+        tr = [[tnorm(ln.get("cn")), tnorm(ln.get(GS.EN))] for ln in ls]
+        best: dict[int, tuple[int, float, float]] = {}
+        for i in range(len(ls)):
+            for j in range(i + 1, len(ls)):
+                sms = [SequenceMatcher(None, a, b, autojunk=False) for a, b in zip(tr[i], tr[j]) if a and b]
+                # 上界都不到 `PAIR_TR_MAX` 的对既成不了对、也抢不走够格的对（"最像"按最高的那个语种比），不必细算
+                if not sms or all(sm.quick_ratio() < PAIR_TR_MAX for sm in sms):
+                    continue
+                s = [sm.ratio() for sm in sms]
+                for x, y in ((i, j), (j, i)):
+                    if x not in best or max(s) > best[x][1]:
+                        best[x] = (y, max(s), min(s))
+        for i, (j, hi, lo) in sorted(best.items()):
+            if i > j or best.get(j, (None,))[0] != i or hi < PAIR_TR_MAX or lo < PAIR_TR_MIN:
+                continue
+            if min(len(ja[i]), len(ja[j])) < PAIR_LEN * max(len(ja[i]), len(ja[j])):
+                continue
+            if SequenceMatcher(None, ja[i], ja[j], autojunk=False).ratio() >= PAIR_SAME:
+                continue
+            out.append((ls[i]["key"], ls[j]["key"]))
+    return out
+
+
+def gendered_keys(game: str, keys: set[str]) -> frozenset[str]:
+    """`keys` 里原文带 `{M#…}` / `{F#…}` 的（剧本 JSON 里是按性别渲染过的，看不出来，回文本包读日文原文）。"""
+    out = set()
+    for s in GS.bundle_of(game).iter_rows("scenes", "ja"):
+        for ln in s.get("lines") or ():
+            k = f"{game}:{ln['key']}"
+            if k in keys and GS.GENDER_RE.search(ln.get("text") or ""):
+                out.add(k)
+    return frozenset(out)
+
+
 def gametext_group(ln: Line) -> str:
     """这一行归哪个组：匹配器自己的定组函数（显示协议规则第 4 条，单一来源）。"""
     return SM.group_of(ln.kind, ln.status, ln.role)
@@ -300,14 +387,33 @@ class GametextAdapter:
         self.others = (frozenset(GS.cnorm(ln["text"]) for u in self.ref.doc["units"] for ln in u["lines"]) | self.names) - {""}
         self.obs_path = resolve(self.ref.doc["provenance"]["obs"])
         self.provenance = ref_provenance(self.ref.doc)
+        game = self.ref.doc["provenance"]["game"]
+        if game in PAIR_GAMES:
+            self.check_pack()
+            units = self.ref.doc["units"]
+            self.pairs = version_pairs(units, gendered_keys(game, {ln["key"] for u in units for ln in u["lines"]}))
+        else:
+            self.pairs = []
 
     group = staticmethod(gametext_group)
 
     def window(self, ln: Line, prev, nxt) -> tuple[float | None, float | None]:
         return claim_window(ln.t, prev, nxt)
 
+    def check_pack(self) -> None:
+        """要回文本包读的（性别标记、B 清单的检索）先核：当前选中的包得是产剧本的那一份，不然读出来的不是这份剧本的库。"""
+        game = self.ref.doc["provenance"]["game"]
+        if game not in GS.GAMES:       # 守卫里的合成库（`GS.LOADERS`）没有包，同 `GS.library` 不走包
+            return
+        want = (self.ref.doc["provenance"].get("gametext") or {}).get("fingerprint")
+        got = GS.bundle_of(game).fingerprint
+        if got != want:
+            raise SystemExit(f"文本包对不上：剧本是用 {want} 产的，当前选中的 {game} 包是 {got}（FLOWOCR_GAMETEXT）；"
+                             "换回产剧本的那份包再量（B 清单可加 --no-pack 不读包，但绝区零配对仍要读）")
+
     def in_pack(self, evs: list[dict]) -> set[int]:
         """事件的字落在文本包某一行里的（gamescript 的检索）。"""
+        self.check_pack()
         _, _, ptexts, idx, _ = GS.library(self.ref.doc["provenance"]["game"])
         out = set()
         for e in evs:
@@ -331,7 +437,7 @@ class NaniFeed(Feed):
         for i, evs in enumerate(evs_of):
             for e in evs:
                 self.fed_cue.setdefault(e["id"], i)
-        self.rec_of = {i: r for r in matched["cues"] for i in r["cues"]}
+        self.rec_of = recs_by_cue(matched)
         # 和叠加层用的同一份开头行（`script_lines` 是 `naninovel.head_script_lines`，匹配器交给 `overlay_items` 的那份）
         self.heads = GA.head_lines([(c.start, "\n".join(c.lines), "") for c in self.cues], script_lines)
         self.label = {r["index"]: r.get("label") for r in doc["regions"]}
@@ -391,6 +497,7 @@ class NaninovelAdapter:
             raise SystemExit("--span-ref 对上剧本的不够成段（每段至少 SPAN_MIN 条），圈不出区间")
         self.variant_of: dict[str, str] = {}
         self.rep = lambda k: k
+        self.pairs: list[tuple[str, str]] = []           # 顺序剧本没有按主角分的版本
         self.lines = [Line(x.key, x.jp, x.kind, None, x.speaker, x.unit, x.cn, None, [], False, [x.jp], False)
                       for lo, hi in self.spans for x in script[lo:hi + 1] if x.band]
         self.by_key = {x.key: {"key": x.key, "text": x.jp, "kind": x.kind, "cn": x.cn} for x in script}
@@ -464,7 +571,7 @@ class ObsText:
         with open(obs, encoding="utf-8") as f:
             for line in f:
                 r = json.loads(line)
-                if "_meta" not in r:
+                if "_meta" not in r and not obsio.is_probe(r):
                     rows.append((r["t_us"], r["box"], r["text"]))
         return cls(rows)
 
@@ -646,7 +753,9 @@ class Detector:
                 self.claim_recs[self.rep(c["key"])].append(r)
         self.feed = self.ad.feed
         self.events = Events(self.doc["events"])
-        self.main = tracksio.main_regions(self.doc)
+        self._ev = {e["id"]: e for e in self.doc["events"]}
+        self.pair_keys = {k for p in self.ad.pairs for k in p}
+        self.tol = self.doc["frame_us"] / 1e6      # 成对二选一比时段时容一个采样间隔（叠加的起止会调整，和事件差一点）
         self.names = self.ad.names
         self._obs = None
 
@@ -670,8 +779,8 @@ class Detector:
           ⚠ 这条判据和下面认领的那条，都是在 S3 摆过帧的样本上定的（样本内）；会不会把真漏推进"没读到"要另抽帧量（漏报，计划的验收）。"""
         if ln.key in self.items_of or self.claim_supported(ln):
             return ("认领过", None, None)
-        # 两个口径哪个说短都算短：三档（`content_len`）把 `——` 算内容字，`すぅ——…` 归有内容档、按搜读数的口径（`SA._content`）却不到 3 字；
-        # 反过来 `cnorm` 留着 `ー`、把 `ッ` 并成 `ツ`，`しーっ！` 三档是 1–2 字、搜读数的口径却够 3 字，在宽时段里一搜就会撞上别处的字
+        # 两个口径哪个说短都算短：三档（`content_len`）不数 `ー` 和促音，搜读数的口径（`SA._content`，`cnorm`）留着 `ー`、把 `ッ` 并成 `ツ`，
+        # `しーっ！` 三档是 1–2 字、搜读数的口径却够 3 字，在宽时段里一搜就会撞上别处的字
         if len(SA._content(ln.text)) < SA.FILL_MIN or evalkit.triviality(ln.text) != evalkit.CLASSES[2]:
             return (None, None, GA.OBS_SHORT)
         if GS.cnorm(ln.text) in self.names:
@@ -682,13 +791,17 @@ class Detector:
         return (None, None, NO_SUPPORT if ln.anchored else None)
 
     def claim_supported(self, ln: Line) -> bool:
-        """认领这一行的记录的 OCR 原文（`ocr`：合并时取的最长那条 cue，`scriptmatch.merge_runs`）里，有没有一行不是开头行（`Feed.heads`，名牌）的读数撑得住它：`supports`，而且（≥ `FILL_MIN` 字的行）
+        return bool(self.supported_claims(ln))
+
+    def supported_claims(self, ln: Line) -> list[tuple[float, float]]:
+        """撑得住这一行的那几次认领的 (起, 止)：认领这一行的记录的 OCR 原文（`ocr`：合并时取的最长那条 cue，`scriptmatch.merge_runs`）里，有没有一行不是开头行（`Feed.heads`，名牌）的读数撑得住它：`supports`，而且（≥ `FILL_MIN` 字的行）
         读数的字八成落在这一行里（同 obs 搜读数的两道门）——任务追踪栏 `口ヌヴィレットの執務室に行く`、一句旁白里带着人名，都撑不起 `ヌヴィレット様…`。
         * 读数开头是"已知说话人名 + `：`"（`アテア：コホンッ。`，旁白式字幕的格式）先剥掉再比（只在认领这条路上剥；obs 搜读数那条没剥，
           没被认领的这种行会被第二道门挡掉——要修在匹配器那侧，S3 报告的 S4 第 2 项）；
         * 不到 `FILL_MIN` 字的行（纯标点、1–2 字）只看 `supports`：它对短行本来就要字全在，认领又是窄时段（S2 第 3 轮评审定的口径）；
         * 带占位的行不加第二道：屏幕上填进了玩家名（`旅人のねるめろ(本物)だよ` 对剧本 `旅人のだよ。`），读数本来就比原文长。"""
         short = len(SA._content(ln.text)) < SA.FILL_MIN
+        out = []
         for r in self.claim_recs.get(ln.key, ()):
             for o in (r.get("ocr") or "").split("\n"):
                 if SA.norm(o) in self.feed.heads:
@@ -696,8 +809,9 @@ class Detector:
                 o = self.unprefix(o)
                 if any(SA.supports(o, x) and (short or ln.tpl or GS.contained(GS.cnorm(o), GS.cnorm(x)) >= FIND_IN)
                        for x in ln.texts):
-                    return True
-        return False
+                    out.append((r["start"], r["end"]))
+                    break
+        return out
 
     def unprefix(self, o: str) -> str:
         """`名前：台詞` 格式的读数剥掉名字那半（名字要是已知说话人名）。"""
@@ -714,7 +828,7 @@ class Detector:
 
     def choice_why(self, e: dict, ln: Line) -> str:
         """主轨外的事件，选项层（`scriptmatch.choice_items`）为什么没给这一行出块：第一道没过的门。"""
-        if tracksio.in_main(e, self.main):
+        if tracksio.in_main(e):
             return "在主轨里（选项层只收主轨外的）"
         q0, own = GS.cnorm(e["text"]), {GS.cnorm(x) for x in ln.texts}
         forms = list(dict.fromkeys((q0, SM.long_vowel(q0))))      # 同选项层：原样先试，再把长音读成的 `一` 折回来
@@ -749,8 +863,8 @@ class Detector:
             return f"事件已被别的条目用掉（{used[0]['group']}/{used[0]['layer']}）"
         return "过了各道门、块没出（并段 / 被阅读面板扣掉）"
 
-    def diagnose(self, ln: Line) -> dict:
-        """定层：认领到画出来这一段从后往前查，再按 tracks 事件往前追。"""
+    def diagnose(self, ln: Line, exclude: str | None = None) -> dict:
+        """定层：认领到画出来这一段从后往前查，再按 tracks 事件往前追。`exclude`：不当成这一行另一版本的行（`classify`）。"""
         its = self.items_of.get(ln.key)
         if its:
             why = Counter("填位不画" if it.get("fill") and not self.vis.fill and it["group"] in self.vis.groups
@@ -772,16 +886,17 @@ class Detector:
                "cover": round(cov, 2)}
         if cov < WEAK:
             return {**out, "layer": L_WEAK}
-        if self.ad.choice and not tracksio.in_main(e, self.main):
+        if self.ad.choice and not tracksio.in_main(e):
             out["choice_why"] = self.choice_why(e, ln)
         other = [it for it in self.items_ev.get(e["id"], ()) if it.get("key") and self.rep(it["key"]) != ln.key]
         i = self.feed.fed_cue.get(e["id"])
-        rec = self.feed.rec_of.get(i) if i is not None else None
-        if rec and rec["ref"]:
+        recs = [r for r in self.feed.rec_of.get(i, ()) if r["ref"]] if i is not None else []
+        for rec in recs:
             if (GS.contained(GS.cnorm(e["text"]), GS.cnorm(rec["ref"].get("jp") or "")) >= FIND_IN
-                    and self.same_speaker(ln.key, rec["ref"]["key"])):
+                    and self.same_speaker(ln.key, rec["ref"]["key"]) and self.rep(rec["ref"]["key"]) != exclude):
                 return {**out, "layer": SIB, "sibling": rec["ref"]["key"], "sibling_via": "同一段字"}
-            return {**out, "layer": L_OTHER, "claimed": rec["ref"]["key"], "claimed_jp": rec["ref"].get("jp")}
+        if recs:
+            return {**out, "layer": L_OTHER, "claimed": recs[0]["ref"]["key"], "claimed_jp": recs[0]["ref"].get("jp")}
         if other:          # 喂了没认上、或根本没喂，事件却被选项层画成了别的行
             return {**out, "layer": L_OTHER, "claimed": other[0]["key"], "claimed_jp": other[0].get("jp"),
                     "via": f"{other[0]['group']}/{other[0]['layer']}"}
@@ -797,51 +912,140 @@ class Detector:
     def run(self) -> dict:
         seq, drawn = self.lines, self.drawn
         self.pos = {ln.key: k for k, ln in enumerate(seq)}
-        out_pos = [k for k, ln in enumerate(seq) if ln.key in drawn]
-        texts = self.ad.texts
-        shown = sorted((it["start_us"] / 1e6, it["end_us"] / 1e6, self.rep(it["key"]))
-                       for its in drawn.values() for it in its)
-        rows = []
-        for ln in seq:
-            g = self.ad.group(ln)
-            r = {"key": ln.key, "text": ln.text, "kind": ln.kind, "status": ln.status, "role": ln.role, "group": g,
-                 "class": evalkit.triviality(ln.text), "t": ln.t}
-            if ln.key in drawn:
-                r["cat"] = OUT
-                r["fill"] = all(it.get("fill") for it in drawn[ln.key])
-                rows.append(r)
-                continue
-            lo, hi = self.window(ln, out_pos, seq, drawn)
-            r["window"] = [lo, hi]
-            if self.ad.output_windows and (lo is not None or hi is not None):
-                # 窗由输出夹出（naninovel）：读数、定位都在这个窗里找；行的时刻记窗的起点
-                ln.windows = [(lo if lo is not None else hi, hi if hi is not None else lo)]
-                r["t"] = ln.t = ln.windows[0][0]
-            sib = sibling(ln.text, lo, hi, shown, texts, lambda k: self.same_speaker(ln.key, k))
-            if sib:
-                rows.append({**r, "cat": SIB, "sibling": sib[0], "sibling_via": "整行相似"})
-                continue
-            rd = self.read(ln)
-            if g not in self.vis.groups:
-                rows.append({**r, "cat": OFF, "read": rd[0]})
-                continue
-            if rd[0] is None:
-                # 漏报分层要的两个字段：认领了却没撑住；最好的部分读数（只对能搜的行算）
-                extra = {"claimed_unsupported": True} if ln.key in self.claim_recs else {}
-                if rd[2] not in (GA.OBS_SHORT, NAME_LIKE):
-                    extra["partial"] = self.obs.partial(ln.texts, ln.windows, self.ad.others)
-                rows.append({**r, "cat": UNREAD, **({"why": rd[2]} if rd[2] else {}), **extra})
-                continue
-            d = self.diagnose(ln)
-            if d["layer"] == SIB:
-                rows.append({**r, **d, "cat": SIB, "read": rd[0]})
-            else:
-                rows.append({**r, **d, "cat": MISS, "read": rd[0], **({"read_t": rd[1]} if rd[1] is not None else {})})
+        self.out_pos = [k for k, ln in enumerate(seq) if ln.key in drawn]
+        self.shown = sorted((it["start_us"] / 1e6, it["end_us"] / 1e6, self.rep(it["key"]))
+                            for its in drawn.values() for it in its)
+        self.line_of = {ln.key: ln for ln in seq}
+        rows = [self.classify(ln) for ln in seq]
+        self.resolve_pairs(rows)
         # `provenance` 管分母（`same_ref` 比它）；`code` 管尺和被量的匹配器是不是同一版代码（跨臂报表另比）
         return {"matched": str(self.path), "lang": self.lang, "visible": sorted(self.vis.groups), "fill_visible": self.vis.fill,
                 "adapter": self.ad.name, "provenance": self.ad.provenance,
                 "code": {"detector": PV.code_fp(CODE_FP_FILES), "matcher": self.m["provenance"].get("code_fp")},
                 "rows": rows, "invariants": self.invariants(rows)}
+
+    def classify(self, ln: Line, exclude: str | None = None) -> dict:
+        """一行落类（`run` 先设好 `shown`、`out_pos`、`line_of`）。`exclude`：不当成这一行"另一版本"的那一行——成对的两版判成两句都上过屏
+        （或分不出）时，借配对伙伴得来的"另一版本已输出"不成立，`resolve_pairs` 排除伙伴重落一次。"""
+        seq, drawn, texts = self.lines, self.drawn, self.ad.texts
+        g = self.ad.group(ln)
+        r = {"key": ln.key, "text": ln.text, "kind": ln.kind, "status": ln.status, "role": ln.role, "group": g,
+             "class": evalkit.triviality(ln.text), "t": ln.t}
+        if ln.key in drawn:
+            r["cat"] = OUT
+            r["fill"] = all(it.get("fill") for it in drawn[ln.key])
+            return r
+        lo, hi = self.window(ln, self.out_pos, seq, drawn)
+        r["window"] = [lo, hi]
+        if self.ad.output_windows and (lo is not None or hi is not None):
+            # 窗由输出夹出（naninovel）：读数、定位都在这个窗里找；行的时刻记窗的起点
+            ln.windows = [(lo if lo is not None else hi, hi if hi is not None else lo)]
+            r["t"] = ln.t = ln.windows[0][0]
+        sib = sibling(ln.text, lo, hi, self.shown, texts, lambda k: k != exclude and self.same_speaker(ln.key, k))
+        if sib:
+            row = {**r, "cat": SIB, "sibling": sib[0], "sibling_via": "整行相似"}
+            if ln.key in self.pair_keys:    # 成对的候选另收自己的读数：整行相似借的是另一版的时段，二选一要独立的证据
+                row.update(self.own_read(ln))
+            return row
+        rd = self.read(ln)
+        if g not in self.vis.groups:
+            return {**r, "cat": OFF, "read": rd[0]}
+        if rd[0] is None:
+            # 漏报分层要的两个字段：认领了却没撑住；最好的部分读数（只对能搜的行算）
+            extra = {"claimed_unsupported": True} if ln.key in self.claim_recs else {}
+            if rd[2] not in (GA.OBS_SHORT, NAME_LIKE):
+                extra["partial"] = self.obs.partial(ln.texts, ln.windows, self.ad.others)
+            return {**r, "cat": UNREAD, **({"why": rd[2]} if rd[2] else {}), **extra}
+        d = self.diagnose(ln, exclude)
+        own = self.own_read(ln, rd) if ln.key in self.pair_keys else {"read": rd[0]}
+        if d["layer"] == SIB:
+            return {**r, **d, "cat": SIB, **own}
+        return {**r, **d, "cat": MISS, **own, **({"read_t": rd[1]} if rd[1] is not None else {})}
+
+    def own_read(self, ln: Line, rd=None) -> dict:
+        """成对候选的读数字段（`resolve_pairs` 的证据）：`read`、搜到的时刻 `read_t`、撑得住它的那几次认领 `claim_spans`。"""
+        rd = rd if rd is not None else self.read(ln)
+        out = {"read": rd[0]} if rd[0] is not None else {}
+        if rd[1] is not None:
+            out["read_t"] = rd[1]
+        if rd[0] == "认领过":
+            out["claim_spans"] = self.supported_claims(ln)
+        return out
+
+    def own_spans(self, r: dict) -> list[tuple[float, float]]:
+        """这一行**自己**在录像里的读数落在哪几段（秒）：非填位的条目（画出来的、没画的都算）、撑得住它的那几次认领（逐条看支撑，
+        `supported_claims`）、搜到读数的那一帧，"漏"再加定位到的事件。借来的不算：填位条目的时段是邻近锚点给的，
+        "另一版本已输出"的时段和定位到的事件都是那一版的。没读到的行是空表。"""
+        if r["cat"] in (UNREAD, OFF, PAIRED):
+            return []
+        sp = [(it["start_us"] / 1e6, it["end_us"] / 1e6) for it in self.items_of.get(r["key"], ()) if not it.get("fill")]
+        sp += [tuple(x) for x in r.get("claim_spans") or ()]
+        if "read_t" in r:
+            sp.append((r["read_t"], r["read_t"]))
+        if r["cat"] == MISS and (e := self._ev.get(r.get("event"))) is not None:
+            sp.append((e["t_start"] / 1e6, e["t_end"] / 1e6))
+        return sp
+
+    def resolve_pairs(self, rows: list[dict]) -> None:
+        """成对的两版（适配层的 `pairs`）按录像二选一，原地改 `rows`：对得上录像更好的那版照原来的类计、记 `pair`；
+        另一版改记 `PAIRED`（不进分母），原来的类记在 `was`（"漏"带定层）。
+
+        先看两版各自的读数（`own_spans`；"另一版本已输出"的成对候选在 `run` 里另搜了自己的读数）：两版都有、而且各有一段落在对方的读数之外的，
+        是两句都上过屏，不是成对：照原样计，记 `pair_refuted`。时段按 [起, 止) 算：对方画到 12 s，这一版 12.0 s、12.5 s 的一帧读数都在外面；
+        只有和对方那段真重叠的段两头各容一个采样间隔 `tol`（叠加调整过的起止和事件差一点），不重叠的没有同一次上屏的证据。
+        一版的读数全落在另一版的读数里的，是同一段字被两版都认了一遍，照下面的先后二选一。
+        "对得上"的先后：有自己读数的 > 没有的；同档里 已输出（非填位）> 已输出（填位）/ 另一版本已输出 > 漏（同是漏的按定位到的字盖住这一行多少，`cover`）
+        > 没读到（按部分读数 `partial`）。分不出先后的（两版都没读到、部分读数一样，多半都是 0）两版照计，记 `pair_undecided`：
+        没有证据就不替录像二选一（选项按钮配上说出口那句这类错配，两句都没读到时也不会扣掉一句）。
+        这两种两版照计的，一版的"另一版本已输出"借的正是配对伙伴时不成立（伙伴是另一句，不是它的另一版本）：排除伙伴重落一次（`classify`），
+        记 `unborrowed`；去留按重落前的读数定，不再回头改。
+        任一版是"匹配器决定不显示"的不动（它本来就不在分母里）。"""
+        def rank(r):
+            if r["cat"] == OUT:
+                return 3 if r.get("fill") else 4
+            if r["cat"] == SIB:
+                return 3
+            if r["cat"] == MISS:
+                return 2 + 0.99 * (r.get("cover") or 0.0)
+            return 1 + 0.99 * (r.get("partial") or 0.0)
+
+        tol = self.tol
+
+        def inside(a, b, c, d):
+            """段 (a, b) 在段 (c, d) 之内。时段按 [起, 止) 算（和叠画检查同一约定：首尾相接不算重叠）：一帧读数（a == b）落在
+            [c, d) 里才算（对方是一帧的，要同一帧）；有长度的段要和对方真重叠，才两头各容 `tol`。"""
+            if a == b:
+                return c <= a < d or a == c == d
+            return a < d and c < b and c - tol <= a and b <= d + tol
+
+        def outside(xs, ys):
+            """`xs` 里有一段不在 `ys` 任一段之内。"""
+            return any(not any(inside(a, b, c, d) for c, d in ys) for a, b in xs)
+
+        def unborrow(r, partner):
+            if r["cat"] == SIB and self.rep(r["sibling"]) == partner:
+                mark = {k: r[k] for k in ("pair_refuted", "pair_undecided") if k in r}
+                ln = self.line_of[r["key"]]
+                r.clear()
+                r.update(self.classify(ln, exclude=partner), **mark, unborrowed=partner)
+        at = {r["key"]: r for r in rows}
+        for a, b in self.ad.pairs:
+            ra, rb = at.get(a), at.get(b)
+            if ra is None or rb is None or OFF in (ra["cat"], rb["cat"]):
+                continue
+            sa, sb = self.own_spans(ra), self.own_spans(rb)
+            if sa and sb and outside(sa, sb) and outside(sb, sa):
+                ra["pair_refuted"], rb["pair_refuted"] = b, a
+                unborrow(ra, b), unborrow(rb, a)
+                continue
+            ka, kb = (bool(sa), rank(ra)), (bool(sb), rank(rb))
+            if ka == kb:
+                ra["pair_undecided"], rb["pair_undecided"] = b, a
+                unborrow(ra, b), unborrow(rb, a)
+                continue
+            keep, drop = (ra, rb) if ka > kb else (rb, ra)
+            keep["pair"] = drop["key"]
+            drop.update(was=drop["cat"] + (f"/{drop['layer']}" if drop["cat"] == MISS else ""), cat=PAIRED, pair=keep["key"])
 
     def invariants(self, rows: list[dict]) -> dict:
         ids = {e["id"] for e in self.doc["events"]}
@@ -913,11 +1117,13 @@ def same_ref(a: dict, b: dict) -> list[str]:
 
 
 def ruler(res: dict) -> dict:
-    """检测结果 -> 比臂的几栏（只数有内容 ≥3 字的行）：`md_den` 该出现 − 匹配器决定不显示、`md_cov` 已输出 + 另一版本已输出、
-    `md_miss` 漏（含定位弱）、`md_weak` 漏里定位弱的（丢在哪一层判不了，比臂时别把它的变化读成漏条变化）、`md_unread` 没读到、`md_fill` 已输出里的填位。"""
+    """检测结果 -> 比臂的几栏（只数有内容 ≥3 字的行）：`md_den` 该出现 − 匹配器决定不显示 − 成对的没播那版、`md_cov` 已输出 + 另一版本已输出、
+    `md_miss` 漏（含定位弱）、`md_weak` 漏里定位弱的（丢在哪一层判不了，比臂时别把它的变化读成漏条变化）、`md_unread` 没读到、`md_fill` 已输出里的填位、
+    `md_paired` 成对的没播那版（两臂的输出不同，二选一的结果可以不同）。"""
     rows = [x for x in res["rows"] if x["class"] == evalkit.CLASSES[2]]
     n = lambda c: sum(1 for x in rows if x["cat"] == c)  # noqa: E731
-    return {"md_den": len(rows) - n(OFF), "md_cov": n(OUT) + n(SIB), "md_miss": n(MISS), "md_unread": n(UNREAD),
+    return {"md_den": len(rows) - sum(map(n, NOT_DEN)), "md_cov": n(OUT) + n(SIB), "md_miss": n(MISS), "md_unread": n(UNREAD),
+            "md_paired": n(PAIRED),
             "md_weak": sum(1 for x in rows if x["cat"] == MISS and x.get("layer") == L_WEAK),
             "md_fill": sum(1 for x in rows if x["cat"] == OUT and x.get("fill"))}
 
@@ -935,11 +1141,18 @@ def summary(res: dict) -> None:
     for g in groups + ["合计"]:
         rs = [r for r in rows if r["class"] == C and (g == "合计" or r["group"] == g)]
         c = Counter(r["cat"] for r in rs)
-        den = len(rs) - c[OFF]
+        den = len(rs) - sum(c[k] for k in NOT_DEN)
         cov = f"{(c[OUT] + c[SIB]) / den:.1%}" if den else "—"
         print(f"  {g:<10}{len(rs):>8}" + "".join(f"{c[k]:>12}" for k in CATS)
               + f"{sum(1 for r in rs if r['cat'] == OUT and r.get('fill')):>10}{cov:>10}")
-    print("  覆盖 = (已输出 + 另一版本已输出) / (该出现 − 匹配器决定不显示)")
+    print("  覆盖 = (已输出 + 另一版本已输出) / (该出现 − 匹配器决定不显示 − 成对的没播那版)")
+    pr = [r for r in rows if r["cat"] == PAIRED]
+    refuted = sum(1 for r in rows if r.get("pair_refuted")) // 2
+    undecided = sum(1 for r in rows if r.get("pair_undecided")) // 2
+    if pr or refuted or undecided:
+        print(f"  成对的两版（绝区零两位主角各一版）按录像二选一：去掉 {len(pr)} 行（{C} {sum(1 for r in pr if r['class'] == C)}），"
+              "原来记的是 " + "、".join(f"{k} {v}" for k, v in Counter(r["was"] for r in pr).most_common())
+              + f"；两版各有读数、照计的 {refuted} 对；分不出先后、照计的 {undecided} 对")
     for cls in evalkit.CLASSES[:2]:
         c = Counter(r["cat"] for r in rows if r["class"] == cls)
         short = sum(1 for r in rows if r["class"] == cls and r.get("why") == GA.OBS_SHORT)
@@ -1002,7 +1215,15 @@ def compare(a: dict, b: dict) -> dict:
     print(f"\n两臂逐条（{C}）：A {a['matched']} -> B {b['matched']}")
     for (x, y), v in Counter((d["a"], d["b"]) for d in moved).most_common():
         print(f"  {x} -> {y}：{v}")
-    return {"moved": moved}
+    # 分母的排除集合两臂可以不同（成对二选一看各臂的输出和定位）：列出差异，覆盖的变化在两臂都计数的行上另报一遍
+    ex_a = {k for k, r in ra.items() if r["cat"] in NOT_DEN}
+    ex_b = {k for k, r in rb.items() if r["cat"] in NOT_DEN}
+    common = (set(ra) & set(rb)) - ex_a - ex_b
+    cov = lambda rr: sum(1 for k in common if rr[k]["cat"] in (OUT, SIB))  # noqa: E731
+    print(f"  分母排除集合：只在 A 排掉 {len(ex_a - ex_b)} 行，只在 B 排掉 {len(ex_b - ex_a)} 行；"
+          f"两臂都计数的 {len(common)} 行上覆盖 A {cov(ra)} -> B {cov(rb)}")
+    return {"moved": moved, "excluded_only_a": sorted(ex_a - ex_b), "excluded_only_b": sorted(ex_b - ex_a),
+            "common": {"n": len(common), "cov_a": cov(ra), "cov_b": cov(rb)}}
 
 
 def detect(path: Path, lang: str, show_=None, hide=None, pack: bool = True, span_ref: list[str] | None = None) -> dict:

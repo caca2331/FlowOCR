@@ -31,6 +31,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from flowocr.analyze import build_tracks as bt
+from flowocr.analyze import trackkf
+from flowocr.artifacts import obsio
 from flowocr.artifacts import tracksio
 from flowocr.extract import edge_refine
 from flowocr.extract import typewriter_fuse as TF
@@ -40,7 +42,8 @@ from flowocr.extract.refine_video import make_job
 
 CODE_FP_FILES = ("src/flowocr/analyze/refine_boundaries.py", "src/flowocr/extract/refine_video.py",
                  "src/flowocr/extract/typewriter_fuse.py",
-                 "src/flowocr/extract/edge_refine.py", "src/flowocr/artifacts/tracksio.py",
+                 "src/flowocr/extract/edge_refine.py", "src/flowocr/artifacts/tracksio.py", "src/flowocr/analyze/trackkf.py",
+                 "src/flowocr/artifacts/obsio.py",       # 挂观测时跳过补读行（`obsio.is_probe`）
                  # 吸附的目标点（`AuxClock.targets_us`）由它算——**它一变，回抠的数就变**
                  "src/flowocr/extract/framegrid.py")
 """回抠这一级的代码指纹覆盖哪些文件（口径同 build_tracks.code_fp，仓库相对路径）。"""
@@ -59,10 +62,12 @@ def obs_aux_clock(meta: dict) -> AuxClock:
 
 
 def refine_from_obs(jobs: list[dict], obs_path: Path, us_per_frame: float, frame_us: int,
-                    salvage_stale_end: bool = bt.REFINE_SALVAGE_END) -> dict:
+                    salvage_stale_end: bool = bt.REFINE_SALVAGE_END, last_of: dict[int, int] | None = None) -> dict:
     """两遍合一遍（flowocr.extract.edge_refine）：不开视频，从 obs 行的 `edge` 证据重建 `measure()` 的输出。
     段首行的 `on` 给首字那一侧、采样级全字之前最后一段的 `on` 给全字那一侧、run 末行的 `off` 给结尾。
-    `salvage_stale_end`：被回补作废、窗口却凑齐了的结尾证据照样认领（理由见认领处）。返回对账用的计数。"""
+    `salvage_stale_end`：被回补作废、窗口却凑齐了的结尾证据照样认领（理由见认领处）。
+    `last_of`：事件 id → 末票时刻，给终点不是"末票 + 一个间隔"的事件（停着一跳拆开的前段，终点夹到了后段首票）；
+    其余按终点 − `frame_us` 找末票。返回对账用的计数。"""
     if not jobs:
         return {}
     n_salvage = got_salvaged = 0
@@ -73,14 +78,23 @@ def refine_from_obs(jobs: list[dict], obs_path: Path, us_per_frame: float, frame
     prev_tol = int(1.5 * frame_us)
     by_last: dict[int, list[dict]] = defaultdict(list)
     for j in jobs:
-        by_last[j["run"]["t_end"] - frame_us].append(j)
+        by_last[(last_of or {}).get(j["run"].get("id"), j["run"]["t_end"] - frame_us)].append(j)
     n_on = n_off = 0
     # 证据行和 run 的配法：**同一行 + x 重叠过半**（`edge_refine.overlap_match`），不是 ocr_points 那个"左沿差不到 1.5 个字高"——
     # det 把一行切成两个框时（gi-s2 `ハツ。` + `もしオレが…`），宽框那条链的证据窗才是全字那一侧的，
     # 它的左沿离 run 左沿 100 px，按左沿判被拒、只剩窄框那条早了 48 帧的证据（2026-09-16）。
     # 同一时刻多条都配上：取 x 重叠最大的；全字那一侧再在所有候选里取模板最晚（hi 最大）的
     with open(obs_path, encoding="utf-8") as f:
-        clock = obs_aux_clock(json.loads(next(f))["_meta"])
+        meta = json.loads(next(f))["_meta"]
+        clock = obs_aux_clock(meta)
+        wh = (meta.get("width"), meta.get("height"))
+
+        def seen(r: dict, k: int) -> list[float]:
+            """run 第 k 个轨迹点看得见的部分（`tracksio.visible`：轨迹点可以是伸出画面、伸出横滚条带的整句虚框），没有轨迹取 `box`：
+            证据行的框是读数框，拿它和虚框比重叠会配丢、会认领条带外的证据。整个看不见时退回 `box`。"""
+            if not r.get("boxes"):
+                return r["box"]
+            return tracksio.visible(r, r["boxes"][k][1], wh if all(wh) else None) or r["box"]
         for line in f:
             if '"edge"' not in line:
                 continue
@@ -95,7 +109,7 @@ def refine_from_obs(jobs: list[dict], obs_path: Path, us_per_frame: float, frame
                     # 最后一两个字在 90% 那一票之后才打完，全字那一侧的证据在那一段上）
                     # 移动的 run（有 boxes 轨迹）拿起点那一帧的框配；起点前一个采样点起的段也收（打字机第一票
                     # 被 build_tracks 单独切成一条时，段首证据挂在那一票上），段的窗要盖到 run 起点才算
-                    ov = edge_refine.overlap_match(box, run["boxes"][0][1] if run.get("boxes") else run["box"])
+                    ov = edge_refine.overlap_match(box, seen(run, 0))
                     if ov and run["t_start"] - prev_tol <= t <= (tfs if tfs is not None else run["t_start"]) + prev_tol \
                             and (t >= run["t_start"]
                                  or ev["on"]["hi"] >= run["t_start"] - us_per_frame):
@@ -114,8 +128,7 @@ def refine_from_obs(jobs: list[dict], obs_path: Path, us_per_frame: float, frame
                 n_salvage += salvage
                 use = dict(off, stale=False) if salvage else off
                 for j in by_last.get(t, []):
-                    rb_ = j["run"]["boxes"][-1][1] if j["run"].get("boxes") else j["run"]["box"]
-                    ov = edge_refine.overlap_match(box, rb_)
+                    ov = edge_refine.overlap_match(box, seen(j["run"], -1))
                     if ov and ov > j.get("ev_off_ov", 0.0):
                         j["ev_off"], j["ev_off_ov"] = use, ov
                         j["off_box"] = box             # 最后一次观测的真实框（末段在动的门用，`moving_at_end`）
@@ -149,7 +162,7 @@ def refine_from_obs(jobs: list[dict], obs_path: Path, us_per_frame: float, frame
     return out
 
 MOVING_END_SHIFT = 0.5
-"""末段在动的门（defaults.md 1.65）：最后一步每个采样间隔平移超过这么多个字高，结尾窗给的、比采样级早的终点就不认。
+"""末段在动的门（defaults-log.md 1.65）：最后一步每个采样间隔平移超过这么多个字高，结尾窗给的、比采样级早的终点就不认。
 贴屏边也按它判：框的一条边离画面边缘不到这么多个字高，就算被屏边裁住。"""
 
 
@@ -186,6 +199,17 @@ def moving_at_end(run: dict, frame_us: int, last_box: list | None = None, frame_
     return max(shifts) / steps > edge
 
 
+def entering_clipped(run: dict, frame_size: tuple | None) -> bool:
+    """轨迹的首点是伸出画面的整句虚框（`build_tracks --link-marquee` 写的，text-fx 计划 D1）：字是从画面外滑进来的，
+    开头那几次读数只露出一截。回抠在首个观测框里量的"全字出现"量的是那一截什么时候画全，不是整句什么时候全露出来，不认。
+    只有虚框会越出画面，开关关着时永远不成立。"""
+    pts = run.get("boxes") or []
+    if not pts or not frame_size:
+        return False
+    b = pts[0][1]
+    return b[0] < 0 or b[1] < 0 or b[2] > frame_size[0] or b[3] > frame_size[1]
+
+
 def apply(job: dict, v_ocr: float | None, v_cell: float | None) -> None:
     """全片解码完再调：首字外推要借全片的打字速度中位数（`v_cell` 来自各条的逐字格斜率），所以融合放在这里。"""
     if "measured" not in job:
@@ -211,6 +235,8 @@ def apply(job: dict, v_ocr: float | None, v_cell: float | None) -> None:
             return
     if est is not None:
         new_s, new_full = est["first"], est["full"]
+        if new_full is not None and entering_clipped(run, job.get("frame_size")):
+            new_full, est = None, dict(est, full_how="none")
     else:
         new_s, new_full = old_s, None
     # 自选范围的时间关闭段截断的那一端**不找自然边界**（ocr-regions 计划）：
@@ -265,7 +291,8 @@ def attach_ocr(jobs: list[dict], obs_path: Path) -> float | None:
             if k < 0 or ends_max[k] < t:
                 continue
             o = json.loads(line)
-            rows[t].append((t, o["box"], o["text"]))
+            if not obsio.is_probe(o):
+                rows[t].append((t, o["box"], o["text"]))
     ts_sorted = sorted(rows)
     for s, e, j in wins:
         a, b = bisect.bisect_left(ts_sorted, s), bisect.bisect_right(ts_sorted, e)
@@ -277,7 +304,7 @@ def attach_ocr(jobs: list[dict], obs_path: Path) -> float | None:
     return statistics.median(vs) if len(vs) >= TF.OCR_SLOPES_MIN else None
 
 DEFAULT_LABELS = "all"
-"""默认回抠哪些标签的区域：全部（defaults.md 1.65）。时刻是逐条量出来的事实，标题、选项、提示、UI 量到证据就该是帧级；
+"""默认回抠哪些标签的区域：全部（defaults-log.md 1.65）。时刻是逐条量出来的事实，标题、选项、提示、UI 量到证据就该是帧级；
 2026-10-24 以前只回抠下面两类，那是开视频回抠的年代按条目数付 seek 钱时留下的，现在结算只读 obs 里阶段 1 已经量好的证据。"""
 
 EFFECT_LABELS = frozenset({"subtitle", "dialogue-or-caption"})
@@ -337,10 +364,15 @@ def obs_evidence(obs_path: Path) -> tuple[dict, bool]:
 
 def refine_tracks(data: dict, *, fps: float, obs: Path | None, thr: float = 0.80,
                   labels: str = DEFAULT_LABELS, regions: str = "", window: tuple[int, int] | None = None,
-                  obs_code_fp: str = "", salvage_stale_end: bool = bt.REFINE_SALVAGE_END) -> dict:
+                  obs_code_fp: str = "", salvage_stale_end: bool = bt.REFINE_SALVAGE_END,
+                  track_keyframes: dict | None = None, seams: list | None = None) -> dict:
     """在 `data`（`tracksio.load` 读出的 tracks）上**就地**回抠：读 obs 里的在线证据 -> 结算三个时刻 ->
     整段文字效果 `text_effect` -> `boundary_refined` -> cue 首尾按成员重算。返回打印用的统计。
-    `build_tracks --refine auto` 在建轨末尾调它。`fps` 是参考帧率（`_meta.src_fps`，"一个源帧多长"的容差）。"""
+    `build_tracks --refine auto` 在建轨末尾调它。`fps` 是参考帧率（`_meta.src_fps`，"一个源帧多长"的容差）。
+    `track_keyframes`（`--track-keyframes`）：建轨时按轨迹几何外推好的进屏、出屏、起动、停下、拐弯（事件 id → `trackkf.run_keyframes`），
+    回抠结算之后写回（进屏、出屏盖过回抠的起止）；None = 关。
+    `seams`：建轨拆开"停着一跳"的段界（`build_tracks.seam_hops` 的参数），轨迹外推之后对齐；和外推一样在 cue 首尾重算之前做，
+    cue 只按回抠之前的快照刷新一次（刷新过一次再刷，配对的是改过的边界，会漏盖成员）。"""
     # **回抠之前把每个事件的首尾抄一份**：cue 的边界只跟着"当初生成它的那个成员边界"走，
     # 靠这份快照配对（tracksio.refresh_cue_bounds 的注释里写了为什么不能按 min/max 重算）。
     before = tracksio.event_times(data)
@@ -367,7 +399,8 @@ def refine_tracks(data: dict, *, fps: float, obs: Path | None, thr: float = 0.80
             for run in region["runs"]
             if not window or (run["t_start"] < window[1] and run["t_end"] > window[0])]
     v_ocr = attach_ocr(jobs, obs)
-    evidence = refine_from_obs(jobs, obs, us_per_frame, frame_us, salvage_stale_end)
+    evidence = refine_from_obs(jobs, obs, us_per_frame, frame_us, salvage_stale_end,
+                               last_of={s[0]: s[4] for s in seams} if seams else None)
     evidence["obs_code_fp"] = obs_code_fp   # 产这些证据的是哪一版代码（不是本工具的 code_fp）
     print(f"  [证据] obs 里 on {evidence.get('on_rows', 0)} 行 / off {evidence.get('off_rows', 0)} 行；"
           f"{evidence.get('jobs', 0)} 条 run 里段首证据 {evidence.get('jobs_with_on', 0)}、"
@@ -385,6 +418,8 @@ def refine_tracks(data: dict, *, fps: float, obs: Path | None, thr: float = 0.80
     v_cell = statistics.median(speeds) if speeds else None
     for j in jobs:
         apply(j, v_ocr, v_cell)
+    n_track = trackkf.apply(data, track_keyframes) if track_keyframes is not None else None
+    n_hop = (len(seams), *bt.seam_hops(data, seams, before)) if seams else None
     # n_runs 只数**真回抠成功**的（模板取失败、终点没观测到的不算）
     done = [j for j in jobs if j["refined"]]
     n_runs = len(done)
@@ -406,6 +441,8 @@ def refine_tracks(data: dict, *, fps: float, obs: Path | None, thr: float = 0.80
                                 "typewriter": "fuse", "code_fp": bt.code_fp(CODE_FP_FILES),
                                 "decoder": "obs", "evidence": evidence,
                                 "runs": n_runs, "moved": n_moved, "how": dict(how), "end_moving": n_moving_end,
+                                **({"track": n_track} if n_track is not None else {}),
+                                **({"hop": dict(zip(("seams", "measured", "set"), n_hop))} if n_hop else {}),
                                 # 起点/终点分开报，别再合成一个"平均移动"
                                 "mean_start_shift_s": round(mean_start, 4),
                                 "mean_end_shift_s": round(mean_end, 4)}
@@ -413,7 +450,7 @@ def refine_tracks(data: dict, *, fps: float, obs: Path | None, thr: float = 0.80
     # 起点口径（first / full）**不写进 JSON**，交给导出器投影——写回去就切不回来了
     tracksio.refresh_cue_bounds(data, before)
     return {"runs": n_runs, "moved": n_moved, "mean_start": mean_start, "mean_end": mean_end, "how": dict(how),
-            "end_moving": n_moving_end}
+            "end_moving": n_moving_end, "track": n_track, "hop": n_hop}
 
 
 def refine_code_changed(doc: dict) -> str | None:
@@ -436,6 +473,10 @@ def summary_lines(tag: str, st: dict, data: dict, fps: float) -> list[str]:
         out.append("   首字 / 全字 / 消失从哪来：" + "、".join(f"{k} {v}" for k, v in sorted(st["how"].items())))
     if st.get("end_moving"):
         out.append(f"   末段在动、终点留采样级（t_end_how = moving）：{st['end_moving']} 条")
+    if st.get("track") is not None:
+        out.append("   轨迹外推（--track-keyframes）：" + trackkf.summary(st["track"]))
+    if st.get("hop"):
+        out.append("   停着一跳的段界 %d 处，量到跳的时刻 %d 组、对齐改了 %d 个起止" % st["hop"])
     eff = data["text_effect"]
     if "verdict" in eff:
         out.append(f"   文字效果：**{eff['verdict']}** —— 每字生长 {eff['ms_per_char_median']} ms/char，"

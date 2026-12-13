@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用手册与快速上手
+    url: https://github.com/caca2331/FlowOCR/blob/main/docs/manual/README.md
+    about: 安装步骤、快速上手与完整功能说明
+  - name: 常见问题与排错
+    url: https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/faq.md
+    about: 常见报错、GPU/TensorRT 与字幕稿问题排查

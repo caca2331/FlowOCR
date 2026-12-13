@@ -1,0 +1,50 @@
+# 构建并部署 MkDocs Material 文档站到 GitHub Pages。
+# 当前仅保留 workflow_dispatch（手动触发），避免公开仓库尚未开启 GitHub Pages 时推 main 导致部署失败。
+# 准备正式托管时：
+#   1. 在仓库 Settings -> Pages -> Build and deployment -> Source 选择 "GitHub Actions"
+#   2. 取消下方 push 触发块的注释
+name: Docs
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - "mkdocs.yml"
+  #     - "docs/**"
+  #     - ".github/workflows/docs.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: 构建静态文档站
+        run: uvx --with "mkdocs<2" --with "mkdocs-material<10" mkdocs build --strict -d site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,11 +1,14 @@
 """从富信息 JSON **投影**出 SRT，外加叠加 ASS 共用的工具（时间、转义、量字宽、定字号）。
 
 契约（`output-format-plan（已归档）`）：**导出器不做任何判断。**
-切分（cue）、常驻 UI 的判定、并带的结果都已经写在 `-tracks.json` 里了，
-这里只是按 flag 取舍、按 cue 排版。所以回抠、并带、剔 UI 的产物自动一致——
+切分（cue）、常驻 UI 的判定、主轨挑选的结果都已经写在 `-tracks.json` 里了，
+这里只是按 flag 取舍、按 cue 排版。所以回抠、主轨挑选、剔 UI 的产物自动一致——
 audit-4 C6（`--srt-only` 绕过了输出过滤）在结构上不可能再发生。
 
     python -m flowocr.output.export out/gs-gi-s2/gi-s2-tracks.json            # 每条轨一份 SRT
+    python -m flowocr.output.export out/gs-gi-s2/gi-s2-tracks.json --main     # 只要主轨：gi-s2-main.srt
+
+建轨（阶段 2）只写 tracks.json，不写 SRT（owner 2026-12-04）：SRT 文件都从这里出；程序里要主轨的 cue 用 `tracksio.main_cues`，不必落文件。
 
 叠加字幕（把字压回原位）分两步：阶段 3 的字幕稿在 `flowocr.output.script`，阶段 4 的特效在 `flowocr.typeset`，
 入口是 `render` 的预设（`script`，以及两步连跑的 `default` / `default_all` / `dev`；script-fx 计划）。
@@ -59,17 +62,24 @@ def ink_dy(font: str, widths: dict | None = None) -> float:
 
 METRIC_REF = "Hdgy"
 """表里没有的字体（阶段 4 的 `latin_font`）现量行高和竖直偏移用的串：大写、升部、降部都有，墨迹高约是一行拉丁字的高。"""
+FONT_LATIN = "Barlow Condensed"
+"""阶段 4 竖排列排成横排时默认的拉丁字体（`typeset.Look.latin_font`）：窄体，同一句比微软雅黑少折行（defaults §1.87）。
+字体文件随包在 `FONTS_BUNDLED`（SIL OFL 1.1，许可在 `LICENSES/`），不靠系统装没装。"""
+FONTS_BUNDLED = Path(__file__).resolve().parents[1] / "fonts"
+"""随包分发的字体目录（`flowocr/fonts/`，只有 `FONT_LATIN` 的 Regular）：没设 `FONTS_ENV` 时交给 libass 的就是它。"""
 FONTS_ENV = "FLOWOCR_FONTS"
-"""放额外字体文件的目录（环境变量）：设了就交给 libass（`subtitles` 滤镜的 `fontsdir`），量字宽和阶段 5 烧字幕都用它。
+"""放额外字体文件的目录（环境变量）：设了就交给 libass（`subtitles` 滤镜的 `fontsdir`）**代替**随包的 `FONTS_BUNDLED`，量字宽和阶段 5 烧字幕都用它
+（libass 只收一个字体目录：要用默认的拉丁字体又要设它，就把随包的字体文件也放进那个目录）。
 有的 ffmpeg 构建里 libass 走 fontconfig，只看 `C:\\Windows\\Fonts`：装在用户字体目录里的、变体字体的命名实例（`Bahnschrift Condensed`）都找不到，
-会静默换成替身。不设时和以前一样。"""
+会静默换成替身。"""
 
 
 def fonts_dir() -> str | None:
-    """`FONTS_ENV` 指的目录（存在才算；指了却不存在报错，免得静默换替身）。"""
+    """交给 libass 的字体目录：`FONTS_ENV` 指的目录（存在才算；指了却不存在报错，免得静默换替身），没设是随包的 `FONTS_BUNDLED`
+    （目录不在、或路径里有滤镜参数写不进的单引号时是 `None`，只用系统字体，阶段 4 会提示拉丁字体找不到）。"""
     d = os.environ.get(FONTS_ENV, "").strip()
     if not d:
-        return None
+        return str(FONTS_BUNDLED) if FONTS_BUNDLED.is_dir() and "'" not in str(FONTS_BUNDLED) else None
     p = Path(d).expanduser()
     if not p.is_dir():
         raise SystemExit(f"{FONTS_ENV}={d} 不是目录")
@@ -77,7 +87,7 @@ def fonts_dir() -> str | None:
 
 
 def sub_filter(name: str) -> str:
-    """烧 / 渲 ASS 的 `subtitles` 滤镜（`name` 是 cwd 下的文件名）；设了 `FONTS_ENV` 就加 `fontsdir`
+    """烧 / 渲 ASS 的 `subtitles` 滤镜（`name` 是 cwd 下的文件名）；有字体目录（`fonts_dir`）就加 `fontsdir`
     （滤镜参数里盘符的冒号要转义，引号包住空格）。"""
     d = fonts_dir()
     if d is None:
@@ -214,18 +224,21 @@ def fit_size(text: str, font: str, box_w: float, box_h: float,
     return max(FIT_MIN_SIZE, int(min(by_h, by_w)))
 
 
-def start_cs(us: int) -> int:
-    """事件起点写进 ASS 的厘秒数（向上取整，`ass_time`）：同一条里晚出现的元素按两条起点**写出来的**差平移 `\\move` 的时刻。"""
-    return max(-(-us // 10_000), 0)
+def ass_cs(us: int) -> int:
+    """一个时刻写进 ASS 的厘秒数：起点、终点一律**向下取整**（负数记 0）。
+
+    产物里的起止都是某一帧的帧首时刻，libass 在 `Start ≤ t < End` 时画（`t` 是帧时刻）。写出去的厘秒只要不晚于这一帧、
+    又晚于上一帧，就从同一帧起画、在同一帧停：帧长超过 10 ms（低于 100 fps）时向下取整总满足；向上取整则会越过帧首、晚 1 帧（issue #1）。
+    起止同一个口径，前一条的终点和后一条的起点是同一时刻时写成同一个厘秒，`End` 不含，不重叠也不空出。
+    同一条里晚出现的元素按两条起点**写出来的**厘秒之差平移 `\\move` 的时刻，也取它。"""
+    return max(us, 0) // 10_000
 
 
-def ass_time(us: int, up: bool) -> str:
-    """µs → `H:MM:SS.cc`。ASS 只到厘秒：**起点向上取整、终点向下取整**，
-    免得两条相邻事件重叠出一个假的"同屏"（`output-format-plan（已归档）`）。"""
-    cs = start_cs(us) if up else max(us // 10_000, 0)
-    h, cs = divmod(cs, 360_000)
-    m, cs = divmod(cs, 6_000)
-    s, cs = divmod(cs, 100)
+def ass_time(us: int) -> str:
+    """µs → `H:MM:SS.cc`，厘秒取 `ass_cs`。"""
+    rest, cs = divmod(ass_cs(us), 100)
+    rest, s = divmod(rest, 60)
+    h, m = divmod(rest, 60)
     return f"{h:d}:{m:02d}:{s:02d}.{cs:02d}"
 
 
@@ -234,43 +247,19 @@ def ass_text(s: str) -> str:
     return s.replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
-def cue_start(doc: dict, cue: dict, evs: list[dict], start: str) -> int:
-    """这条 cue 用哪个起点。**这是投影，不是产物里的状态**（第二轮复审）：
-
-    `full`（"整条打完"）= 各成员 `t_full` 的**最大值**，夹在 cue 里。
-    逐行各算各的是错的：一条字幕里说话人名短、打完得早，台词长、打完得晚，
-    取最早那行会把起点拉回"首字出现"——整片实测起点误差 0.100 s 退回 0.400 s。
-
-    ⚠ **算完不许写回 `cue["t_start"]`**：写回去之后那个值就不再等于任何事件的
-    首字时间，下一次想切回 `first` 就配不上、**回不去了**。
-    两个起点口径必须都能从同一份 JSON 投影出来。
-    """
-    lo, hi = cue["t_start"], cue["t_end"]
-    if start != "full":
-        return lo
-    fulls = [e["t_full"] for e in evs if e.get("t_full") is not None]
-    return max(lo, min(max(fulls), hi - 1)) if fulls else lo
-
-
 def export_srt(doc: dict, outdir: Path, only: str = "",
                suffix: str = "", start: str = "first") -> list[tuple[str, int]]:
-    """每条轨一份 SRT。**和 `build_tracks` 写出来的应当逐字节相同**——
-    两边都是"同一份 cue 表 + 同一份 ui_lines"的投影。
+    """每条轨一份 SRT，文件名是轨的 `srt` 字段（相对 `outdir`）。建轨不写 SRT（owner 2026-12-04），要文件就从这里出；
+    内容是 `tracksio.track_blocks` 的投影，和在内存里取的 `tracksio.track_cues` 逐条相同。
 
-    `start="full"` 只改这次导出的起点口径，**不改 JSON**（见 `cue_start`）。
+    `start="full"` 只改这次导出的起点口径，**不改 JSON**（见 `tracksio.cue_start`）。
     """
     out = []
     for tr in doc["tracks"]:
         if only and tr["id"] != only:
             continue
-        blocks = []
-        for cue in tr["cues"]:
-            evs = tracksio.cue_lines(doc, tr, cue)
-            if evs:
-                blocks.append((cue_start(doc, cue, evs, start), cue["t_end"],
-                               [e["text"] for e in evs]))
         name = tr["srt"][:-4] + suffix + ".srt" if suffix else tr["srt"]
-        n = srtio.write_srt_blocks(outdir / name, blocks)
+        n = srtio.write_srt_blocks(outdir / name, tracksio.track_blocks(doc, tr, start))   # 区域轨在 `<tag>-regions/` 子目录里，写的时候建
         out.append((name, n))
     return out
 
@@ -279,16 +268,28 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="从 -tracks.json 导出每条轨的 SRT（叠加 ASS 走 flowocr.output.render）")
     ap.add_argument("tracks")
     ap.add_argument("--outdir", default="", help="默认写在 tracks.json 旁边")
-    ap.add_argument("--track", default="", help="只导某一条轨")
+    pick = ap.add_mutually_exclusive_group()
+    pick.add_argument("--track", default="", help="只导某一条轨（轨的 id：r00 / main / np / g-<组>）")
+    pick.add_argument("--main", action="store_true",
+                      help="只导主轨（provenance 指定的那条，写 `<tag>-main.srt`）；没有主轨时报错退出")
     ap.add_argument("--start", choices=("first", "full"), default="first",
-                    help="cue 起点口径：first = 首字出现（默认，和建轨写的 SRT 相同）；full = 全字出现（贴合以稳定态计时的工具），"
+                    help="cue 起点口径：first = 首字出现（默认）；full = 全字出现（贴合以稳定态计时的工具），"
                          "文件名加 -full、不覆盖默认那份。起点口径只在导出时投影，不改 tracks.json")
     a = ap.parse_args(argv)
     src = Path(a.tracks)
     doc = tracksio.load(src)
+    only = a.track
+    if a.main:
+        tr = tracksio.main_track(doc)
+        if tr is None:
+            raise SystemExit(f"{src} 没有主轨（provenance.main_track 为空）")
+        only = tr["id"]
     outdir = Path(a.outdir) if a.outdir else src.parent
     outdir.mkdir(parents=True, exist_ok=True)
-    for name, n in export_srt(doc, outdir, a.track, suffix="-full" if a.start == "full" else "", start=a.start):
+    got = export_srt(doc, outdir, only, suffix="-full" if a.start == "full" else "", start=a.start)
+    if only and not got:
+        raise SystemExit(f"没有这条轨：{only}（有的是 {[t['id'] for t in doc['tracks']]}）")
+    for name, n in got:
         print(f"{name}  {n} 条 cue")
     return 0
 

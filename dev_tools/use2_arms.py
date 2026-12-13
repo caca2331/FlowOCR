@@ -1,4 +1,4 @@
-"""用途 2 的多臂对照（h-ratio 计划）：每条臂 × 每段素材 -> build_tracks -> scriptmatch（默认 --feed nonoise）+ game_align（主轨，参考）。
+"""用途 2 的多臂对照（h-ratio 计划）：每条臂 × 每段素材 -> build_tracks -> scriptmatch（默认喂法）+ game_align（主轨，参考）。
 在数据根里跑子进程；代码是这份 checkout 的 src（槽里跑就是槽里的代码）。每条结果追加进 <out>/results.jsonl。
 
     python dev_tools/use2_arms.py <out> <臂名=build_tracks 参数>... [--tags a,b 或 tag@obs 路径] [--jobs 4]

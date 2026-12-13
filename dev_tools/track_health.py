@@ -14,7 +14,9 @@
 * **常驻短行占比** —— 最常见的那个 ≤6 字独立行占了多少条 cue。
   `Auto` 在 input3 的主轨里占 97%（见 `build_tracks.drop_persistent_ui`）。
 
-用法：python dev_tools/track_health.py 轨.srt [轨.srt ...] [--hours 9.2]
+用法：python dev_tools/track_health.py <轨.srt | x-tracks.json> [...] [--hours 9.2]
+
+给 `-tracks.json` 时体检它的主轨（`tracksio.main_cues`，就是 `flowocr-export --main` 会写出的那些 cue；建轨不写 SRT）。
 """
 from __future__ import annotations
 
@@ -25,13 +27,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 正式包（没装 flowocr 的 venv 里也能跑）
-from flowocr.artifacts import srtio  # noqa: E402
+from flowocr.artifacts import srtio, tracksio  # noqa: E402
 
 DUP_GAP_S = 0.6          # 两条之间的空隙小于这么多秒才算"相接"
 
 
+def read_cues(path: str | Path) -> list[srtio.Cue]:
+    """SRT 照读；`-tracks.json` 取主轨在内存里的投影（没有主轨就报错退出）。都按时间排。"""
+    if str(path).endswith("-tracks.json"):
+        return sorted(tracksio.main_cues(tracksio.load(Path(path)), str(path)), key=lambda c: (c.start, c.end))
+    return srtio.read_srt(path, sort=True)
+
+
 def health(path: str | Path, hours: float | None = None) -> dict:
-    cues = srtio.read_srt(path, sort=True)
+    cues = read_cues(path)
     n = len(cues)
     if n == 0:
         return {"path": str(path), "n": 0}
@@ -40,7 +49,7 @@ def health(path: str | Path, hours: float | None = None) -> dict:
     short: Counter[str] = Counter()
     for c in cues:
         short.update({l.strip() for l in c.lines if 0 < len(l.strip()) <= 6})
-    top = short.most_common(1)[0] if short else ("", 0)
+    top = min(short.items(), key=lambda kv: (-kv[1], kv[0])) if short else ("", 0)   # 同票按文本取，日志不随集合的迭代顺序变
     span = (cues[-1].end - cues[0].start) / 3600
     return {"path": str(path), "n": n,
             "per_h": n / (hours if hours else max(span, 1e-9)),
@@ -57,7 +66,7 @@ UI_SHARE = 0.5
 为什么不 import：`track_health` 是"只看产物"的轻量工具，为一个常量拖进 `build_tracks`
 （它带 numpy / SequenceMatcher 一串）不划算（2026-09-19 复审第 4 条）。
 ⚠ 真正稳的做法是**从产物的 provenance 里读那一趟实际用的 `--ui-share`**——
-但这个工具的入参是 SRT、看不到 `tracks.json`，要改得先改入参。记在 ui-gate 计划 §11.4。"""
+但入参是 SRT 时看不到 `tracks.json`；给 tracks.json 时可以读，还没改。记在 ui-gate 计划 §11.4。"""
 UI_NEAR = 0.40
 """报警的门，**故意比剔除的门低**：落在 [UI_NEAR, UI_SHARE) 的短行是最坏的一档——
 剔除够不着它，它却已经混进正文里了（见 main 里那段注释）。

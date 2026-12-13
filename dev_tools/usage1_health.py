@@ -16,8 +16,8 @@ bbox 要准（拿来排版）、多块同屏时要有阅读顺序、块在存续
 * **同屏重叠**：两块的框相交，overlay 会互相压住。
 * **阅读顺序**：同屏块按 (y, x) 排序时，有多少对块的 y 区间互相重叠——
   那些对的先后是**没有定义**的（并排的两块），要由上层决定。
-* **JSON vs SRT**：常驻 UI 剔除只作用在**写 SRT** 那一步，`tracks.json` 的 runs
-  是未过滤的（读代码确认：`write_srt()` 里过滤，JSON 直接从 `rs` 出）。
+* **JSON vs SRT**：常驻 UI 剔除只作用在**投影成 SRT** 那一步（`tracksio.cue_lines`，导出和匹配器的喂入都走它），
+  `tracks.json` 的事件是未过滤的（只打标）。
   所以**用途 1 的产物是 JSON**——带 bbox、没被用途 2 的规则筛过；
   "逐区域 SRT 是完整文字产物"这个理解不成立（methodology-audit-4 报告 C6）。
   这里把两边的数并排打出来，供对照。
@@ -39,7 +39,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 正式包（没装 flowocr 的 venv 里也能跑）
 from flowocr.artifacts import tracksio  # noqa: E402
 from flowocr.artifacts import evalkit  # noqa: E402
-from flowocr.artifacts import srtio  # noqa: E402
 
 JITTER_HI = 0.5
 """抖动超过这么多倍字高就算"框跟不住文字"。"""
@@ -121,7 +120,7 @@ def main() -> int:
     if a.obs:
         rows = [json.loads(l) for l in Path(a.obs).read_text(encoding="utf-8").splitlines()
                 if l.strip()]
-        obs = [o for o in rows if "_meta" not in o]
+        obs = [o for o in rows if "_meta" not in o and not o.get("probe")]     # 补读行不是 det 框（obsio.is_probe）
         obs.sort(key=lambda o: o["t_us"])
         jit, moved = [], 0
         for _, b in runs:
@@ -168,7 +167,7 @@ def main() -> int:
           f"低于 0.5 的 {evalkit.denom(thin, len(dens))}"
           f" —— 低密度块的时间区间盖住了它不在屏幕上的时刻")
     # 可疑块：**只报分布，不下判断**。误识的小图标是这批素材里真实存在的一类
-    # （`F` / `D` / `O` 这种，nameplate.py 的 docstring 记过 `大`/`米`/`è`）。
+    # （`F` / `D` / `O` 这种；yuka 的名牌带上也见过误识的 `大`/`米`/`è`）。
     lowc = sum(1 for _, b in runs if b.get("conf", 1.0) < 0.6)
     tiny = sum(1 for _, b in runs if len(norm_txt(b["text"])) <= 1)
     print(f"**可疑块**：conf < 0.6 的 {evalkit.denom(lowc, len(runs))}；"
@@ -178,14 +177,11 @@ def main() -> int:
 
     # ---- JSON 和 SRT 是两个产物：过滤只作用在 SRT ----
     # 判据不在这里重写（`drop_persistent_ui` 是唯一实现）；这里只比**真实产物**。
-    tag = Path(a.tracks).name.removesuffix("-tracks.json")
-    srt_cues = 0
-    found = 0
-    for r in regs:
-        p = Path(a.tracks).parent / f"{tag}-region{r['index']:02d}-{r['label']}.srt"
-        if p.exists():
-            found += 1
-            srt_cues += srtio.count_cues(p)
+    # 区域轨导出成 SRT 时的条数（`tracksio.track_blocks`，和 `flowocr-export` 写的一样；建轨不写 SRT）
+    picked = {r["index"] for r in regs}
+    reg_tracks = [t for t in d["tracks"] if t["kind"] == "region" and t["region"] in picked]
+    srt_cues = sum(len(tracksio.track_blocks(d, t)) for t in reg_tracks)
+    found = len(reg_tracks)
     if found:
         print(f"\n**JSON 与 SRT 是两个产物**：JSON {len(runs)} 块（**不过滤**）"
               f" vs {found} 个区域 SRT 合计 {srt_cues} 条 cue（**过了常驻 UI 过滤**）。")

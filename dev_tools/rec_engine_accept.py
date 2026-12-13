@@ -49,6 +49,8 @@ def rows(p: Path) -> tuple[dict, dict]:
             if "_meta" in o:
                 meta = o["_meta"]
                 continue
+            if o.get("probe"):  # 补读行（`probe`，gap-bridge）不是 det 框、只当续接证据：不进框 / 文本的对账
+                continue
             out[(o["t_us"], tuple(o["box"]))] = o
     return meta, out
 

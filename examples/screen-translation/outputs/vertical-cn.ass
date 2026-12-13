@@ -1,0 +1,46 @@
+[Script Info]
+ScriptType: v4.00+
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+PlayResX: 1920
+PlayResY: 1080
+FlowOCR Script: 1
+FlowOCR Source: vertical flowocr-tracks/2 events-sha256:dc9d2db4888e
+FlowOCR Code: 081ffa6a4ce6
+FlowOCR Note: OCR 原文，全部区域轨
+FlowOCR Video: examples/screen-translation/vertical-clip.mp4
+FlowOCR Typeset: plate=src alpha=0x20 typewriter=on fade=on flow=auto
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Body,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Extra,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Name,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Title,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: PlainName,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: StrayName,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Choice,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Offmain,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Panel,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: UI,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Special,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Body.fo-fx,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H00101010,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Comment: 0,0:00:00.60,0:00:07.40,Body,scene/r00,0,0,0,fo-src|fo:ev=0 1;box=1694 143 1764 506|1574 143 1636 576;col;fit=src;plate;grp=label:misc;was=pos:1669 360|fs:69|an:5,{\an5\pos(1669,360)\fs69\bord5.5\fad(0,33)}今晚特辑\N星灯下的灯塔
+Dialogue: 0,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx|plate,{\an7\pos(1689,138)\p1\bord0\shad0\1c&H101010&\1a&H20&\fad(0,33)}m 0 0 l 80 0 80 373 0 373{\p0}
+Dialogue: 0,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx|plate,{\an7\pos(1569,138)\p1\bord0\shad0\1c&H101010&\1a&H20&\fad(0,33)}m 0 0 l 72 0 72 443 0 443{\p0}
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1729,167)\fs69\fad(0,33)}今
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1729,222)\fs69\fad(0,33)}晚
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1729,276)\fs69\fad(0,33)}特
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1729,330)\fs69\fad(0,33)}辑
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1605,167)\fs69\fad(0,33)}星
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1605,222)\fs69\fad(0,33)}灯
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1605,276)\fs69\fad(0,33)}下
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1605,330)\fs69\fad(0,33)}的
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1605,385)\fs69\fad(0,33)}灯
+Dialogue: 1,0:00:00.60,0:00:07.40,Body.fo-fx,scene/r00,0,0,0,fo-fx,{\an5\pos(1605,439)\fs69\fad(0,33)}塔
+Comment: 0,0:00:01.20,0:00:06.80,Body,scene/r02,0,0,0,fo-src|fo:ev=3;box=496 941 1392 993;fit=src;rows;plate;grp=label:misc;was=pos:944 965|fs:61|an:5,{\an5\pos(944,965)\fs61\bord5.1\fad(0,33)}海边的古老灯塔，静谧的夜晚开始了。
+Dialogue: 0,0:00:01.20,0:00:06.80,Body.fo-fx,scene/r02,0,0,0,fo-fx|plate,{\an7\pos(490,936)\p1\bord0\shad0\1c&H101010&\1a&H20&\fad(0,33)}m 0 0 l 908 0 908 62 0 62{\p0}
+Dialogue: 1,0:00:01.20,0:00:06.80,Body.fo-fx,scene/r02,0,0,0,fo-fx,{\an5\pos(944,964)\fs70\fad(0,33)}海边的古老灯塔，静谧的夜晚开始了。

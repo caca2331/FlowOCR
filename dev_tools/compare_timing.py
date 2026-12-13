@@ -16,12 +16,12 @@
 所以：汇总行永远打印"配上/无对应"；要做 A/B 就用 `--pair-report` 存一份配对结果，
 另一次跑加 `--common-with` 限定到两次都配上的那批，数字才可比。
 
-用法：
+用法（被量的轨先从 tracks.json 导出：`flowocr-export out/ja-dialogue/ja-dialogue-tracks.json --track r01`，建轨不写 SRT）：
     python dev_tools/compare_timing.py out/vsf/ja-dialogue-timings.srt \
-        out/ja-dialogue/ja-dialogue-region01-subtitle.srt --min-ref-dur 0.5 \
+        out/ja-dialogue/ja-dialogue-regions/ja-dialogue-region01-subtitle.srt --min-ref-dur 0.5 \
         --pair-report tmp/pair-before.json
     python dev_tools/compare_timing.py out/vsf/ja-dialogue-timings.srt \
-        out/ja-dialogue/ja-dialogue-region01-subtitle.srt \
+        out/ja-dialogue/ja-dialogue-regions/ja-dialogue-region01-subtitle.srt \
         --common-with tmp/pair-before.json
 """
 from __future__ import annotations

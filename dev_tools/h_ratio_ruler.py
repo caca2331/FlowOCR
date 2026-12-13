@@ -43,19 +43,20 @@ def main() -> None:
     tot = {name: Counter() for name in ARMS}
     per_tag = {}
     flips = []
+    cache: dict = {}                                     # 一套固定的臂：同一部片子的几批标注共用一次缝合
     for p in a.gt:
         doc = json.loads(Path(p).read_text(encoding="utf-8"))
         if a.split and doc.get("split") != a.split:
             continue
-        res = SP.score_doc(doc, {}, extra)
+        res = SP.score_doc(doc, {}, extra, cache=cache)
         for name in ARMS:
             tot[name].update(res[name])
             per_tag.setdefault(doc["tag"], {name: Counter() for name in ARMS})[name].update(res[name])
-        asg = SP._ASSIGN[doc["tag"]]
+        asg, runs = cache[doc["tag"]]
         for it in doc["items"]:
             if it["label"] not in ("same", "different"):
                 continue
-            v = SP.verdicts(asg, it)
+            v = SP.verdicts(asg, it, runs)                   # 和 score_doc 一样先重新锚定
             if v is None:
                 continue
             base = v["1.7/1.7"]

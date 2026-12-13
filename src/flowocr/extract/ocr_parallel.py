@@ -16,7 +16,8 @@ from __future__ import annotations
 from flowocr.extract import ocr_complete
 
 SUM_KEYS = ("advanced_us", "requested_us", "sampled_frames", "boxes", "rec_calls",
-            "rec_predict_calls", "reused_boxes", "dropped_dense", "dropped_tiny", "lost_rec", "cells_skipped")
+            "rec_predict_calls", "reused_boxes", "dropped_dense", "dropped_tiny", "lost_rec", "cells_skipped",
+            "probe_reads")
 """各段相加就是整体的计数。"""
 
 DICT_SUM_KEYS = ("reuse_v2", "reuse_v2_sec", "edge", "stage_sec", "rec_spec", "rec_vertical")
@@ -25,6 +26,25 @@ DICT_SUM_KEYS = ("reuse_v2", "reuse_v2_sec", "edge", "stage_sec", "rec_spec", "r
 DICT_MAX_KEYS = frozenset({"cache_peak", "aux_last_key"})
 """这些键**不是计数，是峰值 / 位置**：取各段的最大值，不然 `--reuse-cache-mb 8` 的三个 worker
 会被加成 21 MB（2026-09-17 审计时从产物里发现的口径错）；`aux_last_key` 是辅助流最后一帧的 `t_us`。"""
+
+SMALL_TEXT_SAME = frozenset({"mode", "rev", "thresholds", "grid", "hold_samples", "refresh_samples"})
+"""`_meta.small_text`（`finedet.FineDet.meta`）里各段相同的设定：取第一段的；其余数值逐键相加，嵌套的计数字典（按原因的触发、合并）递归相加。"""
+
+
+def merge_small_text(parts: list[dict]) -> dict:
+    """各段的 `_meta.small_text` → 整体的。`off` 时各段只有 `{"mode": "off"}`，原样取第一段。"""
+    out: dict = {}
+    for k in dict.fromkeys(k for d in parts for k in d):
+        vals = [d[k] for d in parts if k in d]
+        if k in SMALL_TEXT_SAME:
+            out[k] = vals[0]
+        elif all(isinstance(v, dict) for v in vals):
+            out[k] = merge_small_text(vals)
+        elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+            out[k] = round(sum(vals), 2) if any(isinstance(v, float) for v in vals) else sum(vals)
+        else:
+            out[k] = vals[0]
+    return out
 
 
 def strip_opts(argv: list[str], names: set[str]) -> list[str]:
@@ -67,8 +87,8 @@ def seam_problems(metas: list[dict], gap_has_frames=None) -> list[str]:
 
 CHILD_ARGS = ["--workers", "1", "--decode-shards", "0"]
 """`--workers N` 的子进程**追加**的参数（排在父进程 argv 之后，同名的后者生效）。
-解码分片和多 worker 互斥（`ocr_args.resolve_split`），可子进程只看得见 `--workers 1`、会按默认再开几路——
-`--workers 3` 就成了 6~9 个解码上下文（2026-09-24 审计）。所以由父进程显式关掉；它们在 SCHEDULING 里，不改复用判据。"""
+解码分片和多 worker 互斥（`ocr_args.resolve_split`），可子进程只看得见 `--workers 1`：父进程的 argv 里显式给了 `--decode-shards N`（单组默认不分片），
+原样传下去就会每个子进程再开 N 路，`--workers 3` 成了 6~9 个解码上下文（2026-09-24 审计）。所以由父进程显式关掉；它们在 SCHEDULING 里，不改复用判据。"""
 
 
 def merge_metas(metas: list[dict], base: dict, *, wall: float, cuts_sec: list[float],
@@ -98,6 +118,9 @@ def merge_metas(metas: list[dict], base: dict, *, wall: float, cuts_sec: list[fl
                         else sum(int(v) for v in vals))
             m[k] = {kk: agg(kk)
                     for kk in dict.fromkeys(kk for d in parts for kk in d if isinstance(d.get(kk), (int, float)))}
+    st_parts = [x["small_text"] for x in metas if isinstance(x.get("small_text"), dict)]
+    if st_parts:                                     # 小字补检的账（不汇总的话整体里只剩父进程那份 `{"mode": ...}`）
+        m["small_text"] = merge_small_text(st_parts)
     # 实际用了几个 worker：退回单进程时 run_ocr2 自己写 1，并行跑完由这里写段数——
     # 不写的话并行产物里这个键干脆没有，读的人分不出"三个 worker"和"旧产物"（2026-09-17）
     m["workers_effective"] = len(metas)
@@ -112,6 +135,12 @@ def merge_metas(metas: list[dict], base: dict, *, wall: float, cuts_sec: list[fl
     if effs:
         m["hwaccel_effective"] = (effs[0] if len(set(effs)) == 1
                                   else "mixed:" + ",".join(e or "soft" for e in effs))
+    # 为什么某段不是硬解 / 硬解怎么开起来的（试解回退、解码面超限重试、中途失败重跑）：父进程不试解，各段各试各的。
+    # 每段都有、且相同就记一份（同单进程的形状），否则按段列（没有的段记 None）
+    for key in ("hwaccel_blocked", "hwaccel_retry", "hwaccel_fallback"):
+        vals = [x.get(key) for x in metas]
+        if any(v is not None for v in vals):
+            m[key] = vals[0] if all(v == vals[0] for v in vals) else vals
     # 推理设备的生效值 / 用的模型文件同一个形状（2026-09-22 接手自查）：父进程不建模型、`base` 里没有，不抄就全丢。
     # `--device auto` 由各段各自解析（各自试推理），可能不一致——不一致时逐段列出来
     for key in ("device_resolved", "device_fallback", "device_effective", "models", "det_batch", "backend"):   # det_batch：auto 也是各段按设备解析的；backend：各段接同一个共享服务，照理相同，不同时照样逐段列

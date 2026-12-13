@@ -103,9 +103,9 @@ def redundant(a: str, b: str) -> bool:
     return a == b or (SequenceMatcher(None, a, b[:len(a)]).ratio() >= HEAD_SIM and len(a) <= len(b) + 2)
 
 
-def main_srt_cues(d: Path, doc: dict) -> list[srtio.Cue]:
-    name = doc["provenance"].get("main_srt") or ""
-    return srtio.read_srt(d / name) if name else []
+def main_cues(doc: dict) -> list[srtio.Cue]:
+    """主轨导出成 SRT 时的那些 cue（`tracksio.main_cues`，不落文件）；没有主轨是空表。"""
+    return tracksio.main_cues(doc) if tracksio.main_track(doc) else []
 
 
 def redund_pairs(cues: list[srtio.Cue]) -> list[tuple[srtio.Cue, srtio.Cue]]:
@@ -176,7 +176,7 @@ def measure(d: Path) -> dict | None:
         return None
     doc = tracksio.load(p)
     tr = tracksio.main_track(doc)
-    r = {"doc": doc, "cues": main_srt_cues(d, doc)}
+    r = {"doc": doc, "cues": main_cues(doc)}
     r["redund"] = redund_pairs(r["cues"])
     if tr is None:
         return r
@@ -273,9 +273,11 @@ OV_MARGIN_S = 0.5
 def ov_frames(d: Path, W: int, H: int, s: float, e: float):
     """把 `d/c-default.ass` 渲在黑底上，按 `OV_FPS` 逐帧给出灰度图（numpy，H/2 × W/2）。时间戳按原片：底片的 pts 挪到 `s`。"""
     import numpy as np
+
+    from flowocr.output import export
     w, h = W // OV_SCALE, H // OV_SCALE
     cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={OV_FPS}:d={e - s}",
-           "-vf", f"setpts=PTS+{s}/TB,ass=c-default.ass,scale={w}:{h},format=gray", "-f", "rawvideo", "-"]
+           "-vf", f"setpts=PTS+{s}/TB,{export.sub_filter('c-default.ass')},scale={w}:{h},format=gray", "-f", "rawvideo", "-"]
     proc = subprocess.Popen(cmd, cwd=d, stdout=subprocess.PIPE)
     n = w * h
     while True:

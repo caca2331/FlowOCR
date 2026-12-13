@@ -224,7 +224,8 @@ class ShardedSource:
     def __init__(self, video: str, *, lanes: list[str], blocks: Iterable[Block], stream: framesource.StreamInfo,
                  window: Window, width: int, height: int, pix: str = "nv12", hwaccel: str | None = None,
                  aux_remote=None, aux_clock: list[int] | None = None, aux_scale: float = 0.35, ahead: int | None = None,
-                 budget_mb: float = BUDGET_MB, packets: framesource.PacketIndex | None = None) -> None:
+                 budget_mb: float = BUDGET_MB, packets: framesource.PacketIndex | None = None,
+                 hw_threads: int | None = None) -> None:
         if not lanes or any(k not in ("hw", "sw") for k in lanes):
             raise ValueError(f"解码分片的路只认 hw / sw：{lanes}")
         if "hw" in lanes and not hwaccel:
@@ -234,6 +235,7 @@ class ShardedSource:
         self.video, self.lanes, self.stream, self.window = video, lanes, stream, window
         self.axis = stream.axis
         self.W, self.H, self.pix, self.hw = width, height, pix, hwaccel
+        self.hw_threads = hw_threads                     # 试解撞上解码面超限、减线程重试选中的数：只给硬解那几路
         self.aux_clock = aux_clock
         self.aux_remote, self.aux_scale = aux_remote, aux_scale
         self.ahead = max(1, ahead or len(lanes) + 1)
@@ -389,6 +391,7 @@ class ShardedSource:
                 src = framesource.FfmpegSource(
                     self.video, stream=self.stream, window=self.window, width=self.W, height=self.H, pix=self.pix,
                     hwaccel=self.hw if kind == "hw" else None, block=(lo, hi),
+                    hw_threads=self.hw_threads if kind == "hw" else None,
                     preroll_ticks=None if lo is None else 0, packets=self.packets,
                     aux=({"sink": b, "clock": self.aux_clock, "scale": self.aux_scale}
                          if self.aux_remote is not None else None))

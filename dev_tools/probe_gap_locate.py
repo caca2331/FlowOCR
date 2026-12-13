@@ -124,6 +124,8 @@ def band_boxes(obs_path: Path, times: list[float], a) -> tuple[dict, dict]:
             if '"t_us"' not in ln:
                 continue
             o = json.loads(ln)
+            if o.get("probe"):                     # 补读行不是 det 框（obsio.is_probe）
+                continue
             t = o["t_us"] / 1e6
             if t > hi:
                 break

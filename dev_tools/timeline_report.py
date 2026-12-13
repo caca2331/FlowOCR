@@ -168,10 +168,11 @@ def main() -> int:
            ("判决", decide), ("提交（不含等回抠）", commit), ("切裁剪 + 提交 rec", rec_sub)])
 
     det = R.kind("det")
+    det_fine = R.kind("det_fine")                   # --small-text 的细检：嵌在 det 区间里，先认领
     wf = R.kind("wait_frames")
     det_put = R.kind("det_put")
     print("\n归因链：")
-    split("主线程等 det 时，det 线程", w_det, [("在算 det", det), ("在等帧", wf), ("往队列放（满）", det_put)])
+    split("主线程等 det 时，det 线程", w_det, [("在算细检", det_fine), ("在算 det（粗检）", det), ("在等帧", wf), ("往队列放（满）", det_put)])
 
     pipe = R.kind("pipe_read", not_th="MainThread")
     to_bgr = R.kind("to_bgr", not_th="MainThread")

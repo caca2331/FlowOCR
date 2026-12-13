@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -68,7 +69,7 @@ def t_burn_encode() -> None:
 
     def plan(dur, quality, start=None, end=None, vmaf=True):
         calls.clear()
-        with patch.object(P, "video_of", lambda a, v: "v.mp4"), patch.object(P.platecolor, "duration", lambda v: dur), \
+        with patch.object(P, "video_of", lambda a, v: "v.mp4"), patch.object(P.timeaxis, "duration", lambda v: dur), \
                 patch.object(E, "src_size", lambda v: (1920, 1080)), patch.object(E, "src_fps", lambda v: Fraction(60)), \
                 patch.object(E, "resolve", lambda c, d: "hevc_nvenc"), patch.object(E, "has_vmaf", lambda: vmaf), \
                 patch.object(E, "search", lambda *a: calls.append(a) or {"q": 31}):
@@ -292,7 +293,7 @@ def t_burn_inpaint() -> None:
         with patch.object(P.encode, "venc", lambda n, q: ["-c:v", "no_such_encoder"]):
             failed = raises(lambda: burn(), RuntimeError)
         check("编码失败：报错，不留成品也不留 .part", failed and not out.exists() and not Path(str(out) + ".part").exists())
-        with patch.object(P, "audio_args", lambda v: ([], None)), patch.object(P, "seek_args", lambda j: ["-ss", "bogus"]):
+        with patch.object(P, "audio_args", lambda v: ([], None)), patch.object(P.timeaxis, "rebase", lambda S, o: "no_such_filter"):
             failed = raises(lambda: burn(), RuntimeError)       # 解码的 ffmpeg 一启动就出错退出
         check("解码失败：报错，不留成品也不留 .part", failed and not out.exists() and not Path(str(out) + ".part").exists())
 
@@ -370,6 +371,223 @@ def t_burn_inpaint() -> None:
                   "lama_3dda85f72d1765c6_t1016111_o1290_sm120_fp16_cb4a90f6_5960910791567646261_0_fp16_sm120.engine"):
             (eng / n).write_bytes(b"")
         check("lama 的引擎缓存（.engine、.lock）flowocr-trt remove 认得、会删", T.ours(eng))
+
+
+def t_burn_offset() -> None:
+    """起点不为 0 的源上阶段 5 的时间：整段烧、烧一段，底板路线和 inpainting 路线，每个源帧上字幕在不在屏、底板抹没抹——
+    ①mkv（start_time 2 s）、mpegts（约 1.4 s）和起点为 0 的 mp4 逐帧相同；②带音轨、画面比音轨晚起步的 mp4 和 mpegts，
+    和另有一路没映射的视频先起步的 mpegts 上，直接按源帧的 pts − 容器 start_time 判对错（ASS 的时间是这把尺，阶段 1 的 t_us
+    同一把），成品里音画的相对位置和源比（整段、从片头烧一段、从中间烧一段）。mpegts 上 seek 落到起点之后的关键帧、
+    或起点在最后一个关键帧之后一帧都解不出时，解码起点往前退，烧出来的还是那一段。推理换成全零输出的假会话（抹过的地方是黑的）。"""
+    print("阶段 5：起点不为 0 的源")
+    import numpy as np
+    from flowocr import timeaxis as TA
+    from flowocr.burn import inpaint as I, pipeline as P
+
+    class Zero:
+        def run(self, _, feed):
+            return [np.zeros_like(feed["image"])]
+    with tempfile.TemporaryDirectory() as td, patch.object(I, "session", lambda *a: Zero()), \
+            patch.object(I, "backend_of", lambda b: ("cpu", "")):
+        d = Path(td)
+        src = offset_sources(d, "320x180")
+        avd, ed, ld = d / "av", d / "early", d / "late"
+        for x in (avd, ed, ld):
+            x.mkdir()
+        av = {**av_sources(avd, "320x180"), "early": early_source(ed, "320x180"), "late": late_audio_source(ld, "320x180")}
+        # 左上角白框（烧上去的字幕）、右下一块底板（inpainting 抹它），1.02–2.02 s 和 3.52–3.82 s 各一次：端点离最近的帧 13 ms 以上，
+        # mkv 的毫秒时间戳在烧一段时会差 1 ms（正好落在帧上的端点那一帧可以合法地差一帧），这里不测那种情况
+        spans = ((1.02, 2.02), (3.52, 3.82))
+        ass = d / "x.ass"
+        ass.write_text(ASS_HEAD + "".join(
+            f"Dialogue: 0,0:00:0{a:.2f},0:00:0{b:.2f},B,,0,0,0,,{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HFFFFFF&}}"
+            "m 0 0 l 80 0 80 60 0 60{\\p0}\n" + plate_line(f"0:00:0{a:.2f}", f"0:00:0{b:.2f}", "\\pos(200,100)", 120, 80) + "\n"
+            for a, b in spans), encoding="utf-8")
+
+        outs = {}
+
+        def seen(video, inpaint, start=None, end=None, fps=None):
+            """逐帧 (源帧号, 白框在不在, 底板那块抹黑了没有)：源帧号从左下角没人动过的那块读（`frame_no`）。"""
+            out = outs[video, inpaint, start] = d / f"o-{Path(video).stem}-{Path(video).suffix[1:]}-{int(inpaint)}-{start}-{fps}.mp4"
+            job = P.plan(ass, video, out, inpaint, start, end, None, fps, "libx264", "10", 95.0, "cpu")
+            (P.burn_inpaint if inpaint else P.burn_plate)(job)
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                 capture_output=True, check=True).stdout          # passthrough：读的时候不从 0 起补帧
+            a = np.frombuffer(raw, np.uint8).reshape(-1, 180, 320).astype(float)
+            return [(frame_no(f),bool(f[5:55, 5:75].mean() > 200), bool(f[110:170, 210:310].mean() < 10))
+                    for f in a]
+        ranges = ((None, None), (1.4, 3.0), (3.4, 4.0))
+        refs = {}
+        for inpaint in (False, True):
+            for start, end in ranges:
+                ref = refs[inpaint, start] = seen(src["mp4"], inpaint, start, end)
+                bad = {k: x for k in ("mkv", "ts") if (x := seen(src[k], inpaint, start, end)) != ref}
+                what = ("inpainting" if inpaint else "底板路线") + ("整段" if start is None else f"烧 {start}–{end} s")
+                check(f"{what}：mkv、mpegts 上每个源帧的字幕上下屏、底板抹没抹和起点为 0 的 mp4 逐帧相同",
+                      not bad and any(r[1] for r in ref) and (not inpaint or any(r[2] for r in ref)),
+                      {k: [(i, x, r) for i, (x, r) in enumerate(zip(v, ref)) if x != r][:3] for k, v in bad.items()})
+        # 带音轨、画面晚起步的源（early：另有一路没映射的视频先起步，容器起点不是音视频任何一路的起点）：字幕上下屏直接按
+        # 源帧的 pts − S 判；inpainting 修补认的时刻（抹哪块底板按它定，抹的范围前后另有余量，不按字幕的起止判）逐帧核成
+        # off + N / 30；成品里音画的相对位置按音轨里的两响对回源（`av_drift`），差不过一帧（画面时间戳落到 1/30 的格上，差半帧以内）。
+        # late：音轨比画面晚起步。成品按普通 mp4 读（读的一方照 edit list 丢掉负时间戳的帧），源帧号覆盖范围前后各最多差一帧、
+        # 中间不缺不重（音画守卫只按成品里还在的帧对回源，丢了开头的帧它看不出来）
+        real = P.decoded
+        avr = ((None, None), (0.0, 1.5), (1.4, 3.0))
+
+        def covered(got, off, start, end):
+            """成品的源帧号连续，头尾和这段范围里应有的源帧（off + N / 30 落在 [start, end) 里）各最多差一帧。"""
+            ns = [x[0] for x in got]
+            want = [n for n in range(120) if (start or 0.0) <= off + n / 30 < (end or 99.0)]
+            return ns == list(range(ns[0], ns[-1] + 1)) and abs(ns[0] - want[0]) <= 1 and abs(ns[-1] - want[-1]) <= 1
+
+        for k, v in av.items():
+            off = video_origin(v)
+            on = lambda n, off=off: any(a <= off + n / 30 < b for a, b in spans)   # noqa: E731
+            for inpaint in (False, True):
+                for start, end in avr:
+                    clock = []
+
+                    def spy(*a, **kw):
+                        for t, img in real(*a, **kw):
+                            clock.append((round(t, 4), frame_no(img)))
+                            yield t, img
+                    with patch.object(P, "decoded", spy):
+                        got = seen(v, inpaint, start, end)
+                    drift = av_drift(str(outs[v, inpaint, start]), v)
+                    wrong = [x[:2] for x in got if x[1] != on(x[0])] + [c for c in clock if abs(c[0] - off - c[1] / 30) > 1e-3]
+                    what = ("inpainting" if inpaint else "底板路线") + ("整段" if start is None else f"烧 {start}–{end} s")
+                    check(f"带音轨的 {k}（画面在相对时间轴的 {off * 1000:.1f} ms 起步）{what}：每个源帧的字幕上下屏按 pts − 容器 start_time 判都对"
+                          + ("，修补认的时刻也是" if inpaint else "") + "；成品里的源帧中间连续、头尾和该有的范围各最多差一个源帧；成品音画相对位置和源差不过一帧",
+                          not wrong and any(x[1] for x in got) and (not inpaint or len(clock) == len(got)) and covered(got, off, start, end)
+                          and drift is not None and drift <= 1 / 30,
+                          (wrong[:3], len(clock), len(got), got[0][0], got[-1][0], drift))
+        with patch.object(P, "first_frame", lambda *a, **k: 0.0):
+            lost = seen(av["ts"], True)
+        on = lambda n: any(a <= video_origin(av["ts"]) + n / 30 < b for a, b in spans)   # noqa: E731
+        check("守卫会响：inpainting 不补第一帧的时刻（当成 0）时，带音轨的 mpegts 整段烧有源帧的字幕上下屏判错",
+              any(x[1] != on(x[0]) for x in lost), lost[:2])
+        sub = P.sub_filter
+        with patch.object(P, "sub_filter", lambda at, out, fps=None, **k: [*sub(at, out, fps, **k), "setpts=PTS-STARTPTS"]):
+            drift = [av_drift(str(outs[av["ts"], inpaint, 0.0]), av["ts"]) for inpaint in (False, True)
+                     if seen(av["ts"], inpaint, 0.0, 1.5)]
+        check("守卫会响：从片头烧一段、烧完把画面归到 0（d729ca13 的做法）时，带音轨的 mpegts 两条路线的成品画面都比音轨早 2 帧多",
+              all(x is not None and x > 1 / 30 for x in drift), drift)
+        with patch.object(P, "zero_of", lambda v, args, o, **k: o):
+            plate = seen(av["early"], False)
+            seen(av["early"], True)
+        on = lambda n: any(a <= video_origin(av["early"]) + n / 30 < b for a, b in spans)   # noqa: E731
+        drift = av_drift(str(outs[av["early"], True, None]), av["early"])
+        check("守卫会响：不量 ffmpeg 把 0 放在哪儿（当成容器 start_time）时，early 上底板路线整段烧有源帧的字幕上下屏判错、"
+              "inpainting 整段烧音轨提前约 179 ms", any(x[1] != on(x[0]) for x in plate) and drift is not None and drift > 1 / 30,
+              (plate[:2], drift))
+        with patch.object(P, "out_zero", lambda za, first: (za, 0.0)):
+            head = seen(av["late"], True)
+        check("守卫会响：inpainting 成品以音轨的 0 为 0（2544cade 的做法）时，音轨晚起步的 late 上开头的画面落到负时间戳、读的时候丢了",
+              not covered(head, 0.0, None, None), (head[0][0], len(head)))
+        # 底板路线换帧率（降到 15、20 fps）：fps 滤镜在相对时间轴上取帧。对照是带 -copyts 减 S 之后直接降帧：每个输出帧取哪个源帧、
+        # 那一格的时刻上字幕在不在屏，成品逐帧一样。音画：画面落到相对时间轴的帧格上、烧完减回音轨的 0 时又落到成品的帧格上，
+        # 两次取整，门是一个输出帧（20 fps 上实测 38 ms）
+        e = av["early"]
+        for f in (15, 20):
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-copyts", "-i", e, "-map", "0:v:0", "-vf",
+                                f"{TA.rebase(TA.origin(e), 0.0)},fps={f},showinfo", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                               capture_output=True, check=True)
+            ts = [float(x) for x in re.findall(rb"pts_time:\s*(-?[\d.e+-]+)", r.stderr)]
+            want = [(frame_no(img), any(a <= t < b for a, b in spans))
+                    for t, img in zip(ts, np.frombuffer(r.stdout, np.uint8).reshape(-1, 180, 320).astype(float))]
+            got = [x[:2] for x in seen(e, False, fps=Fraction(f))]
+            drift = av_drift(str(outs[e, False, None]), e)
+            check(f"底板路线降到 {f} fps（early：ffmpeg 不带 -copyts 时 0 点不是容器 start_time）：每个输出帧取的源帧和字幕上下屏，"
+                  "和带 -copyts 减 S 之后再降帧的对照逐帧相同；成品音画相对位置和源差不过一个输出帧",
+                  got == want and any(x[1] for x in got) and drift is not None and drift <= 1 / f,
+                  ([(i, x, y) for i, (x, y) in enumerate(zip(got, want)) if x != y][:3], len(got), len(want), drift))
+        rng = {(k, s): P.seek_args(P.plan(ass, src[k], d / "r.mp4", False, s, e, None, None, "libx264", "10", 95.0, "cpu"))
+               for k in ("ts", "mp4") for s, e in ranges[1:]}
+        check("mpegts 烧一段：-ss 1.4 落到 2 s 的关键帧、-ss 3.4 一帧都解不出，解码起点都往前退；mp4 不退",
+              rng["ts", 1.4].back and rng["ts", 1.4].p < 1.4 and rng["ts", 3.4].back and rng["ts", 3.4].p < 3.0
+              and not rng["mp4", 1.4].back and not rng["mp4", 3.4].back, rng)
+        job = P.plan(ass, av["mp4"], d / "r.mp4", False, None, 4.0, None, None, "libx264", "10", 95.0, "cpu")
+        check("视频晚于音轨起步、给 --end 4.0（视频在相对时间轴上 4.05 s 结束）：是烧一段，不当成整段烧到 4.05 s",
+              bool(P.seek_args(job)) and abs(TA.duration(av["mp4"]) - 4.05) < 1e-3, P.seek_args(job))
+        with patch.object(TA, "seek_from", lambda v, s, tol, digits=3: s):
+            late = seen(src["ts"], True, 1.4, 3.0)
+            try:
+                tail = seen(src["ts"], False, 3.4, 4.0) != refs[False, 3.4]
+            except (RuntimeError, ValueError, subprocess.CalledProcessError):
+                tail = True
+        check("守卫会响：mpegts 上不往前退（照 -ss 1.4 直接解），烧出来的从 2 s 起、底板抹的时刻也错开；片尾 3.4 s 起那段一帧都烧不出",
+              late != refs[True, 1.4] and tail, (late[:2], tail))
+
+
+def t_burn_gap() -> None:
+    """中途时间戳断开的 mpegts（2 s 处的关键帧起视频、音轨一起推后 15 s）：ASS 的时间是阶段 1 的尺（带 `-copyts`，缺口在），
+    两条路线整段烧、烧一段，每个源帧的字幕上下屏都按 pts − 容器 start_time 判对，成品里音轨的两响落在源里对着的那一帧上
+    （`pipeline.KEEP_GAPS`：不带 `-copyts` 读源的底板路线、inpainting 取音轨的一路不让 ffmpeg 把缺口压掉）。推理换成全零的假会话。"""
+    print("阶段 5：中途时间戳断开的 mpegts")
+    import numpy as np
+    from flowocr.burn import inpaint as I, pipeline as P
+
+    class Zero:
+        def run(self, _, feed):
+            return [np.zeros_like(feed["image"])]
+
+    def onsets(path: str) -> list[float]:
+        """音轨每一响的起点（成品自己的时间轴）：缺口按静音补上（`aresample=async`）再数样本，mp4 里音轨的缺口记在样本时长上。"""
+        st = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time", "-of", "csv=p=0",
+                                   path], capture_output=True, text=True, check=True).stdout)
+        pcm = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0", "-af", "aresample=async=1:min_hard_comp=0.01",
+                                            "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], capture_output=True, check=True).stdout, np.float32)
+        loud = np.flatnonzero(np.abs(pcm) > 0.1)
+        return [st + i / 48000 for j, i in enumerate(loud) if j == 0 or i - loud[j - 1] > 48000 * 0.3]
+
+    with tempfile.TemporaryDirectory() as td, patch.object(I, "session", lambda *a: Zero()), \
+            patch.object(I, "backend_of", lambda b: ("cpu", "")):
+        d = Path(td)
+        v = offset_sources(d, "320x180")["mp4"]
+        av, ts = d / "av.mp4", d / "gap.ts"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", v, "-f", "lavfi", "-t", "4", "-i", BEEPS, "-map", "0:v", "-map", "1:a",
+                        "-c:v", "copy", "-c:a", "aac", str(av)], check=True)
+        shift = "setts=pts='if(gte({0}*TB,2),PTS+15/TB,PTS)':dts='if(gte({0}*TB,2),DTS+15/TB,DTS)'"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(av), "-map", "0", "-c", "copy", "-bsf:v", shift.format("PTS"),
+                        "-bsf:a", shift.format("DTS"), "-f", "mpegts", str(ts)], check=True)
+        off = video_origin(str(ts))
+        t_of = lambda n: off + n / 30 + (15 if n >= 60 else 0)        # noqa: E731   源帧 n 在阶段 1 的尺上的时刻
+        spans = ((0.52, 1.02), (1.52, 17.35), (17.52, 18.02))          # 断点前、跨断点、断点后（源帧 76–90）
+        ass = d / "x.ass"
+        ass.write_text(ASS_HEAD + "".join(
+            f"Dialogue: 0,0:00:{a:05.2f},0:00:{b:05.2f},B,,0,0,0,,{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HFFFFFF&}}m 0 0 l 80 0 80 60 0 60{{\\p0}}\n"
+            + plate_line(f"0:00:{a:05.2f}", f"0:00:{b:05.2f}", "\\pos(200,100)", 100, 60) + "\n" for a, b in spans), encoding="utf-8")
+
+        def seen(inpaint, start=None, end=None):
+            out = d / f"o-{int(inpaint)}-{start}.mp4"
+            job = P.plan(ass, str(ts), out, inpaint, start, end, None, None, "libx264", "10", 95.0, "cpu")
+            (P.burn_inpaint if inpaint else P.burn_plate)(job)
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                 capture_output=True, check=True).stdout
+            a = np.frombuffer(raw, np.uint8).reshape(-1, 180, 320).astype(float)
+            got = [(frame_no(f), bool(f[5:55, 5:75].mean() > 200)) for f in a]
+            pts = [float(x.strip(",")) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                                  "frame=pts_time", "-of", "csv=p=0", str(out)],
+                                                                 capture_output=True, text=True, check=True).stdout.split()]
+            # 每一响落在成品的哪个源帧上（时间戳不晚于响声的最后一帧）；源里两响对着第 18、66 帧（音轨自己的 0.6 s、2.2 s，2.2 s 推后了 15 s）
+            hit = [got[max(i for i, p in enumerate(pts) if p <= b + 1e-6)][0] for b in onsets(str(out))]
+            wrong = [n for n, on in got if on != any(a <= t_of(n) < b for a, b in spans)]
+            return wrong, hit, got
+
+        res = {}
+        for inpaint in (False, True):
+            for start, end in ((None, None), (0.3, 18.5)):
+                wrong, hit, got = seen(inpaint, start, end)
+                res[inpaint, start] = (wrong[:4], hit)
+                check(f"{'inpainting' if inpaint else '底板路线'}{'整段' if start is None else f'烧 {start}–{end} s'}：断点前后每个源帧的字幕上下屏都对，"
+                      "音轨的两响落在源里对着的第 18、66 帧（差不过一帧）",
+                      not wrong and len(hit) == 2 and abs(hit[0] - 18) <= 1 and abs(hit[1] - 66) <= 1 and any(on for n, on in got if n >= 76),
+                      (wrong[:4], hit))
+        with patch.object(P, "KEEP_GAPS", []):
+            plate, _, _ = seen(False)
+            _, hit, _ = seen(True)
+        check("守卫会响：不保住缺口时底板路线断点之后的字幕整段错开（源帧上下屏判错）、inpainting 断点之后的那一响提前 15 s",
+              any(n >= 60 for n in plate) and len(hit) == 2 and abs(hit[1] - 66) > 1, (plate[:3], hit))
 
 
 def t_inpaint_still() -> None:
@@ -522,6 +740,253 @@ def t_inpaint_still() -> None:
     check("720p 的静止画面：整段只推理一次", inp.stats["tiles"] == 1, inp.stats["tiles"])
 
 
+def t_inpaint_carry() -> None:
+    """修补器换行时接着用上一块补丁（`Inpainter.carry`）：什么时候接着用、怎么接、什么时候照现行整块重补。
+    推理换成假会话：第 k 窗输出整块"窗里掩码外像素的均值 + step·(k − 1)"（补出来的和周围同色，又看得出是哪一次生成）；
+    画面是一片灰，这一刻的底板里画一条黑的"字"；记下每次推理的帧号、组、掩码、图。"""
+    print("阶段 5：修补器换行时接着用")
+    import inspect
+    import textwrap
+    import numpy as np
+    from flowocr.burn import inpaint as I
+
+    class Fill:
+        def __init__(self, step):
+            self.k, self.step = 0, step
+
+        def run(self, _, feed):
+            self.k += 1
+            img, m = feed["image"][0], feed["mask"][0, 0] < 0.5
+            v = float(img[:, m].mean()) * 255 if m.any() else 128.0
+            return [np.full_like(feed["image"], round(v) + self.step * (self.k - 1))]
+
+    def spy(base):
+        class Spy(base):
+            def infer(self, img, mask, boxes):
+                self.calls.append((self.stats["frames"] - 1, [tuple(b) for b in boxes], mask.copy(), img.copy()))
+                return super().infer(img, mask, boxes)
+        return Spy
+
+    def go(rects, n, frame=None, cls=I.Inpainter, preset="default", keep=(), size=(1080, 1920), step=4.0):
+        """逐帧跑 n 帧（60 fps，要抹的部分 = 整块底板）；返回 (修补器, {帧号: 输出})。frame(t) 给底图（默认一片 128 灰），再在这一刻的底板里画字。"""
+        inp = spy(cls)(I.PRESETS[preset], Fill(step), 60.0, "cpu")
+        inp.calls = []
+        outs = {}
+        for t in range(n):
+            img = np.full((*size, 3), 128, np.uint8) if frame is None else frame(t)
+            for x0, y0, x1, y1 in rects(t):
+                img[y0 + (y1 - y0) // 3:y1 - (y1 - y0) // 3, x0 + 8:x1 - 8] = 0
+            o = inp(img, rects(t), rects(t))
+            if t in keep:
+                outs[t] = o
+        return inp, outs
+
+    def val(o, r, k=4):                                         # 底板里面（去掉边上 k px：缩小 2 倍放大回来，边上混进原图）的取值
+        return sorted({int(v) for v in np.unique(o[r[1] + k:r[3] - k, r[0] + k:r[2] - k])})
+
+    def bg(v, extra=None):                                      # 整帧一片 v(t) 灰，extra(img, t) 再改一点
+        def f(t):
+            img = np.full((1080, 1920, 3), v(t), np.uint8)
+            if extra is not None:
+                extra(img, t)
+            return img
+        return f
+
+    def frames(inp):
+        return [c[0] for c in inp.calls]
+
+    def carried(inp):
+        return inp.stats["carried"] + inp.stats["carried_incr"]
+
+    def mutant(*edits, name="carry"):
+        """把 `Inpainter.<name>` 的源码按 (原文, 换成) 逐条改掉的变异体。"""
+        src = inspect.getsource(getattr(I.Inpainter, name))
+        for old, new in edits:
+            assert src.count(old) == 1, old
+            src = src.replace(old, new)
+        ns = dict(vars(I))
+        exec(textwrap.dedent(src), ns)
+        return type("Mutant", (I.Inpainter,), {name: ns[name]})
+
+    class Off(I.Inpainter):
+        def carry(self, *a):
+            return None
+
+    def const(name, v):                                         # 临时改模块常量
+        class Ctx:
+            def __enter__(self):
+                self.old = getattr(I, name)
+                setattr(I, name, v)
+
+            def __exit__(self, *e):
+                setattr(I, name, self.old)
+        return Ctx()
+
+    A, B, C = (200, 800, 1000, 850), (200, 860, 1000, 900), (1100, 700, 1500, 740)   # A、B 同组（隔 10 px 的行间缝），C 自成一组、在 B 的推理窗里
+    swap = lambda t: [A, C] if t < 3 else [A, B, C] if t < 6 else [B, C]             # noqa: E731  第 3 帧来了新行 B，第 6 帧旧行 A 收起
+
+    def basic(cls=I.Inpainter, preset="default"):
+        inp, o = go(swap, 8, cls=cls, preset=preset, keep=(2, 3, 5, 6))
+        m3 = next((c for c in inp.calls if c[0] == 3), None)
+        inc_ok = m3 is not None and bool(m3[2][B[1]:B[3], B[0]:B[2]].all() and m3[2][C[1]:C[3], C[0]:C[2]].all() and not m3[2][A[1]:A[3], A[0]:A[2]].any())
+        return inp, o, inc_ok
+
+    inp, o, inc_ok = basic()                                    # 第 0 帧 A 组是第 1 次生成（128）、C 组第 2 次；第 3 帧只补 B，第 3 次生成（136）
+    check("换行、背景没变：新行出现时只补新增部分（推理的掩码只有新行和别组的底板，旧行贴回上一块），旧行收起时直接裁上一块、不推理；"
+          "旧行那块前后逐像素相同",
+          (frames(inp), inc_ok, val(o[2], A), val(o[3], A), val(o[3], B), val(o[5], B), val(o[6], B), inp.stats["carried_incr"], inp.stats["carried"])
+          == ([0, 3], True, [128], [128], [136], [136], [136], 1, 1),
+          (frames(inp), inc_ok, val(o[2], A), val(o[3], A), val(o[3], B), val(o[6], B), inp.stats))
+    m3 = next(c for c in inp.calls if c[0] == 3)
+    check("增量补给模型的图：旧行那块是上一块补丁，不是原图（字）", val(m3[3], A) == [128], val(m3[3], A))
+    inp, _, _ = basic(Off)
+    check("守卫会响：关掉接着用时，新行出现、旧行收起各整块重补一次", frames(inp) == [0, 3, 6], frames(inp))
+    _, _, inc_ok = basic(mutant(("src, m = img.copy(), mask.copy()", "src, m = img.copy(), np.zeros_like(mask)"),
+                                ("m[y0:y1, x0:x1][held] = False", "m[y0:y1, x0:x1][new] = True")))
+    check("守卫会响：增量补的掩码漏掉别组的底板（原文露给模型）时被查出来", not inc_ok)
+    inp, _, _ = basic(preset="hq")
+    check("hq 档（不缩小）：同样只补新增部分、收起时裁上一块", (frames(inp), inp.stats["carried_incr"], inp.stats["carried"]) == ([0, 3], 1, 1),
+          (frames(inp), inp.stats))
+    k = 2 / 3                                                   # 720p：坐标按 2/3 缩，修补器内部换回等效 1080p
+    sc = lambda r: tuple(round(v * k) for v in r)               # noqa: E731
+    inp, _ = go(lambda t: [sc(r) for r in swap(t)], 8, size=(720, 1280))
+    check("720p：同样只补新增部分、收起时裁上一块", (len(inp.calls), inp.stats["carried_incr"], inp.stats["carried"]) == (2, 1, 1), (len(inp.calls), inp.stats))
+
+    # 背景变了：照现行整块重补（第 3 帧的推理补整组 A ∪ B）
+    whole = (A[0], A[1], B[2], B[3])
+
+    def redo_at3(frame, cls=I.Inpainter):
+        inp, _ = go(lambda t: [A] if t < 3 else [A, B], 5, frame=frame, cls=cls)
+        c = next((c for c in inp.calls if c[0] == 3), None)
+        return c is not None and c[1] == [whole]
+    gap = lambda n: lambda img, t: img.__setitem__((slice(852, 855), slice(500, 500 + n)), 255) if t >= 3 else None   # noqa: E731  行间缝里亮一小块
+    check("换行时外圈整体变了（亮了 32）：整块重补", redo_at3(bg(lambda t: 128 if t < 3 else 160)))
+    check("换行时外圈只是整体微亮 8（逐像素不到明显变化的门，Lab 均差超门）：整块重补", redo_at3(bg(lambda t: 128 if t < 3 else 136)))
+    check("换行时紧贴底板的行间缝里有 27 px 明显变化（整圈占比远不到 0.2%，32 px 分块里超过 20）：整块重补", redo_at3(bg(lambda t: 128, gap(9))))
+    check("同样位置只有 18 px 变化（分块里不超过 20）：照样接着用", not redo_at3(bg(lambda t: 128, gap(6))))
+    with const("CARRY_BLOCK", 10 ** 9):
+        check("守卫会响：去掉分块门时行间缝的 27 px 变化漏过、接着用", not redo_at3(bg(lambda t: 128, gap(9))))
+    dots = lambda img, t: img.__setitem__((slice(None, None, 16), slice(None, None, 16)), 200) if t >= 3 else None   # noqa: E731  每 16 px 一个亮点
+    check("换行时外圈零星的亮点（Lab 均差、每个 32 px 分块都在门内，但明显变化的像素占 0.39%）：整块重补", redo_at3(bg(lambda t: 128, dots)))
+    with const("STILL_SHARE", 1.0):
+        check("守卫会响：去掉占比门时零星亮点漏过、接着用", not redo_at3(bg(lambda t: 128, dots)))
+    v = np.zeros((200, 300), bool)
+    v[::9, ::9] = True                                          # 可比的像素零零星星，没有一个 1/8 的格全落在里面
+    z = np.zeros((200, 300, 3), np.uint8)
+    check("排除底板后没有可比的格：判成变了", not I.bg_same(z, z, v, 2.0) and not I.bg_same(z, z, np.zeros((200, 300), bool), 2.0))
+
+    # 上一块怎么找
+    inp, _ = go(lambda t: [(200, 800, 1000, 840), (200, 850, 400, 900)] if t < 3 else [(600, 860, 1000, 900)], 4)
+    check("新底板和上一块的外接矩形相交、但和它的底板不相交：不接着用，整块重补", (frames(inp), carried(inp)) == ([0, 3], 0), (frames(inp), inp.stats))
+    inp, _ = go(lambda t: [(200, 800, 1000, 840), (1200, 800, 1700, 840)] if t < 3 else [(200, 800, 1700, 840)], 4)
+    check("上一帧有两块补丁都和这组相交：不接着用", carried(inp) == 0, inp.stats)
+    inp, _ = go(lambda t: [(200, 600, 600, 900)] if t < 3 else [(200, 600, 600, 900), (200, 850, 600, 1000)], 4)   # 两块并起来超过组高，各自一组
+    check("上一块被外接矩形相同的组续用了：别的组不拿它接着用", (frames(inp), carried(inp)) == ([0, 3], 0), (frames(inp), inp.stats))
+
+    # 窄条：移动的底板、外扩几 px
+    def sliver(before, after):
+        inp, _ = go(lambda t: [before] if t < 3 else [after], 4)
+        return carried(inp)
+    cases = {"平移 2 px": (A, (202, 800, 1002, 850)), "左扩 6 px、下扩 4 px": (A, (194, 800, 1000, 854)),
+             "贴着画面右边平移 4 px": ((1000, 800, 1916, 850), (1004, 800, 1920, 850))}
+    got = {k: sliver(*v) for k, v in cases.items()}
+    check("新增部分只是几 px 的窄条（平移、外扩，含贴着外接矩形边和画面边的）：不接着用", not any(got.values()), got)
+    with const("CARRY_SOLID", 0.0):
+        check("守卫会响：去掉窄条门时平移 2 px 的底板也接着用", sliver(*cases["平移 2 px"]) == 1)
+
+    # 拼缝自检：增量补和保留部分的交界
+    B2 = (200, 850, 1000, 900)                                 # 和 A 紧挨着
+    inp, _ = go(lambda t: [A] if t < 3 else [A, B2], 4, step=40.0)
+    check("增量补和保留部分紧挨着、补出来的比上一块亮 40（纯色上的硬缝）：拼缝自检不过，整块重补",
+          (inp.stats["carry_seam_redo"], inp.stats["carried_incr"], [c[1] for c in inp.calls if c[0] == 3][-1]) == (1, 0, [(200, 800, 1000, 900)]), inp.stats)
+    inp, _ = go(lambda t: [A] if t < 3 else [A, B2], 4, step=0.0)
+    check("紧挨着、补出来的和上一块接得上：拼缝自检通过", (inp.stats["carry_seam_redo"], inp.stats["carried_incr"]) == (0, 1), inp.stats)
+    inp, _ = go(lambda t: [A] if t < 3 else [A, B], 4, step=40.0)
+    check("补出来的比上一块亮 40、但中间隔着行间缝（没有交界）：拼缝自检通过", (inp.stats["carry_seam_redo"], inp.stats["carried_incr"]) == (0, 1), inp.stats)
+    ramp = np.repeat(np.repeat(np.arange(0, 200, 2, dtype=np.uint8)[None, :, None], 64, 0), 3, 2)
+    a_, b_ = np.zeros((64, 100), bool), np.zeros((64, 100), bool)
+    a_[:, :50], b_[:, 50:] = True, True
+    step_img = ramp.copy()
+    step_img[:, 50:] += 30
+    check("拼缝的超额跳变：纹理照常延续的交界是 0，纹理上叠一道 30 的台阶就看得出", (I.seam(ramp, a_, b_), I.seam(step_img, a_, b_)) == (0.0, 30.0),
+          (I.seam(ramp, a_, b_), I.seam(step_img, a_, b_)))
+
+    # 拼缝自检：补丁和露出来的原图的交界（上一块补的时候那里还遮着）
+    L = (200, 770, 400, 800)                                   # A 上面紧挨着一块底板（同组），盖着一个亮的标志；第 3 帧这块底板收起，标志露出来
+    logo = bg(lambda t: 128, lambda img, t: img.__setitem__((slice(770, 800), slice(200, 400)), 250))
+    inp, _ = go(lambda t: [L, A] if t < 3 else [A], 5, frame=logo)
+    check("旧底板收起、露出来的原图（亮标志）和接着用的补丁接不上：整块重补", (frames(inp), inp.stats["carry_reveal"], carried(inp)) == ([0, 3], 1, 0),
+          (frames(inp), inp.stats))
+    inp, _ = go(lambda t: [L, A] if t < 3 else [A], 5)
+    check("露出来的是和周围一样的背景：接着用（直接裁）", (frames(inp), inp.stats["carried"]) == ([0], 1), (frames(inp), inp.stats))
+    inp, _ = go(lambda t: [L, A] if t < 3 else [A], 5, frame=logo,
+                cls=mutant(("if reveal_seam(p, box, nm, img, mask, par.box, par.rmask) > CARRY_SEAM:", "if False:")))
+    check("守卫会响：去掉露出来的交界的自检时，标志旁边留着上一块补丁", carried(inp) == 1, inp.stats)
+
+    # mask 一类（外接矩形不变、组里某块底板变了大小）
+    two = lambda t: [A, (200, 860, 600 if t < 3 else 700, 900)]   # noqa: E731
+    inp, o = go(two, 22, keep=(19, 20), step=5.0)
+    check("外接矩形不变、组里某块底板变宽：到期（第 20 帧）只补变宽的那截（第 2 次生成 133），其余逐像素是上一块",
+          (frames(inp), inp.stats["carried_incr"], val(o[20], A), val(o[20], (200, 860, 600, 900)), val(o[20], (600, 860, 700, 900)))
+          == ([0, 20], 1, [128], [128], [133]), (frames(inp), inp.stats, val(o[20], A), val(o[20], (600, 860, 700, 900))))
+    inp, o = go(two, 22, frame=bg(lambda t: 128, gap(9)), keep=(20,), step=28.0)
+    a20 = val(o[20], A)
+    check("mask 一类判据没过（行间缝里亮了一小块）：照现行整块重补、带渐变（第一帧新的只占 1/7：128 → 156 的第一步是 132）",
+          (frames(inp), a20) == ([0, 20], [132]), (frames(inp), a20))
+
+    # ctx、age 两类重补不走接着用
+    inp, _ = go(lambda t: [A], 5, frame=bg(lambda t: 128 if t < 3 else 160))
+    check("每帧的上下文超门（外圈变亮）：整块重补，不试接着用", (frames(inp), inp.calls[-1][1], carried(inp)) == ([0, 3], [A], 0), (frames(inp), inp.stats))
+    inp, _ = go(lambda t: [A], 22, frame=bg(lambda t: 128, lambda img, t: img.__setitem__((slice(810, 818), slice(300, 400)), 255) if t >= 3 else None))
+    check("到期时底板内部变了：整块重补，不试接着用", (frames(inp), inp.calls[-1][1], carried(inp)) == ([0, 20], [A], 0), (frames(inp), inp.stats))
+
+    # 接着用来的补丁到期时底板里出字：周围没变就不重补；周围变了、或不是接着用来的，照现行重补
+    inside = lambda img, t: img.__setitem__((slice(870, 890), slice(500, 600)), 255) if t >= 10 else None   # noqa: E731  第 10 帧起 B 里出一块字
+    inp, _ = go(swap, 30, frame=bg(lambda t: 128, inside))
+    check("接着用来的补丁到期时底板里变了、周围和源头那一帧比没变：不重补（第 26 帧到期，参照换成这一刻的）",
+          (frames(inp), inp.stats["carry_still"]) == ([0, 3], 1), (frames(inp), inp.stats))
+    inp, _ = go(swap, 30, frame=bg(lambda t: 128, lambda img, t: (inside(img, t), gap(9)(img, t) if t >= 10 else None)))
+    check("同上，但行间缝里同时亮了一小块（周围变了）：到期照现行重补", (frames(inp)[-1], inp.stats["carry_still"]) == (26, 0), (frames(inp), inp.stats))
+    inp, _ = go(lambda t: [A], 22, frame=bg(lambda t: 128, lambda img, t: img.__setitem__((slice(810, 818), slice(300, 400)), 255) if t >= 3 else None),
+                cls=mutant(('if how == "age" and old.carried and', 'if how == "age" and'), name="at_ref"))
+    check("守卫会响：把这条用到新补的补丁上时，新补的补丁到期底板里变了也不重补（上面「到期时底板内部变了」那条同一个场景）", frames(inp) == [0], frames(inp))
+
+    # 一串接着用：和源头那一帧比，排除源头那一帧和这一帧的底板
+    A0, A1, B3 = (200, 800, 1000, 860), (200, 800, 1000, 840), (200, 870, 1000, 910)   # 第 3 帧旧行变矮、来了新行，第 6 帧旧行收起
+    chain = lambda t: [A0] if t < 3 else [A1, B3] if t < 6 else [B3]                     # noqa: E731
+    drift = bg(lambda t: 128 if t < 3 else 131 if t < 6 else 135)                       # 每一步都在门内，第 6 帧和源头（第 0 帧）比超了
+    inp, _ = go(chain, 7, frame=drift)
+    check("一串接着用时缓慢的变化和源头那一帧比：累积超门就整块重补（第 6 帧）", (frames(inp), inp.stats["carried_incr"], inp.stats["carried"]) == ([0, 3, 6], 1, 0),
+          (frames(inp), inp.stats))
+    inp, _ = go(chain, 7, frame=drift, cls=mutant(("par.org, par.orects, p, prev=prev", "img, rects, p, prev=prev")))
+    check("守卫会响：源头换成每次接着用的那一帧时，累积的变化漏过", frames(inp) == [0, 3], frames(inp))
+    text = bg(lambda t: 128, lambda img, t: img.__setitem__((slice(845, 858), slice(300, 900)), 0) if t < 3 else None)   # 旧行下半截的字只在第 0–2 帧
+    inp, _ = go(chain, 7, frame=text)
+    check("排除的是源头那一帧和这一帧的底板：源头那一帧有字、后来不是底板的地方不算变化，一串接着用到底", (frames(inp), inp.stats["carried"]) == ([0, 3], 1),
+          (frames(inp), inp.stats))
+    inp, _ = go(chain, 7, frame=text, cls=mutant(("""        for q in par.orects:
+            if (o := overlap(q, r)) is not None:
+                part(valid, r, o)[:] = False
+""", """        part(valid, r, par.box)[:] &= ~par.rmask
+"""), name="outside_same"))
+    check("守卫会响：排除改成上一块的底板时，源头那一帧的字被当成背景变了", frames(inp) == [0, 3, 6], frames(inp))
+
+    # 渐变中接着用
+    lit = bg(lambda t: 128 if t < 5 else 160)                   # 第 5 帧外圈变亮：上下文超门重补（第 2 次生成 164），从校过色的旧补丁渐变过去
+    _, ref = go(lambda t: [A], 8, frame=lit, keep=(7,))         # 不换行时第 7 帧旧行那块的样子
+    inp, o = go(lambda t: [A] if t < 7 else [A, B], 13, frame=lit, keep=(7, 12))
+    check("渐变中换行：旧行那块接着渐变（和不换行时同一帧逐像素相同），新行直接是新补的（第 3 次生成 168）、没有原图透出来；渐变走完只剩第 2 次生成",
+          (frames(inp), val(o[7], A) == val(ref[7], A) and len(val(o[7], A)) == 1, val(o[7], B), val(o[12], A)) == ([0, 5, 7], True, [168], [164]),
+          (frames(inp), val(o[7], A), val(ref[7], A), val(o[7], B), val(o[12], A)))
+    Bd = (200, 895, 1000, 935)                                 # B 往下挪到隔开 45 px：一组拆成两组
+    _, ref = go(lambda t: [A, B], 8, frame=lit, keep=(7,))
+    inp, o = go(lambda t: [A, B] if t < 7 else [A, Bd], 8, frame=lit, keep=(7,))
+    check("渐变中一组拆成两组：各自从上一块接着渐变（两组的重叠部分都和不拆时同一帧相同），新增部分是新补的",
+          (inp.stats["carried"], inp.stats["carried_incr"], val(o[7], A) == val(ref[7], A), val(o[7], (200, 892, 1000, 903)) == val(ref[7], A),
+           val(o[7], (200, 905, 1000, 935))) == (1, 1, True, True, [168]),
+          (inp.stats, val(o[7], A), val(o[7], (200, 892, 1000, 903)), val(ref[7], A), val(o[7], (200, 905, 1000, 935))))
+
+
 def t_burn_chain() -> None:
     """`flowocr-render --burn`：叠加预设写完接着烧；只配叠加预设；inpainting 替用户带 plate=src、拒收取色（出文件之前就报）。"""
     print("阶段 5：阶段 3 的 --burn 连跑")
@@ -540,13 +1005,13 @@ def t_burn_chain() -> None:
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=30:d=2",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)], check=True)
         tp = d / "t-tracks.json"
-        tracksio.dump(tp, {"meta": {}, "frame_us": 500_000, "size": [320, 180],
-                           "provenance": {"main_track": "r00", "main_srt": "t-region00-subtitle.srt", "video": str(video)},
+        tracksio.dump(tp, with_main({"meta": {}, "frame_us": 500_000, "size": [320, 180],
+                           "provenance": {"main_track": "r00", "video": str(video)},
                            "regions": [{"index": 0, "align": "center", "align_how": {"by": "none"}}],
                            "events": [{"id": 0, "region": 0, "t_start": 500_000, "t_end": 1_500_000, "text": "台词", "flags": [],
                                        "box": [100, 140, 220, 165]}],
                            "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle", "srt": "t-region00-subtitle.srt",
-                                       "cues": [{"id": "c0", "t_start": 500_000, "t_end": 1_500_000, "events": [0]}]}]})
+                                       "cues": [{"id": "c0", "t_start": 500_000, "t_end": 1_500_000, "events": [0]}]}]}))
 
         def dims(p):
             return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",

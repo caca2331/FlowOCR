@@ -25,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 正式�
 
 def load_obs(path: Path) -> tuple[dict, list[dict]]:
     lines = path.read_text(encoding="utf-8").splitlines()
-    return json.loads(lines[0])["_meta"], [json.loads(x) for x in lines[1:]]
+    rows = [json.loads(x) for x in lines[1:]]
+    return json.loads(lines[0])["_meta"], [o for o in rows if not o.get("probe")]  # 补读行（`probe`，gap-bridge）不是 det 框、只当续接证据：不进框 / 文本的对账
 
 
 def compare_obs(a: list[dict], b: list[dict], min_conf: float = 0.5) -> dict:
@@ -72,14 +73,15 @@ def cpu_of(obs: Path) -> dict | None:
     return None if "error" in d else d
 
 
-def main_srt_of(trdir: Path) -> Path | None:
+def main_cues_of(trdir: Path) -> list | None:
+    """这一臂建轨的主轨导出成 SRT 时的 cue（`tracksio.main_cues`，不落文件）；没建轨或没有主轨是 None。"""
     from flowocr.artifacts import tracksio
 
     tj = next(trdir.glob("*-tracks.json"), None)
     if tj is None:
         return None
-    name = tracksio.load(tj)["provenance"].get("main_srt")
-    return trdir / name if name else None
+    doc = tracksio.load(tj)
+    return tracksio.main_cues(doc) if tracksio.main_track(doc) else None
 
 
 def main() -> int:
@@ -89,8 +91,6 @@ def main() -> int:
     ap.add_argument("--min-conf", type=float, default=0.5,
                     help="build_tracks 的 --min-conf 默认值；跨过它的行下游命运会变")
     a = ap.parse_args()
-    from flowocr.artifacts import srtio
-
     d = Path(a.dir)
     runs: dict[str, dict[str, dict[int, Path]]] = {}
     for p in d.glob("*.jsonl"):
@@ -105,11 +105,11 @@ def main() -> int:
     others = sorted({arm for r in runs.values() for arm in r} - {"A"})
     print("（「框同」一栏写「全同」= 两臂的观测行逐行相同，_meta 以外逐字节等价）")
     for arm in others:
-        report_arm(d, runs, arm, a.min_conf, srtio)
+        report_arm(d, runs, arm, a.min_conf)
     return 0
 
 
-def report_arm(d: Path, runs: dict, arm: str, min_conf: float, srtio) -> None:
+def report_arm(d: Path, runs: dict, arm: str, min_conf: float) -> None:
     """一条臂和 A 比：墙钟（逐轮 + 中位）、观测对账、臂内确定性、主轨。"""
     tot_a = tot_b = 0.0
     cpu_rows: list[tuple] = []
@@ -147,12 +147,10 @@ def report_arm(d: Path, runs: dict, arm: str, min_conf: float, srtio) -> None:
         for name, mm in (("A", ma), (arm, mb)):
             if len(mm) > 1:
                 det.append(f"{name}{'是' if all(mm[k][1] == mm[ks[0]][1] for k in ks) else '**否**'}")
-        sa, sb = main_srt_of(d / f"tr-{sid}-A"), main_srt_of(d / f"tr-{sid}-{arm}")
-        if sa and sb and sa.exists() and sb.exists():
-            if sa.read_bytes() == sb.read_bytes():
-                main = f"逐字节相同（{srtio.count_cues(sa)} 条）"
-            else:
-                main = f"不同：{srtio.count_cues(sa)} → {srtio.count_cues(sb)} 条"
+        sa, sb = main_cues_of(d / f"tr-{sid}-A"), main_cues_of(d / f"tr-{sid}-{arm}")
+        if sa is not None and sb is not None:
+            same = [(c.start, c.end, c.lines) for c in sa] == [(c.start, c.end, c.lines) for c in sb]   # 不比 source：两臂的 tag 可以不同
+            main = f"逐条相同（{len(sa)} 条）" if same else f"不同：{len(sa)} → {len(sb)} 条"
         else:
             main = "（没建轨）"
         tot["rows"] += c["rows_a"]

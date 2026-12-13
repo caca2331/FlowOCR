@@ -1,6 +1,6 @@
 """阶段 4 的实现：读一份字幕稿（或它自己的输出），按源行生成最终的叠加行。
 
-方案：script-fx 计划。约定（artifacts.md 的字幕稿一节）：
+方案：script-fx 计划。约定（script-ass.md，字幕稿与阶段 4 排版契约）：
 
 * 源行 = `[Events]` 里 Effect 是 `fo:…`（阶段 3 写的参数）或空的 `Dialogue:`。处理过的源行改成 `Comment:`、
   Effect 前面加 `fo-src|`；生成行 Effect 标 `fo-fx`（底板标 `fo-fx|plate`，阶段 5 按它认出要抹的区域）、样式用派生的 `<Style>.fo-fx`。
@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import itertools
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
@@ -62,9 +63,11 @@ TYPEWRITER_MODES = ("off", "on", "dim")
 FONT_PROBE = "Hamburgefonstiv 0123"
 MISSING_FONT = "FlowOCR No Such Font"
 """核 `latin_font` 找不找得到：`FONT_PROBE` 在它和一个不存在的字体名（libass 换的替身）下量出来的宽、留白、高都一样，就打提示。"""
-FO_PARAMS = {"ev", "key", "box", "va", "pitch", "em", "bw", "le", "syn", "fit", "rows", "cap", "plate", "path", "tw", "grow", "rowt", "wrap",
-             "off", "why", "was", "spk", "col", "flow"}
+FO_PARAMS = {"ev", "key", "box", "va", "pitch", "em", "bw", "le", "syn", "fit", "rows", "cap", "plate", "path", "scroll", "tw", "grow", "rowt", "wrap",
+             "off", "grp", "why", "was", "spk", "col", "flow"}
 """内置认得的 `fo` 参数；扩展效果的名字另加。不认识的当场报错（`unknown=ignore` 才跳过）。"""
+ACTOR_REGION = r"(?:[^/]*/)?r(\d+)"
+"""从字幕稿的 Name 取区域号：阶段 3 写 `r<区域号>`，`default_all` 里分了组的写 `<组>/r<两位区域号>`（`script.actor_of`）。"""
 KIND_OF_STYLE = {"Panel": "block", "Choice": "choice", "Offmain": "offmain", **dict.fromkeys(draft.NAME_STYLES, "name")}
 GROW_LEAD = 1.0
 """底板跟着原文长时，原文的右沿往前领先这么多个行高（约一个字宽）：原文实际比匀速快时不露出一截。"""
@@ -74,7 +77,8 @@ GROW_LEAD = 1.0
 class Look:
     """阶段 4 的一个预设：长什么样。`label`：底板内侧右上角画区域号；`colors`：UI 黄字、非主轨浅蓝；
     `plate_color`：底板颜色取自画面（`platecolor`，要读源视频）；`flow`：竖排列（`col` 行）的摆法，`auto` 按译文内容选（`vertical.flow_of`）；
-    `latin_font`：竖排列横排时用的拉丁字体（空是跟着样式的字体；量字宽、行高照它现量，字体文件不在系统字体目录里时设 `FLOWOCR_FONTS`）。"""
+    `latin_font`：竖排列横排时用的拉丁字体，默认随包的窄体 `export.FONT_LATIN`（空是跟着样式的字体；量字宽、行高照它现量，
+    别的字体文件不在系统字体目录里时设 `FLOWOCR_FONTS`）。"""
     alpha: int
     plate: str
     typewriter: str
@@ -83,7 +87,7 @@ class Look:
     colors: bool
     plate_color: str = "off"
     flow: str = "auto"
-    latin_font: str = ""
+    latin_font: str = export.FONT_LATIN
 
 
 LOOKS = {
@@ -116,6 +120,8 @@ class Element:
     """这一行的 Effect：阶段 4 自己画的底板是 `EFFECT_PLATE`（`plate_el`），别的都是 `fo-fx`——扩展效果自称底板（kind 写 plate）的不打标。"""
     t0: int = 0
     """这个元素从源行起点后多少毫秒才出现（竖排的列各自从自己的首字时刻起，`col_elements`）；0 是和源行一起。"""
+    still: bool = False
+    """不跟着轨迹走：在动的行里也画在 `(x, y)` 上（横滚那条不动的底板）。"""
     group: int | None = None
     """底板取色时这个元素归源行里的哪一块（`col` 行逐字行的字色按它所在那块底板定，`platecolor.blocks_of`）；None 是整条源行一块。"""
 
@@ -637,7 +643,7 @@ def text_front(cells: list[tuple[str, int | None, float | None]], left: float, w
 
 
 def dialogue(layer: int, s_us: int, e_us: int, style: str, actor: str, text: str, effect: str = EFFECT_FX) -> str:
-    return (f"Dialogue: {layer},{export.ass_time(s_us, True)},{export.ass_time(e_us, False)},"
+    return (f"Dialogue: {layer},{export.ass_time(s_us)},{export.ass_time(e_us)},"
             f"{style}{FX_STYLE_SUFFIX},{actor},0,0,0,{effect},{text}")
 
 
@@ -742,8 +748,17 @@ class Typesetter:
         def probe(f: str) -> tuple:
             return tuple(widths.get(k) for k in ((f, FONT_PROBE), (export.SIDE, f, FONT_PROBE), (export.TALL, f, FONT_PROBE)))
         if hz and probe(self.look.latin_font) == probe(MISSING_FONT):
-            self.notes.append((0, f"拉丁字体 {self.look.latin_font!r} 量出来和找不到字体时的替身一样：多半 libass 找不到它"
-                                  f"（字体文件不在系统字体目录里时设 {export.FONTS_ENV} 指到它所在的目录；量字宽和阶段 5 烧字幕都要设）"))
+            env = os.environ.get(export.FONTS_ENV, "").strip()
+            if self.look.latin_font != export.FONT_LATIN:
+                why = f"字体文件不在系统字体目录里时设 {export.FONTS_ENV} 指到它所在的目录；量字宽和阶段 5 烧字幕都要设"
+            elif env:
+                why = f"设了 {export.FONTS_ENV} 时 libass 不看随包的字体目录：把 {export.FONTS_BUNDLED} 里的字体文件也放进 {export.FONTS_ENV} 指的目录"
+            elif export.fonts_dir() is None:
+                why = (f"随包的字体目录 {export.FONTS_BUNDLED} 不在，或路径里有单引号（ffmpeg 滤镜参数写不进），libass 拿不到它："
+                       f"把里面的字体装进系统，或拷到不含单引号的目录并设 {export.FONTS_ENV} 指到那里")
+            else:
+                why = f"随包的字体目录 {export.FONTS_BUNDLED} 里没有可用的 {export.FONT_LATIN}：重装 flowocr"
+            self.notes.append((0, f"拉丁字体 {self.look.latin_font!r} 量出来和找不到字体时的替身一样：多半 libass 找不到它（{why}）"))
         for x in laid.values():
             self.fit(x, widths, W)
         self.same_size(laid)
@@ -793,7 +808,7 @@ class Typesetter:
             val = f"plate={lk.plate} alpha=0x{lk.alpha:02X} typewriter={lk.typewriter} fade={lk.fade} flow={lk.flow}" \
                   f"{' label' if lk.label else ''}{' colors' if lk.colors else ''}" \
                   f"{f' plate_color={platecolor.VERSION}' if lk.plate_color == 'on' else ''}" \
-                  f"{f' latin_font={lk.latin_font}' if lk.latin_font else ''}" \
+                  f"{f' latin_font={lk.latin_font}' if hz or lk.latin_font != export.FONT_LATIN else ''}" \
                   f"{f' plates_used={chr(44).join(sorted(self.plates_used))}' if {ERASES[m] for m in self.plates_used} - {ERASES[lk.plate]} else ''}"
             last = max((k for k, ln in enumerate(info.lines) if ln.strip()), default=-1)
             info.lines.insert(last + 1, f"{INFO_KEY}: {val}")
@@ -823,6 +838,18 @@ class Typesetter:
         p = src.fo
         text = src.text
         rows_tok, plain, lead, full_ms = text_rows(text)
+        if p.get("scroll") and len(rows_tok) > 1:
+            # 横滚只有一行：人在字幕稿里加的换行并成一行（不然排版扩出第二行、横滚换算只用第一行，后面的字静默丢掉）
+            self.notes.append((src.no, f"横滚的行（scroll）只画一行：{len(rows_tok)} 行并成一行"))
+            one = rows_tok[0]
+            for r in rows_tok[1:]:
+                a, b = (plain[0] or " ")[-1:], next((t[1] for t in r if t[0] == "ch"), " ")
+                if one and r and unicodedata.east_asian_width(a) not in "WF" and unicodedata.east_asian_width(b[0]) not in "WF" \
+                        and a != " " and b != " ":
+                    one = [*one, ("ch", " ", None)]
+                one = [*one, *r]
+                plain = ["".join(PLAIN.get(t[1], t[1]) for t in one if t[0] == "ch")]
+            rows_tok = [one]
         was = parse_was(p.get("was"))
         pos, move, an, fad = (assfile.first_tag(text, k) for k in ("pos", "move", "an", "fad"))
         fs = assfile.first_tag(text, "fs", lead_only=True)      # 整行的字号；行内的 A{\fs80}B 只管后面几个字，不算
@@ -856,7 +883,7 @@ class Typesetter:
         base = tuple(box[0][:2]) if box else (0, 0)     # 轨迹 path 记的是原文框的位置：扩出行只改排版，不改这个基准
         src_box = [list(r) for r in box]                 # 扩行之前的原文框：底板跟着字长时原文只在这几行
         reflow = None
-        if kind == "line" and fit == "tr" and p.get("rows") and box and not moved:
+        if kind == "line" and fit == "tr" and p.get("rows") and box and not moved and not p.get("scroll"):
             # 正文译文：`box` 是原文整块，译文按它摆行（阶段 3 的 `view_rows` 同一函数、同一组参数）；人改过行数照样走这里
             reflow = body_params(p)
             box, mode = layout.place_rows(src_box, len(plain), reflow["va"], reflow["pitch"], self.H), "rows"
@@ -874,7 +901,7 @@ class Typesetter:
                 self.notes.append((src.no, f"正文 {n} 行、原文框 {len(box)} 个（装 {cap} 行）对不上：不按原框逐行摆"))
             if n > cap and mode != "free":
                 self.notes.append((src.no, f"正文 {n} 行、原文框装 {cap} 行：按原来一行的高度扩出 {n - cap} 行（压到别的字不管）"))
-        m = re.fullmatch(r"r(\d+)", src.actor.strip())
+        m = re.fullmatch(ACTOR_REGION, src.actor.strip())
         s0, e0 = cs_of(src.row.get("Start")) * 10_000, cs_of(src.row.get("End")) * 10_000
         tw = int(p["tw"]) if p.get("tw") not in (None, True) and full_ms is None else None
         # 逐行显字（阶段 3 的句条目）：人写了 \k 节奏以人为准；行数和段数对不上（人改了行）退回整条匀速
@@ -892,6 +919,7 @@ class Typesetter:
              "base": base, "cap": cap, "kind": kind, "mode": mode, "moved": moved, "resized": resized, "reflow": reflow,
              "fit": (fit if fit in ("src", "tr") else "src") if fit and not resized else None,
              "translated": fit == "tr", "path": path_of(p["path"]) if p.get("path") and not moved else None,
+             "scroll": box4(p["scroll"]) if p.get("scroll") not in (None, True) and p.get("path") and not moved else None,
              "region": int(m[1]) if m else -1, "start_us": s0, "end_us": e0}
         if p.get("col"):
             x["src_rowt"] = rowt_given             # 原文各列的首字时刻：人写了 \k 也照它（底板、src 擦除），见 `vertical.col_timing`
@@ -909,7 +937,8 @@ class Typesetter:
             tok_rows = carry_rows(rows_tok) if mode == "rows" else [rows_joined(rows_tok)]
             runs = [s for r in tok_rows for ln in runs_of(r) for s, _ in ln]
             marks = [k for r in tok_rows for k in ruby.keys(ruby.rubies_of(r))]       # Ruby 的位置和读音的宽
-            x["measure"] = [(font, runs + layout.width_keys(lines, False) + marks + (list(layout.EM_KEYS) if reflow else []))]
+            x["measure"] = [(font, runs + layout.width_keys(lines, False) + marks + (list(layout.EM_KEYS) if reflow else [])
+                             + (layout.scroll_keys(lines) if x["scroll"] else []))]
         return x
 
     def fit(self, x: dict, widths: dict, W: int) -> None:
@@ -922,7 +951,9 @@ class Typesetter:
             x["size"], x["wrapped"] = layout.block_layout(box, x["paras"], x["wrap"], x["font"], widths, size=keep, latin=x["latin"])
             return
         x["sizes"] = None
-        if x["fit"] == "src" and x["mode"] == "rows" and len(x["box"]) > 1 and len(x["lines"]) == len(x["box"]):
+        if x["scroll"] and x["box"] and not x["resized"]:
+            x["size"] = layout.scroll_size(x["box"][0], x["font"], None if x["translated"] else x["lines"][0], widths)
+        elif x["fit"] == "src" and x["mode"] == "rows" and len(x["box"]) > 1 and len(x["lines"]) == len(x["box"]):
             # 原文按原框逐行摆：每行按自己的框适配字号（一句一条之后，名牌下的称号、并排的小标签和正文高度不同，
             # 统一一个字号会把小字撑出框——魔裁存档界面的 `[142] Empty`）；译文整条一个字号
             x["sizes"] = [layout.fit_line([b], [ln], x["font"], widths, False, W) for b, ln in zip(x["box"], x["lines"])]
@@ -1035,12 +1066,20 @@ class Typesetter:
             line_ws = [[sum(widths.get((x["font"], s), 0.0) * (z or sz) for s, z in ln) if ln else None for ln in drawn_runs(t)]
                        for t, sz in zip(tok, sizes)]                  # 画出来的每行的宽（读音按它定中心、缩字号；空行 None）
             plate_mode = self.plate_mode_of(src, p)
+            if x["scroll"]:
+                # D3：按原文的进度比例滚。译文自不必说；原文重画也走它——叠加的字体和原文的字宽不同，一整句几千像素差几个百分点，
+                # 只按前沿对齐的话尾巴出屏时错开几百像素。轨迹、排字框、平移基准一起换（同一个换算，排出来的位置和轨迹一致）
+                to = layout.scroll_map(x["path"], x["scroll"], layout.scroll_width(x["font"], x["lines"][0], widths) * size)
+                x["path"] = [[t, to(b)] for t, b in x["path"]]
+                box = x["box"] = [to(box[0])]
+                x["base"] = tuple(box[0][:2])
             x["bands"] = None
             if x["mode"] in ("rows", "single"):
                 if x["reflow"]:                   # 正文译文：共用锚轴只按原文整块里真实的框（合成的不算）
                     axes = layout.block_axes(box, x["src_box"], x["reflow"]["synth"], tw, align, W)
                 else:
-                    axes = layout.axes_in_screen(box, tw, align, x["translated"], W, x.get("axis"))
+                    axes = layout.axes_in_screen(box, tw, align, x["translated"], W, x.get("axis"),
+                                                 moving=bool(x["scroll"]) or layout.leaves_screen(x["path"], W))
                 ink = [a + ink_shift(t, sz, x["font"], widths, align) for a, t, sz in zip(axes, tok, sizes)]   # 墨迹实际的锚轴
                 # 字的锚点：墨迹中心落在这一行的竖直中心上（`export.ink_dy`：libass 竖直居中时墨迹偏下），底板按行中心上下对称地盖
                 ys = [(r[1] + r[3]) / 2 - export.ink_dy(x["font"]) * sz for r, sz in zip(box, sizes)]
@@ -1060,12 +1099,20 @@ class Typesetter:
                                                text_hs(x, size, tok), src_rows=x["src_box"] if spread else None) if p.get("plate") else [])
                     plates = (bare if plate_mode == "src"            # 只盖原文：译文扩出的行、读音都不并进来
                               else ruby.with_rubies(bare, [[q.rect for q in rs] for rs in x["rubies"]], plate_mode, pad))
-                new = self.plate_els(x, plates, back, plate_mode, tok, tw, ink, align, widths)
+                clip = ""
+                if x["scroll"]:
+                    # 横滚：底板不动、盖住原文滑过的那条带（时长同源行）；字跟着轨迹走、横向裁到条带里，比屏窄的 ticker 不画到条带外
+                    band = x["scroll"]
+                    plates = [layout.padded(band, pad)] if p.get("plate") else []
+                    new = [replace(plate_el(pl, back), still=True) for pl in plates]
+                    clip = "\\clip(%.0f,0,%.0f,%d)" % (band[0], band[2], self.H)
+                else:
+                    new = self.plate_els(x, plates, back, plate_mode, tok, tw, ink, align, widths)
                 self.used(plate_mode, new)
                 els += new
                 for i, (y, a, t, sz) in enumerate(zip(ys, axes, tok, sizes)):
                     first, full = x["rowt"][i] if x["rowt"] else (None, x["full_ms"])
-                    els.append(Element(1, a, y, "\\an%d" % layout.ANCHOR[align], "\\fs%d%s" % (sz, ctag),
+                    els.append(Element(1, a, y, "\\an%d" % layout.ANCHOR[align], "\\fs%d%s%s" % (sz, ctag, clip),
                                        body_of(t, x["mode_tw"], full, first), "text", tail2=x["lead"], fade=True, tokens=t))
                     els += [self.ruby_el(x, q, ctag, full, first) for q in x["rubies"][i]]
                 if x["path"]:
@@ -1099,7 +1146,7 @@ class Typesetter:
             # 按画出来的底板边（`plate_el` 四条边各自取整）：边距不是整数时，按没取整的算会差一像素
             px, py = max(round(q[2]) for q in plates) - LABEL_INSET, min(round(q[1]) for q in plates) + LABEL_INSET
             els.append(Element(2, px, py, "\\an9", "\\fs%d\\bord1\\1c&H%s&" % (max(LABEL_MIN, int(LABEL_SCALE * size)), LABEL_COLOR),
-                               f"{x['region']}" + ("ui" if style == "UI" else ""), "label",
+                               f"{x['region']}" + ("ui" if style == "UI" else ""), "label", still=bool(x["scroll"]),
                                # 竖排的列各自晚出现：区域号和最早出现的那块底板一起出现
                                t0=min((e.t0 for e in els if e.kind == "plate"), default=0) if x["mode"] == "col" else 0))
         for name, mod in self.fx.items():
@@ -1334,14 +1381,17 @@ class Typesetter:
     def emit(self, x: dict, els: list[Element], segs, base) -> list[tuple[str, str]]:
         """第 3、4 步：所有元素一起按轨迹逐段展开，每段各一套（底板、正文、编号的先后照元素的顺序）；
         时间效果按**源行**的时间算——拆成几段时淡入淡出换成各段的 `\\fade`、逐字显出的时刻和人写的 `\\t` / `\\fade`
-        都减去这一段的起点，不在每段从头放一遍。扩展效果的 `tags` 挂点在每一段的元素定稿之后调，改的东西各段都在。"""
+        都减去这一段的起点，不在每段从头放一遍。扩展效果的 `tags` 挂点在每一段的元素定稿之后调，改的东西各段都在。
+        不动的元素（`still`：横滚的条带底板、区域号）不跟着切段，整条只出一次。
+        段间接缝：前一段的终点写成后一段**写出来的**起点（`ass_time` 起止都向下取整到厘秒，接缝两边写成同一个厘秒，
+        不空出、也不重叠；原来起点向上取整时，照各自取整会空出一厘秒、正好漏掉落在接缝上的那一帧）。"""
         src, p = x["src"], x["src"].fo
         s_us, e_us = x["start_us"], x["end_us"]
         dur, (fin, fout) = (e_us - s_us) // 1000, x["fad_ms"]
         whole = len(segs) == 1
         out = []
 
-        def piece(el: Element, seg, whole: bool, orig=None) -> tuple[str, str]:
+        def piece(el: Element, seg, whole: bool, orig=None, end: int | None = None) -> tuple[str, str]:
             a = (seg[0] - s_us) // 1000
             ftag = fade_tag(fin, fout, dur, a, whole)
             full = x["full_ms"] - a if x["full_ms"] is not None and x["full_ms"] - a > 0 else None
@@ -1353,22 +1403,27 @@ class Typesetter:
                 if name in p and hasattr(mod, "tags"):
                     mod.tags(x["line"], p[name], e)
             # 晚出现、从段中间切开的元素沿用整段的 \move 端点、起始时刻取负（`orig`）：和先出现的同一条插值，拼严的几块不在切开处各自取整、错开一像素
-            # 平移量按两条写进 ASS 的起点（厘秒，向上取整）之差算：按原始时刻算，非整厘秒的段会差出几毫秒、拼块错开
-            late = (export.start_cs(seg[0]) - export.start_cs(orig[0])) * 10_000 if orig else 0
-            where = e.where if e.where is not None else layout.pos_tag(e.x, e.y, orig or seg, base, late)
+            # 平移量按两条写进 ASS 的起点（厘秒，向下取整）之差算：按原始时刻算，非整厘秒的段会差出几毫秒、拼块错开
+            late = (export.ass_cs(seg[0]) - export.ass_cs(orig[0])) * 10_000 if orig else 0
+            where = (e.where if e.where is not None else "\\pos(%.0f,%.0f)" % (e.x, e.y) if e.still
+                     else layout.pos_tag(e.x, e.y, orig or seg, base, late))
             text = "{%s%s%s%s%s}%s" % (e.head, where, e.tail, ftag if e.fade else "", e.tail2, e.body)
             if e.kind == "text":            # 行内回到样式色的 `\1c`（剧本样式的闭标签）回到这一行的字色（dev 的黄 / 浅蓝、人在行首写的颜色）
                 text = assfile.recolor_inline(text, assfile.head_color(text))
             kind = e.kind if e.group is None else f"{e.kind}#{e.group}"
-            return kind, dialogue(e.layer, seg[0], seg[1], src.style, src.actor, text, e.effect)
-        for seg in segs:
+            return kind, dialogue(e.layer, seg[0], seg[1] if end is None else end, src.style, src.actor, text, e.effect)
+        out += [piece(el, (s_us, e_us, None, None), True) for el in els if el.still]
+        for i, seg in enumerate(segs):
+            end = export.ass_cs(segs[i + 1][0]) * 10_000 if i + 1 < len(segs) else None
             for el in els:
+                if el.still:
+                    continue
                 at = s_us + el.t0 * 1000             # 晚出现的元素（竖排的列）：这一段从它出现时切开，时间效果按切开后的起点换算
                 if el.t0 and at > seg[0]:
                     if at < seg[1]:
-                        out.append(piece(el, cut_seg(seg, at), False, seg))
+                        out.append(piece(el, cut_seg(seg, at), False, seg, end))
                     continue
-                out.append(piece(el, seg, whole))
+                out.append(piece(el, seg, whole, None, end))
         return out
 
     def plain(self, src: Src) -> str:

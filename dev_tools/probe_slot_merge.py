@@ -4,7 +4,7 @@
 给正则（游戏直播那批没有名表——gi-s1 的键位提示就是 `^[A-Za-z]$`）。
 **两者都只用来打标签，不进修法。**
 
-来历（methodology-audit-2 报告 §3）：`probe_nameplate_geom.py` 在 f1/f2 上
+来历（methodology-audit-2 报告 §3）：当时的名牌几何判据（七条形状阈值，已删）在 f1/f2 上
 能靠几何把名牌区域挑出来（精确 61%、召回 71–74%），**f3/f4/f5 上挑中 0 个**——
 三部的失败形状一样：名牌本该在 `cy≈0.72`、`cx` 几乎不动，
 却落在一个 `cy` 中位 0.51–0.56、`cx_std` 0.19 的巨型混合区域里。
@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 正式包（没装 flowocr 的 venv 里也能跑）
 from flowocr.analyze import build_tracks as bt  # noqa: E402
 from flowocr.artifacts import evalkit  # noqa: E402
-from probe_nameplate_geom import is_name, load_names  # noqa: E402
+from namelist import is_name, load_names  # noqa: E402
 
 
 def purity(groups: list[list[int]], flag: list[bool], pure: float) -> tuple[int, int, float]:
@@ -70,7 +70,7 @@ def purity(groups: list[list[int]], flag: list[bool], pure: float) -> tuple[int,
 
 
 def geom_str(runs, ids, W: int, H: int) -> str:
-    """cx_std 按 W 归一化——要和 probe_nameplate_geom 的那一列直接对着看。"""
+    """cx_std 按 W 归一化。"""
     rs = [runs[i] for i in ids]
     cy = st.median(r.cy for r in rs) / H
     cxs = [r.cx / W for r in rs]

@@ -40,7 +40,7 @@ def make_source(cfg: dict, remote):
     st, win = kw["stream"], kw["window"]
     return decode_shards.ShardedSource(
         cfg["video"], lanes=cfg["lanes"], stream=st, window=win, width=kw["width"],
-        height=kw["height"], pix=kw["pix"], hwaccel=kw["hwaccel"],
+        height=kw["height"], pix=kw["pix"], hwaccel=kw["hwaccel"], hw_threads=kw["hw_threads"],
         blocks=decode_shards.BlockPlan(cfg["video"], win, st.axis, cfg["block_sec"], len(cfg["lanes"]), t1=st.duration),
         aux_remote=remote, aux_clock=a.get("clock"), aux_scale=a.get("scale", 0.35))
 

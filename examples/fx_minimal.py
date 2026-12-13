@@ -6,7 +6,7 @@
 一个效果模块要有 `NAME`（它在 `fo` 里的参数名）和两个挂点里至少一个（见 `flowocr.typeset.fx` 的文件头）：
 * `elements(line, value)`：第 2 步，读排好版的 `line`（`flowocr.typeset.core.Line`：原文框 `rows`、字号、底板、起止…），返回要加的元素；
 * `tags(line, value, element)`：第 4 步，改每个元素的 tag。
-元素的位置按条目框左上角排，在动的字会和底板、正文一起按轨迹走。
+元素的位置按条目框左上角排，在动的字会和底板、正文一起按轨迹走；要钉在画面上不动的元素设 `still=True`。
 """
 from __future__ import annotations
 

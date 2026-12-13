@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib
+import json
+import re
 import subprocess
 import sys
 import inspect
@@ -86,6 +88,112 @@ def fake_frame(pts: int, cell: int, fps: int = 60, image=None):
     from flowocr.extract.framesource import Frame
     t = pts / fps
     return Frame(frame_key(t), t, image, cell, pts)
+
+
+def offset_sources(d: Path, size: str = "64x36", secs: int = 4) -> dict[str, str]:
+    """起点不为 0 的合成源（阶段 4 / 5 的时间换算守卫用）：30 fps、每秒一个关键帧、无损 h264 的 mp4（起点 0），
+    原样转封装成 mkv（`-output_ts_offset 2`，容器 start_time 2 s）和 mpegts（start_time 约 1.4 s；seek 会落到目标之后的下一个关键帧）。
+    画面亮度逐帧加 1（`50 + 帧号`），底边左起 7 个 8 px 的方块按二进制写帧号（`frame_no` 读回）。返回 {"mp4", "mkv", "ts"} -> 路径。"""
+    mp4, mkv, ts = d / "o.mp4", d / "o.mkv", d / "o.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s={size}:r=30:d={secs}",
+                    "-vf", "geq=lum='if(gte(Y,H-8)*lt(X,56),16+219*bitand(floor(N/pow(2,floor(X/8))),1),50+N)':cb=128:cr=128",
+                    "-c:v", "libx264", "-qp", "0", "-g", "30", "-pix_fmt", "yuv420p", str(mp4)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-c", "copy", "-output_ts_offset", "2", str(mkv)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-c", "copy", "-f", "mpegts", str(ts)], check=True)
+    return {"mp4": str(mp4), "mkv": str(mkv), "ts": str(ts)}
+
+
+BEEPS = "aevalsrc=0.5*sin(2*PI*440*t)*(between(t\\,0.6\\,0.7)+between(t\\,2.2\\,2.3)):s=48000"
+"""合成源的音轨：其余静音，音轨自己的 0.6 s、2.2 s 起各响 0.1 s（`beeps` 找出来，核音画同步）。"""
+
+
+def av_sources(d: Path, size: str = "64x36", secs: int = 4) -> dict[str, str]:
+    """带音轨、画面比音轨晚起步的合成源：`offset_sources` 那份画面推后 0.05 s、配上从 0 起的音轨（`BEEPS`，AAC）的 mp4
+    （容器 start_time 0，视频流从 0.05 s 起、流时长 `secs`），原样转封装成 mpegts（start_time 是音轨的起点，比视频早）。
+    返回 {"mp4", "ts"} -> 路径；画面第 N 帧在相对时间轴上的时刻用 `video_origin` 算。"""
+    v = offset_sources(d, size, secs)["mp4"]
+    mp4, ts = d / "av.mp4", d / "av.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-itsoffset", "0.05", "-i", v, "-f", "lavfi", "-t", str(secs + 0.05),
+                    "-i", BEEPS, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", str(mp4)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-map", "0", "-c", "copy", "-f", "mpegts", str(ts)], check=True)
+    return {"mp4": str(mp4), "ts": str(ts)}
+
+
+def early_source(d: Path, size: str = "64x36", secs: int = 4) -> str:
+    """另有一路先起步的流的 mpegts：第一路视频是 `offset_sources` 那份、推后 0.5 s，音轨（`BEEPS`，AAC）推后 0.2 s，
+    第二路视频（纯色）从 0 起、决定容器的 start_time。只映射第一路视频和音轨时，ffmpeg 不带 `-copyts` 会把时间轴的 0
+    挪到音轨的起点、不是容器的 start_time（`pipeline.zero_of`）。画面第 N 帧在相对时间轴上的时刻用 `video_origin` 算（约 0.5 s）。"""
+    v = offset_sources(d, size, secs)["mp4"]
+    ts = d / "early.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-itsoffset", "0.5", "-i", v, "-f", "lavfi", "-i", f"color=c=red:s=32x18:r=30:d={secs + 0.5}",
+                    "-itsoffset", "0.2", "-f", "lavfi", "-t", str(secs + 0.3), "-i", BEEPS,
+                    "-map", "0:v", "-map", "2:a", "-map", "1:v", "-c:v:0", "copy", "-c:v:1", "libx264", "-c:a", "aac",
+                    "-f", "mpegts", str(ts)], check=True)
+    return str(ts)
+
+
+def late_audio_source(d: Path, size: str = "64x36", secs: int = 4) -> str:
+    """音轨比画面晚起步的 mpegts：`offset_sources` 那份画面从 0 起，音轨（`BEEPS`，AAC）推后 0.5 s（扣掉 AAC 的前导约晚 479 ms）。
+    只映射音轨时 ffmpeg 不带 `-copyts` 把时间轴的 0 放在音轨的起点、比第一帧画面晚（`pipeline.zero_of`）。"""
+    v = offset_sources(d, size, secs)["mp4"]
+    ts = d / "late.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", v, "-itsoffset", "0.5", "-f", "lavfi", "-t", str(secs - 0.5), "-i", BEEPS,
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-f", "mpegts", str(ts)], check=True)
+    return str(ts)
+
+
+def video_origin(video: str) -> float:
+    """视频流第一帧在相对时间轴上的时刻（视频流的 start_time − 容器的 start_time，秒）：第 N 帧在它 + N / 帧率。"""
+    js = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                    "stream=start_time:format=start_time", "-of", "json", video],
+                                   capture_output=True, text=True, check=True).stdout)
+    return float(js["streams"][0]["start_time"]) - float(js["format"]["start_time"])
+
+
+def beeps(video: str) -> list[float]:
+    """音轨（第一路）里每一响开始的时刻，相对时间轴（减过容器的 start_time）上的秒；`BEEPS` 那样的音轨用
+    （一响之后 0.2 s 内又静下来的才算：片尾那次 silence_end 是流结束，不是响）。"""
+    js = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "json", video],
+                                   capture_output=True, text=True, check=True).stdout)
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-copyts", "-i", video, "-map", "0:a:0", "-af", "silencedetect=n=-30dB:d=0.05",
+                        "-f", "null", "-"], capture_output=True, text=True, errors="replace")
+    ends = [float(x) for x in re.findall(r"silence_end:\s*(-?[\d.]+)", r.stderr)]
+    starts = [float(x) for x in re.findall(r"silence_start:\s*(-?[\d.]+)", r.stderr)]
+    return [e - float(js["format"]["start_time"]) for e in ends if any(e < s <= e + 0.2 for s in starts)]
+
+
+def frame_times(video: str, h: int, w: int) -> list[tuple[float, int]]:
+    """成品逐帧 (相对时间轴上的时刻, 源帧号 `frame_no`)：读的时候不从 0 起补帧。"""
+    js = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "json", video],
+                                   capture_output=True, text=True, check=True).stdout)
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-copyts", "-i", video, "-map", "0:v:0", "-fps_mode", "passthrough",
+                        "-vf", "showinfo", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True)
+    ts = [float(x) - float(js["format"]["start_time"]) for x in re.findall(rb"pts_time:\s*(-?[\d.e+-]+)", r.stderr)]
+    import numpy as np
+    a = np.frombuffer(r.stdout, np.uint8).reshape(-1, h, w)
+    return list(zip(ts, (frame_no(f) for f in a)))
+
+
+def av_drift(out: str, src: str, fps: float = 30.0) -> float | None:
+    """成品的音画相对位置和源差多少秒：成品里每一响按每一帧分别对回源的相对时间轴（源里该帧在 `video_origin` + 帧号 / 帧率，
+    `fps` 是源的帧率），和源里最近的那一响比，取所有帧、所有响里最大的绝对差（换过帧率时各帧落格的误差不同）。成品里一响都没有是 None。"""
+    fr = frame_times(out, *_size(out))
+    off = video_origin(src)
+    ref = beeps(src)
+    got = [b - t + off + n / fps for b in beeps(out) for t, n in fr]
+    return max(min(abs(g - r) for r in ref) for g in got) if got else None
+
+
+def _size(video: str) -> tuple[int, int]:
+    js = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json",
+                                    video], capture_output=True, text=True, check=True).stdout)["streams"][0]
+    return js["height"], js["width"]
+
+
+def frame_no(img) -> int:
+    """`offset_sources` 画面底边的二进制方块读回帧号（灰度图或 BGR 图，原尺寸；方块中心亮的是 1）。"""
+    g = img if img.ndim == 2 else img.mean(axis=2)
+    return sum(1 << b for b in range(7) if g[g.shape[0] - 4, 8 * b + 4] > 128)
 
 
 def check(name: str, cond: bool, detail: str = "") -> None:
@@ -562,8 +670,10 @@ def synthetic_gamescript(d: Path) -> dict:
 
 
 def _mini_bundle(d: Path, game: str = "genshin", tables=("quests", "reminders"),
-                 langs=(("ja", "jp"), ("zh-Hans", "chs")), compress: bool = True, n: int = 3) -> Path:
-    """按 `gtd-bundle/1` 手搭一个迷你包目录（清单、两种哈希、指纹都按协议算）。返回目录。"""
+                 langs=(("ja", "jp"), ("zh-Hans", "chs")), compress: bool = True, n: int = 3,
+                 rows: dict | None = None) -> Path:
+    """按 `gtd-bundle/1` 手搭一个迷你包目录（清单、两种哈希、指纹都按协议算）。返回目录。
+    `rows` 给某张表 `(语种码, 行号) -> 行` 的函数时那张表按它写（要真实形状的表用），其余表一行 `{"id", "text"}`。"""
     import hashlib
     import json as _json
     import zstandard
@@ -572,7 +682,8 @@ def _mini_bundle(d: Path, game: str = "genshin", tables=("quests", "reminders"),
     files = []
     for t in tables:
         for code, suf in langs:
-            body = "".join(_json.dumps({"id": i, "text": f"{t}-{code}-{i}"}, ensure_ascii=False) + "\n"
+            row = (rows or {}).get(t) or (lambda c, i, t=t: {"id": i, "text": f"{t}-{c}-{i}"})
+            body = "".join(_json.dumps(row(code, i), ensure_ascii=False) + "\n"
                            for i in range(n)).encode("utf-8")
             name = f"{t}_{suf}.jsonl" + (".zst" if compress else "")
             stored = zstandard.ZstdCompressor(level=3).compress(body) if compress else body
@@ -605,4 +716,32 @@ def _zip_bundle(src: Path, dst: Path, game: str = "genshin", tamper: str | None 
     return dst
 
 
-__all__ = ['ROOT', 'FAILED', 'evalkit', 'srtio', 'importlib', 'subprocess', 'sys', 'inspect', 'tempfile', 'Path', 'raises', 'fake_stream', 'window2', 'fake_frame', 'check', 'high_quality_default', 'FIXED_PAD', 'fixed_pad', 'fake_widths', 'render_overlay', 'SRT_OK', '_shard_behaviour_checks', 'COMMON', 'synthetic_gamescript', '_mini_bundle', '_zip_bundle']
+__all__ = ['ROOT', 'FAILED', 'evalkit', 'srtio', 'importlib', 'subprocess', 'sys', 'inspect', 'tempfile', 'Path', 'raises', 'fake_stream', 'window2', 'fake_frame', 'offset_sources', 'av_sources', 'early_source', 'late_audio_source', 'video_origin', 'BEEPS', 'beeps', 'frame_times', 'av_drift', 'frame_no', 'check','high_quality_default', 'FIXED_PAD', 'fixed_pad', 'fake_widths', 'render_overlay', 'SRT_OK', '_shard_behaviour_checks', 'COMMON', 'synthetic_gamescript', '_mini_bundle', '_zip_bundle', 'with_main']
+
+
+def with_main(doc: dict, rid: str = "r00", fresh: bool = False) -> dict:
+    """把"主轨就是区域轨 `rid`"写法的夹具改成 `flowocr-tracks/2` 的样子：加一条 `kind=main`、`id=main` 的主轨（种子是这块区域、cue 照抄），
+    在主轨 cue 里的事件带 `main` 标，`provenance.main_track` 指 `main`；`band` 的范围取主轨行框（`offmain.band_of`，旧写法下 offmain 的带就是这么取的）。
+    `doc` 和它的事件就地改（夹具外面拿着的 `evs` 看得到分组）；和别的夹具共享事件的，先拷一份再给。
+    `fresh`：从一份已经有主轨的夹具派生（`{**doc, "tracks": [...]}` 换了区域轨的 cue）时用：扔掉旧主轨、事件拷一份、`main` 标按新的 cue 重打。"""
+    if fresh:
+        doc["tracks"] = [t for t in doc["tracks"] if t["kind"] != "main"]
+        doc["events"] = [{**e, "flags": [f for f in e.get("flags") or () if f != "main"]} for e in doc["events"]]
+    tr = next(t for t in doc["tracks"] if t["id"] == rid)
+    cues = [{**c, "id": f"main{c['id']}"} if "id" in c else dict(c) for c in tr["cues"]]
+    ids = {e for c in cues for e in c["events"]}
+    band = {"cy": 0.85, "h": 0.04, "x0": 0.1, "x1": 0.9, "y0": 0.8, "y1": 0.9, "n_core": 1}
+    boxes = [doc["events"][i]["box"] for i in sorted(ids) if "box" in doc["events"][i]]
+    if boxes and "size" in doc:
+        from flowocr.analyze import offmain
+        W, H = doc["size"]
+        b = offmain.band_of(boxes)
+        band = {"cy": (b.y0 + b.y1) / 2 / H, "h": b.h / H, "x0": b.x0 / W, "x1": b.x1 / W, "y0": b.y0 / H, "y1": b.y1 / H, "n_core": len(boxes)}
+    doc["provenance"] = {**doc.get("provenance", {}), "main_track": "main"}
+    doc["tracks"] = [*doc["tracks"], {"id": "main", "kind": "main", "seed": tr.get("region", 0), "band": band,
+                                      "label": tr.get("label", ""), "srt": f"{doc.get('tag', 't')}-main.srt",
+                                      "ui_lines": list(tr.get("ui_lines") or ()), "cues": cues}]
+    for k, e in enumerate(doc["events"]):
+        if e.get("id", k) in ids:
+            e["flags"] = [f for f in e.get("flags") or () if f != "main"] + ["main"]
+    return doc

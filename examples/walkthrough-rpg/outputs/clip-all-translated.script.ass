@@ -1,0 +1,40 @@
+[Script Info]
+ScriptType: v4.00+
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+PlayResX: 1920
+PlayResY: 1080
+FlowOCR Script: 1
+FlowOCR Source: clip flowocr-tracks/2 events-sha256:0aa20107b78a
+FlowOCR Code: 081ffa6a4ce6
+FlowOCR Note: OCR 原文，全部区域轨
+FlowOCR Video: examples/walkthrough-rpg/clip.mp4
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Body,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Extra,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Name,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Title,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: PlainName,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: StrayName,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Choice,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Offmain,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Panel,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: UI,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Special,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:23.00,Body,ui/r08,0,0,0,fo:ev=22;box=360 609 544 649;fit=src;rows;plate;off;grp=label:static-overlay;was=pos:452 627|fs:50|an:5,{\an5\pos(452,627)\fs50\bord4.5}前方　灯塔
+Dialogue: 0,0:00:00.23,0:00:04.60,Name,r0,0,0,0,fo:ev=0;box=298 782 372 824;fit=src;rows;plate;was=pos:298 801|fs:56|an:4,{\an4\pos(298,801)\fs56\bord4.8}里欧
+Dialogue: 0,0:00:00.23,0:00:04.60,Body,r0,0,0,0,fo:ev=1;box=298 868 1240 917;fit=src;rows;plate;tw=1333;grow=0+1333;was=pos:298 890|fs:59|an:4,{\an4\pos(298,890)\fs59\bord5\fad(0,33)}这是……星星的碎片？还有一点点温热。
+Dialogue: 0,0:00:02.03,0:00:05.36,Body,scene/r06,0,0,0,fo:ev=20;box=122 486 546 522;fit=src;rows;plate;off;grp=label:noise;was=pos:334 502|fs:45|an:5,{\an5\pos(334,502)\fs45\bord4.2\fad(166,233)}获得了「星之碎片」
+Dialogue: 0,0:00:04.90,0:00:15.13,Name,r0,0,0,0,fo:ev=2;box=289 777 377 831;fit=src;rows;plate;was=pos:289 801|fs:63|an:4,{\an4\pos(289,801)\fs63\bord5.2}濑娜
+Dialogue: 0,0:00:04.90,0:00:09.63,Body,r0,0,0,0,fo:ev=3 4;box=298 870 1042 917|292 931 1026 985;fit=src;rows;plate;tw=1933;grow=0+833|1033+1933;rowt=0+833|1033+1933;was=pos:298 925|fs:56|an:4,{\an4\pos(298,925)\fs56\bord4.8\fad(0,33)}这蓝色的光，和灯塔的灯是同一种颜色……\N背面还刻着爷爷的字。
+Dialogue: 0,0:00:10.03,0:00:15.13,Body,r0,0,0,0,fo:ev=6;box=316 863 1372 917;fit=src;rows;plate;tw=1700;grow=0+1700;was=pos:316 888|fs:56|an:4,{\an4\pos(316,888)\fs56\bord4.8\fad(0,33)}『致濑娜。灯火，是为等待归人的人而燃的。』
+Dialogue: 0,0:00:15.43,0:00:23.00,Name,r0,0,0,0,fo:ev=7;box=296 778 374 826;fit=src;rows;plate;was=pos:296 800|fs:62|an:4,{\an4\pos(296,800)\fs62\bord5.1}里欧
+Dialogue: 0,0:00:15.43,0:00:23.00,Body,r0,0,0,0,fo:ev=8 9;box=300 868 1232 919|294 933 470 983;fit=src;rows;plate;tw=1466;grow=0+1200|1300+1466;rowt=0+1200|1300+1466;was=pos:300 923|fs:56|an:4,{\an4\pos(300,923)\fs56\bord4.8}爷爷一定也在某个地方，等着那盏灯。\N既然这样——
+Dialogue: 0,0:00:18.10,0:00:23.00,Body,scene/r07,0,0,0,fo:ev=21;box=832 558 1084 594;fit=src;rows;plate;off;grp=label:noise;was=pos:958 574|fs:48|an:5,{\an5\pos(958,574)\fs48\bord4.4\fad(100,0)}握住濑娜的手
+Dialogue: 0,0:00:18.13,0:00:23.00,Body,scene/r05,0,0,0,fo:ev=19;box=814 463 1102 504;fit=src;rows;plate;off;grp=label:noise;was=pos:958 482|fs:48|an:5,{\an5\pos(958,482)\fs48\bord4.4\fad(66,0)}再在山丘上找找
+Dialogue: 0,0:00:18.16,0:00:23.00,Body,scene/r04,0,0,0,fo:ev=18;box=846 367 1064 411;fit=src;rows;plate;off;grp=label:noise;was=pos:955 387|fs:50|an:5,{\an5\pos(955,387)\fs50\bord4.5}赶快去灯塔

@@ -1,5 +1,6 @@
 """两份建轨产物是不是**同一个结果**：`<tag>-tracks.json` 去掉 `provenance`（git_head / code_fp / argv 这类追溯字段，两棵树必然不同）
-之后逐字节比，外加同目录下所有 `.srt` 逐字节比。给"逐字节相同地提速"这类改动当验收尺（analysis-speed 实验）。
+（以及 `boundary_refined.code_fp`）之后逐字节比，外加 provenance 里决定导出结果的两项（`main_track` / `main_cues`）。建轨不写 SRT，SRT 是这份 JSON 的投影，
+JSON 相同导出就相同，不另比文件。给"逐字节相同地提速"这类改动当验收尺（analysis-speed 实验）。
 
     python dev_tools/tracks_identical.py <目录 A> <目录 B>
 
@@ -13,9 +14,15 @@ import sys
 from pathlib import Path
 
 
+PROV_KEYS = ("main_track", "main_cues")
+"""provenance 里不是追溯字段、而是结果的那几项：哪条轨导出成主轨、导出多少条。"""
+
+
 def canon(p: Path) -> str:
     d = json.loads(p.read_text(encoding="utf-8"))
-    d.pop("provenance", None)
+    prov = d.pop("provenance", None) or {}
+    d["provenance"] = {k: prov.get(k) for k in PROV_KEYS}
+    (d.get("boundary_refined") or {}).pop("code_fp", None)       # 回抠代码的指纹，同是追溯字段
     return json.dumps(d, ensure_ascii=False, sort_keys=False)
 
 
@@ -38,19 +45,10 @@ def main(argv: list[str] | None = None) -> int:
     ca, cb = canon(ta[0]), canon(tb[0])
     if ca != cb:
         bad += 1
-        print(f"✗ tracks.json（去掉 provenance）不同，{len(ca)} 对 {len(cb)} 字符；{first_diff(ca, cb)}")
-    sa = {p.name: p for p in da.glob("*.srt")}
-    sb = {p.name: p for p in db.glob("*.srt")}
-    if set(sa) != set(sb):
-        bad += 1
-        print(f"✗ SRT 文件集合不同：只在 A {sorted(set(sa) - set(sb))}，只在 B {sorted(set(sb) - set(sa))}")
-    for name in sorted(set(sa) & set(sb)):
-        if sa[name].read_bytes() != sb[name].read_bytes():
-            bad += 1
-            print(f"✗ {name} 不同")
+        print(f"✗ tracks.json（provenance 只留 {'/'.join(PROV_KEYS)}）不同，{len(ca)} 对 {len(cb)} 字符；{first_diff(ca, cb)}")
     if bad:
         return 1
-    print(f"✓ 相同：tracks.json（去掉 provenance）+ {len(sa)} 份 SRT 逐字节相同")
+    print(f"✓ 相同：tracks.json（provenance 只留 {'/'.join(PROV_KEYS)}）逐字节相同")
     return 0
 
 

@@ -38,8 +38,8 @@ MANIFEST="data/samples.json"
 source "$CODE/explore/env.sh"          # 缓存（uv / HF 等）指到数据根下 explore 的缓存目录，不落用户目录（残留清单）；开发机的 FLOWOCR_GAMETEXT
 
 SET=${1:-list}
-case "$SET" in list|quick|evidence|holdout2|zh|vertical) ;; *)
-  echo "用法：bash dev_tools/sampleset.sh list|quick|evidence|holdout2|zh|vertical [id…]"; exit 2;; esac
+case "$SET" in list|quick|evidence|holdout2|zh|vertical|fresh) ;; *)
+  echo "用法：bash dev_tools/sampleset.sh list|quick|evidence|holdout2|zh|vertical|fresh [id…]"; exit 2;; esac
 shift || true
 ONLY="$*"                   # 给了 id 就只跑这几段（**素材时长照旧按整个集子打印**，别以为跑了全套）
 
@@ -146,9 +146,9 @@ print(s['video'], s['start_s'], s['end_s'])" "$id" "$MANIFEST" | tr -d '\r')
   fi
   # 失败只看 build_tracks 自己的退出码：短片可能一行摘要都没有（没有主轨候选），grep 什么都没挑出来不算失败
   "$PY" -m flowocr.analyze.build_tracks "$OBS" --outdir "out/samples/$id$ARM" --tag "$id" \
-    2>&1 | grep -E '主轨候选|主轨并带|槽位最终一致性|常驻 UI 剔除'
+    2>&1 | grep -E '主轨候选|主轨挑 run|槽位最终一致性|常驻 UI 剔除'
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "**[fail] $id build_tracks**"; FAILED=$((FAILED+1)); continue; }
-  MAIN=$("$PY" -m flowocr.artifacts.tracksio "out/samples/$id$ARM/$id-tracks.json" main_srt)
+  MAIN=$("$PY" -m flowocr.artifacts.tracksio "out/samples/$id$ARM/$id-tracks.json" main_track)
   if [ -n "$MAIN" ]; then
     # **--hours 必须给**：不给就按产物自己的时间跨度算，短窗口上"条/h"会虚高
     # 一个数量级（yuka 那两段密窗打出 996–2040，而整片正常值是 570–670），
@@ -160,7 +160,7 @@ lo = m.get('start_sec') or 0.0
 hi = m.get('end_sec') or 0.0
 print(round(max(hi - lo, 1e-6) / 3600, 6))" "$OBS")
     # 体检只在出错时非零（报警照样返回 0）；出错要计进失败，别让驱动照样报成功（2026-09-24 整理复审）
-    "$PY" "$CODE"/dev_tools/track_health.py "out/samples/$id$ARM/$MAIN" --hours "$HRS" \
+    "$PY" "$CODE"/dev_tools/track_health.py "out/samples/$id$ARM/$id-tracks.json" --hours "$HRS" \
       || { echo "**[fail] $id track_health**"; FAILED=$((FAILED+1)); }
   else
     echo "  **没有主轨**"

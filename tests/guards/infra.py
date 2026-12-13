@@ -184,7 +184,9 @@ def t_added_knobs() -> None:
 
     base = ["x.mp4", "--out", "y.jsonl"]
     want = ocr_args.config_of(base)
-    old = {k: v for k, v in want.items() if k not in ocr_args.ADDED_NOOP}
+    # 附带键：只在它的旋钮开着时写（`small_text_rev` 跟着不是 off 的 `--small-text`），旋钮出现之前的产物也没有它
+    tagalong = {"small_text_rev"}
+    old = {k: v for k, v in want.items() if k not in ocr_args.ADDED_NOOP and k not in tagalong}
     # ⚠ ADDED_NOOP 存的是**这个旋钮出现之前的行为**，不是"当前默认"——这两个在默认翻过之后就分家了
     # （2026-09-20 `--rec-engine` 翻成 ort，ADDED_NOOP 仍记 paddle）。所以"缺键 -> 不算差异"
     # 只对**没翻过默认**的那批成立；翻过的那几个，要的是**显式回退臂**才对得上。
@@ -214,9 +216,9 @@ def t_added_knobs() -> None:
           f"{ocr_args.config_differs(_old_paddle_det, want)} / {ocr_args.config_differs(_small, want)}")
     check("默认翻过的那几个：缺键 + 现默认 -> 照样报差异（老产物是另一条路产的，该重建）",
           ocr_args.config_differs(old, want)       # det_onnx 的旧默认和新默认同属 EQUIV_VALUES 的一类（owner 认可的那批），不算
-          == sorted(k for k, v in ocr_args.ADDED_NOOP.items() if not ocr_args.same_value(k, want.get(k), v)
+          == sorted([k for k, v in ocr_args.ADDED_NOOP.items() if not ocr_args.same_value(k, want.get(k), v)
                     and k not in ocr_args.NOISE_EQUIV
-                    and not (k in ocr_args.NOISE_EQUIV_IF and ocr_args.NOISE_EQUIV_IF[k](old, want))),
+                    and not (k in ocr_args.NOISE_EQUIV_IF and ocr_args.NOISE_EQUIV_IF[k](old, want))] + [*(tagalong & set(want))]),
           # 翻过默认、但 owner 定为噪音级的（det_engine，限验证过的模型对）不比
           str(ocr_args.config_differs(old, want)))
     _old_ort = {**old, **{k: want[k] for k in ident}}     # 身份串照现在的值补上（它们没有回退臂，见上），只看新旋钮
@@ -341,8 +343,11 @@ def t_provenance() -> None:
                 if not more:
                     break
                 lazy |= more
-            check(f"{mod.rsplit('.', 1)[1]} 的指纹文件表 = 它自己 + 它 import 的本地模块（仓库相对路径；多出来的只许是函数里懒 import 的，及其顶格 import）",
-                  local <= set(m_.CODE_FP_FILES) and set(m_.CODE_FP_FILES) - local <= lazy,
+            # 模型文件（`models/*.json`）：表里某个模块的源码点了它的名字（`textscore.MODEL_PATH`）——换了模型产物就变，进指纹是对的
+            models = {f for f in m_.CODE_FP_FILES if f.endswith(".json") and "/models/" in f
+                      and any(Path(f).name in (ROOT / g).read_text(encoding="utf-8") for g in m_.CODE_FP_FILES if g.endswith(".py"))}
+            check(f"{mod.rsplit('.', 1)[1]} 的指纹文件表 = 它自己 + 它 import 的本地模块（仓库相对路径；多出来的只许是函数里懒 import 的，及其顶格 import，和这些模块点了名的模型文件）",
+                  local <= set(m_.CODE_FP_FILES) and set(m_.CODE_FP_FILES) - local <= lazy | models,
                   f"import 出来的是 {sorted(local)}，懒 import {sorted(lazy)}，表里是 {sorted(m_.CODE_FP_FILES)}")
         # 懒 import 的本地模块也决定产物（2026-09-23：build_tracks 的 regions / slot_learned 两个都漏过）。
         # 例外要明说理由。gamescript / scriptmatch 的懒 import（build_tracks / 输出预设）还没核，记在 decode-buffer §8.15
@@ -357,39 +362,71 @@ def t_provenance() -> None:
         check("build_tracks 的聚类路径顶格 import 的本地模块也在指纹表里（slot_lines -> slot_modes、slot_learned -> pair_features）", not deep, sorted(deep))
         check("指纹表里没有 tools/ 的文件（已迁模块全在 src/，tools/ 里只剩探针）",
               not any(f.startswith("tools/") for mod in fp_mods for f in importlib.import_module(mod).CODE_FP_FILES))
-        crlf, lf, other = (Path(d) / x for x in ("crlf", "lf", "other"))
-        for p, body in ((crlf, b"x = 1\r\ny = 2\r\n"), (lf, b"x = 1\ny = 2\n"), (other, b"x = 1\ny = 3\n")):
-            p.mkdir()
-            (p / "a.py").write_bytes(body)
-        fp = {p.name: bt.code_fp(("a.py",), p) for p in (crlf, lf, other)}
+        variants = {
+            "crlf": b"x = 1\r\ny = 2\r\n",
+            "lf": b"x = 1\ny = 2\n",
+            "other": b"x = 1\ny = 3\n",
+            "base": b'"""mod doc"""\ndef f(a):\n    """doc"""\n    return a + 1\nK = 2\n"""K doc"""\n',
+            "notes": b'# new comment\n"""changed mod doc"""\n\ndef f(a):  # tail\n    """changed doc"""\n    return a+1\nK = 2\n"""changed K doc"""\n',
+            "code": b'"""mod doc"""\ndef f(a):\n    """doc"""\n    return a + 2\nK = 2\n"""K doc"""\n',
+            "fstr": b'"""mod doc"""\ndef f(a):\n    """doc"""\n    f"{a}"\n    return a + 1\nK = 2\n"""K doc"""\n',
+            "docfn": b'def g():\n    """only doc"""\n',
+            "passfn": b'def g():\n    pass\n',
+            "sa": b'S = "a"\ndef h():\n    return "x"\n',
+            "sb": b'S = "b"\ndef h():\n    return "x"\n',
+            "sc": b'S = "a"\ndef h():\n    return "y"\n',
+            "nested": b'class C:\n    def m(self, a):\n        if a:\n            return 1\n        else:\n            return 2\n'
+                      b'try:\n    import os\nfinally:\n    pass\n',
+            "nested_doc": b'"""m"""\nclass C:\n    """c"""\n    def m(self, a):\n        """d"""\n        if a:\n            "if note"\n            return 1\n'
+                          b'        else:\n            "else note"\n            return 2\ntry:\n    import os\n    "try note"\nfinally:\n    "fin note"\n',
+            "empty": b'',
+            "onlydoc": b'"""only a module doc"""\n',
+        }
+        for name, body in variants.items():
+            (Path(d) / name).mkdir()
+            (Path(d) / name / "a.py").write_bytes(body)
+        fp = {name: bt.code_fp(("a.py",), Path(d) / name) for name in variants}
         check("指纹不看换行风格（主 checkout 和槽的 autocrlf 可能不同），改一个字就变",
               fp["crlf"] == fp["lf"] != fp["other"], fp)
+        check("指纹不看注释、docstring、属性说明和排版（只改说明文字不让建轨缓存失效），改代码或加 f-string 语句就变",
+              fp["base"] == fp["notes"] and len({fp["base"], fp["code"], fp["fstr"]}) == 3
+              and fp["docfn"] == fp["passfn"], fp)
+        check("增删 docstring（模块 / 类 / 方法）和 if / else / try / finally 里的裸字符串不换指纹；空模块等于只有 docstring 的模块",
+              fp["nested"] == fp["nested_doc"] and fp["empty"] == fp["onlydoc"], fp)
+        check("值位置上的字符串常量（赋值右边、return）改了换指纹",
+              len({fp["sa"], fp["sb"], fp["sc"]}) == 3, fp)
+        (Path(d) / "j").mkdir()
+        for body in (b'{"a": 1}\r\n', b'{"a": 1}\n', b'{"a":1}\n'):
+            (Path(d) / "j" / "m.json").write_bytes(body)
+            fp.setdefault("json", []).append(bt.code_fp(("m.json",), Path(d) / "j"))
+        check("非 .py 文件（随包模型）按原字节算指纹，只统一换行",
+              fp["json"][0] == fp["json"][1] != fp["json"][2], fp["json"])
 
         check("provenance 记下参数", got["args"]["ui_share"] == 0.5)
         # argv 记的是"命令行上真打了什么"，head2head.sh 拿它判断旋钮变没变
         # （methodology-audit-3 报告 §4：缓存只看 mtime，换了 BUILD_ARGS 会静默复用）
         check("provenance 记下 argv", isinstance(got.get("argv"), list))
 
-        # 主轨文件名由 build_tracks 定，下游不许 glob 猜（2026-09-07）
-        got2 = bt.provenance(args, {}, "t-region01-subtitle.srt", "r01", 4387)
-        check("provenance 写下主轨是哪条轨、哪个文件、多少条",
-              got2["main_srt"] == "t-region01-subtitle.srt" and got2["main_cues"] == 4387
-              and got2["main_track"] == "r01")
+        # 主轨是哪条由 build_tracks 定，下游不许 glob 猜（2026-09-07）；建轨不写 SRT，provenance 不记文件名
+        got2 = bt.provenance(args, {}, "r01", 4387)
+        check("provenance 写下主轨是哪条轨、导出多少条，不记 SRT 文件名",
+              got2["main_track"] == "r01" and got2["main_cues"] == 4387 and "main_srt" not in got2, got2)
 
-        # 上一轮的区域 SRT 必须清掉，否则同 index 不同 label 的旧文件会被 glob 抢走
+        # 上一轮导出 / 旧版建轨写的 SRT 必须清掉，否则同 index 不同 label 的旧文件会被 glob 抢走
         od = Path(d) / "od"
-        od.mkdir()
+        (od / "t-regions").mkdir(parents=True)
         for name in ("t-region01-static-overlay.srt", "t-region01-subtitle.srt",
-                     "t-region00-subtitle.srt"):
+                     "t-regions/t-region00-subtitle.srt", "t-offmain-ui.srt", "t-nameplate.srt"):
             (od / name).write_text("", encoding="utf-8")
         (od / "other-region01-subtitle.srt").write_text("", encoding="utf-8")
-        for name in ("t-tracks.json", "t-main-full.srt", "t-matched.json"):
+        for name in ("t-tracks.json", "t-main.srt", "t-main-full.srt", "t-matched.json"):
             (od / name).write_text("{}", encoding="utf-8")
-        n = bt.clear_stale_srts(od, "t")
-        check("清掉本 tag 的旧区域 SRT、-full 派生物和上一轮的 tracks.json（建轨成功才重写它）", n == 5, n)
+        n = bt.clear_stale_products(od, "t")
+        check("清掉本 tag 导出过的 SRT（区域 / 分组 / 主轨 / 名牌，含 -full）和上一轮的 tracks.json（建轨成功才重写它）", n == 8, n)
         check("别的 tag 和下游产物不动",
-              {q.name for q in od.iterdir()} == {"other-region01-subtitle.srt", "t-matched.json"},
-              sorted(q.name for q in od.iterdir()))
+              {q.relative_to(od).as_posix() for q in od.rglob("*") if q.is_file()}
+              == {"other-region01-subtitle.srt", "t-matched.json"},
+              sorted(q.name for q in od.rglob("*")))
 
         # 版本不一致要出声
         for film, head in (("f1", "aaaaaaaaaaaa"), ("f2", "bbbbbbbbbbbb")):
@@ -749,15 +786,33 @@ def t_package() -> None:
     import re
     # 版本号只写在 pyproject.toml；CHANGELOG 最上面那个已发布的标题要是它，release workflow 发版时再核一遍 tag
     import tomllib
-    ver = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    ver = project["version"]
     heads = [m.group(1) for m in re.finditer(r"^## (\S+?)(?=[ （]|$)", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)]
     released = next((h for h in heads if h != "未发布"), None)
     check("CHANGELOG 最上面那个已发布的标题与 pyproject.toml 的 version 相同", released == ver, (released, ver))
-    # 只建有真代码的模块：空壳子包不许先摆上（§4）
-    empties = [p.name for p in (ROOT / "src" / "flowocr").iterdir()
-               if p.is_dir() and p.name != "__pycache__"
-               and not any(f.suffix == ".py" and f.name != "__init__.py" for f in p.rglob("*"))]
-    check("src/flowocr 下没有只有 __init__ 的空子包", not empties, empties)
+    # 命令行入口指向的函数要真的在：拼错只在装好的用户敲命令时才发作。静态查（入口模块有的顶层拉推理库）
+    import ast
+    scripts = project["scripts"]
+    broken = []
+    for name, target in scripts.items():
+        mod, _, fn = target.partition(":")
+        parts = mod.split(".")
+        rel = ROOT / "src" / Path(*parts)
+        src = rel / "__init__.py" if (rel / "__init__.py").is_file() else rel.with_suffix(".py")   # 包优先，和 import 一样
+        if not all(p.isidentifier() for p in parts) or not src.is_file() or fn not in {n.name for n in ast.parse(src.read_text(encoding="utf-8")).body
+                                           if isinstance(n, ast.FunctionDef)}:
+            broken.append(f"{name} = {target}")
+    check(f"pyproject 的 {len(scripts)} 个命令行入口都指向模块里真有的顶层函数",
+          len(scripts) > 10 and not broken, broken)
+    # 只建有真代码的模块：空壳子包不许先摆上（§4）。没有 __init__ 的目录只许是 package-data 登记过、有文件的数据目录（随包的 `fonts/`）
+    pkg_data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"].get("flowocr", [])
+    data_dirs = {g.split("/")[0] for g in pkg_data if "/" in g}
+    subdirs = [p for p in (ROOT / "src" / "flowocr").iterdir() if p.is_dir() and p.name != "__pycache__"]
+    empties = [p.name for p in subdirs
+               if not any(f.suffix == ".py" and f.name != "__init__.py" for f in p.rglob("*"))
+               and not (p.name in data_dirs and not (p / "__init__.py").exists() and any(p.iterdir()))]
+    check("src/flowocr 下没有空子包、空目录；没 __init__ 的只有 package-data 登记过、有文件的数据目录", not empties, empties)
     # 指纹的实现只有一份：build_tracks / ocr_args 的 code_fp 都转发到它
     from flowocr.analyze import build_tracks as bt
     from flowocr.extract import ocr_args
@@ -766,8 +821,14 @@ def t_package() -> None:
     check("git_head / DIRTY_PATHS 只在 flowocr.provenance 里定义（build_tracks 只转发）",
           bt.git_head is P.git_head and bt.DIRTY_PATHS is P.DIRTY_PATHS
           and "def git_head" not in bt_src and "DIRTY_PATHS = " not in bt_src)
-    check("code_fp 的 hash 只在 flowocr.provenance 里算（build_tracks / ocr_args 都不再自己 sha256）",
-          "hashlib" not in bt_src.split("def code_fp")[1][:400] and "hashlib.sha256" not in oa_src)
+    sl_src = (ROOT / "src" / "flowocr" / "analyze" / "slot_learned.py").read_text(encoding="utf-8")
+    check("code_fp 的 hash 只在 flowocr.provenance 里算（build_tracks / ocr_args / slot_learned.fingerprint 都不再自己 sha256）",
+          "hashlib" not in bt_src.split("def code_fp")[1][:400] and "hashlib.sha256" not in oa_src
+          and "hashlib" not in sl_src.split("def fingerprint")[1][:600])
+    from flowocr.analyze import slot_learned as SL
+    check("聚类路径的指纹 = provenance.code_fp(FP_FILES)，文件都在",
+          all(SL.fingerprint(k) == P.code_fp(SL.FP_FILES[k]) for k in SL.FP_FILES)
+          and all(P.file_of(f).is_file() for k in SL.FP_FILES for f in SL.FP_FILES[k]))
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "a").mkdir()

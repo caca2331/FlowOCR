@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 正式包（没装 flowocr 的 venv 里也能跑）
 from flowocr.analyze import build_tracks as bt  # noqa: E402
 from flowocr.artifacts import evalkit  # noqa: E402
+from flowocr.artifacts import obsio  # noqa: E402
 
 
 def steps_of(run: bt.Run) -> list[tuple[int, float, float, int]]:
@@ -120,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     lines = Path(a.obs).read_text(encoding="utf-8").splitlines()
     meta = json.loads(lines[0])["_meta"]
     obs = [json.loads(x) for x in lines[1:] if x.strip()]
-    obs = [o for o in obs if o["conf"] >= a.min_conf]
+    obs = [o for o in obs if o["conf"] >= a.min_conf and not obsio.is_probe(o)]   # 补读行只给续接当证据
     evalkit.require_nonzero(len(obs), "满足置信度的观测")
     W, H = meta.get("width") or 1920, meta.get("height") or 1080
     frame_us = int(round(1e6 / meta["sample_fps"]))

@@ -2,7 +2,7 @@
 
     python dev_tools/jobcpu.py <旁注.cpu.json> -- <命令…>
 
-为什么要它：墙钟 A/B 之外，owner 要"资源占用也一起报"（开发指南「A/B 的规矩」），而管线的 CPU 花在好几个进程里——
+为什么要它：墙钟 A/B 之外，owner 要"资源占用也一起报"（验证与报数「墙钟」），而管线的 CPU 花在好几个进程里——
 监督者、worker、ORT 服务（线程池自旋就在这里）、只解码进程、回抠进程、ffmpeg。只看 worker 自己的 `process_time` 会漏掉大头，
 事后按进程名求和又会漏掉跑完就退的子进程。Windows 的 Job Object 记账（`JobObjectBasicAccountingInformation`）
 把**已经退出的**成员也算进去：这里先把自己放进一个 Job，子进程生来就在里面（监督者再建的 Job 是嵌套的，照样计进来），

@@ -12,6 +12,8 @@
    后文都对得上时本句相似度为 0 也有 0.6，过了 0.5 的接受门——乱码 cue、证据选择画面、切入动画就这样被挂到下一句的前一行上
    （庭审"答错 → 回放"时那一行常是没走的分支）。现在剧本行有 ≥3 个内容字时，cue 要么本句就过了接受门、要么它的字大半按顺序落在
    这一行里（没读全），才轮得到上下文加分；纯标点 / 1–2 字的行照旧可以只靠上下文认（owner 2026-09-17：这类行靠上下文动量，不作强求）。
+   纯标点的 cue（`textfold.punct_only`）多半归一后为空、不进上面的匹配，另按前后两行认（`Matcher.flank_punct`，owner 2026-12-04）。
+   建轨并掉的另一句（事件的 `forks`）由这里裁：认得上紧挨着的那一行就把 cue 切开（`take_forks`，owner 2026-12-04）。
 3. **上下文沿剧本单调地走**（`CTX_STEPS`）：下一条 cue 可以对下一行、同一行或隔一行。原版是对角线，主轨里同一行常被切成两三条，
    一错开后文全对不上，打字机中途的那条就挂到上一行去。
 4. **惰性信任与全局跳转**：局部窗认上了、本句却不够像时也看一眼全局（`STRONG`），后文对得上的全局候选分高就跳，只凭本句的要高出
@@ -27,12 +29,11 @@
 
 产物（`flowocr-matched/8`）里每条记录：`start` / `end`（秒）、`ocr`（并进来的 cue 里最长的 OCR 原文）、`ref`（认上的剧本行：
 `key` / `kind`（key 的后缀）/ `unit`（脚本文件）/ `jp` / `cn` / `score`（本句相似度）/ `speaker` / `speaker_cn`；没认上是 None）、
-`how`（`exact` / `fuzzy` / `context`：本句不到门、靠后文认上的 / `none`）、`conf`、`via`（`lock` / `local` / `jump`）、
-`cues`（由第几条 cue 组成，下标按 `main_cues` 的顺序）、`n_cues`、`extra`（恒为空：这一作一条 cue 只装一行）、
+`how`（`exact` / `fuzzy` / `context`：本句不到门、靠后文认上的 / `none`）、`conf`、`via`（`lock` / `local` / `jump` / `flank`：纯标点按前后两行认上的 /
+`fork`：建轨并掉的分叉切出来认上的）、`cues`（由第几条 cue 组成，下标按 `main_cues` 的顺序；按分叉切开的一条 cue，切出的两段都记原下标）、`n_cues`、`extra`（恒为空：这一作一条 cue 只装一行）、
 `echo` / `echo_of`（回显判定，和 `gametext` 共用 `flowocr.analyze.echo`；这里没有剧本锚点时刻，每行取最早那次出现当主）。
 
 入口（`flowocr.extensions`）：
-* `cluster_patch(context, options)`：按游戏给建轨的参数覆盖（表是 `PATCHES`，《魔裁》= `game=mocai` 打开按窗并带）。
 * `match(document, context, options)`：`document` 是 `*-tracks.json` 的 dict，喂它的**主轨**；
   `context["script"]` 是剧本目录（含 `*.bytes` 的 `Scripts`），`context["names"]` 是 `CharacterNames.bytes`
   （不给就找剧本目录的上一级）。返回 `flowocr-matched/8`（`matchedio`）。
@@ -129,7 +130,7 @@ def head_script_lines(lines: list[Line], names: dict[str, tuple[str, str | None]
     **角色名表里的名字除外**。叠加层（`match`）和疑似漏字幕判断器（`dev_tools/miss_detect.py`）用这同一份。
 
     为什么（2026-10-24）：不交这份时，短台词恰好落在两行 cue 的第一行、配过几种末行，就被认成名牌，`default` 叠加在台词上方
-    画它的 OCR 原文（《魔裁》f1–f5 名牌层 226 块里 49 块是 `ええ。`、`ああ。`、`裁判の後。` 这类，defaults.md 1.69）。
+    画它的 OCR 原文（《魔裁》f1–f5 名牌层 226 块里 49 块是 `ええ。`、`ああ。`、`裁判の後。` 这类，defaults-log.md 1.69）。
     名字除外：剧本里有一整条台词只是喊了一声名字、恰好和名牌逐字相同时，排掉它就连真名牌一起排掉了。"""
     from flowocr.analyze import script_align as SA
     plates = {SA.norm(jp) for jp, _ in names.values()}
@@ -298,6 +299,7 @@ class Matcher:
         self.rn = [norm(r.jp) for r in refs]
         self.rcontent = [evalkit.content_len(r.jp) for r in refs]
         self.unit = [r.unit for r in refs]
+        self.raw = list(cue_text)
         self.cn = [norm(t) for t in cue_text]
         # 上下文只在**有字**的 cue 之间走（原版读 SRT 时就把归一后为空的条目丢了）
         self.live = [i for i, t in enumerate(self.cn) if t]
@@ -405,29 +407,36 @@ class Matcher:
             if pick[0] >= 0 and pick[1] >= ACCEPT:
                 out[i] = (pick[0], pick[1], pick[2], how)
                 ptr = pick[0]
+        return self.flank_punct(out)
+
+    def flank_punct(self, out: list[tuple[int, float, float, str]]) -> list[tuple[int, float, float, str]]:
+        """**纯标点的 cue 按上下文认**（`via` 记 `flank`）：归一后为空的 cue 不进上面的匹配（`live`），
+        检测收到了、读对了的 `！？`、`？？？` 就一直没人认（owner 2026-12-04：检测收到了、只有标点的字，靠上下文认回来）。
+        纯标点按 `textfold.punct_only` 判、不按归一文本：`ーー！` 归一后剩 `ーー`（`ー` 在正则里算字），进了上面的匹配也可能认不上。
+        同 `game_align.claim_flanked` 的纯标点那一支：前后最近的两条认上的 cue 认的是同一个文件里隔一行的两行（j − 1、j + 1），
+        中间那行 j 是纯标点、没人认，cue 的标点类都在它里面（`textfold.punct_fits`）。中间几条都对得上时都认（`records` 会并成一条）。"""
+        taken = {j for j, *_ in out if j >= 0}
+        claimed = [i for i, r in enumerate(out) if r[0] >= 0]
+        k = 0
+        for i, t in enumerate(self.raw):
+            while k < len(claimed) and claimed[k] < i:
+                k += 1
+            if out[i][0] >= 0 or k == 0 or k == len(claimed):
+                continue
+            a, b = out[claimed[k - 1]][0], out[claimed[k]][0]
+            j = a + 1
+            if (b != a + 2 or j in taken or len({self.unit[a], self.unit[j], self.unit[b]}) > 1
+                    or not textfold.punct_fits(t, self.refs[j].jp)):
+                continue
+            out[i] = (j, 0.0, 0.0, "flank")
         return out
 
 
 # ---------------------------------------------------------------- 产物
 
-PATCHES: dict[str, dict] = {
-    # 《魔裁》：主轨并带按时间窗再判（`--main-band-unit window`，owner 2026-10-06）。这个匹配器只喂主轨，
-    # 跨窗缝合把某几个窗的字幕带缝进混合区域时那几句就喂不到；五部按窗判之后新增 1 / 11 / 12 / 0 / 7 行有内容台词、几乎不丢。
-    # 全局默认不翻：gametext 不读主轨，代价（新进主轨的 UI）只落在不经匹配器的主轨 SRT 上（defaults.md 4.0.5）
-    "mocai": {"main_band_unit": "window"},
-}
-"""游戏 -> build_tracks 的参数覆盖（`cluster_patch`）。键是参数名，不是 CLI 旗标；游戏由 `context["game"]` 给
-（建轨时 `--matcher naninovel --matcher-ctx game=mocai`）——Naninovel 引擎的游戏不止一款，素材标签也认不出是哪款。"""
-
-
-def cluster_patch(context: dict, options: dict | None = None) -> dict:
-    """这款游戏要给默认聚类器的参数覆盖；没给游戏或不在表里就是空字典（不改默认）。"""
-    return dict(PATCHES.get(str(context.get("game") or ""), {}))
-
-
 CONTEXT_KEYS = ("script", "names", "game", "layout", "viewport")
 OPTION_KEYS = ("start", "end", "merge_gap", "overlay")
-"""认哪些 `--ctx` / `--opt` 键（`extensions.warn_unknown_keys`，别的键打警告）；`match` / `cluster_patch` 多读一个键要加在这里。"""
+"""认哪些 `--ctx` / `--opt` 键（`extensions.warn_unknown_keys`，别的键打警告）；`match` 多读一个键要加在这里。"""
 
 PRESET, PRESET_OPTS = "matched_srt", {"lang": "cn"}
 """推荐的输出预设（`flowocr.extensions.recommendation`，owner 2026-10-06）：《魔裁》是字幕带一条，用途 2 要的是一份中文 SRT。"""
@@ -478,6 +487,74 @@ DISPLAY = {
 填位（多是靠上下文认上的纯标点、短句）默认照画，同之前的 `matched_srt`。"""
 
 
+def fork_line(m: Matcher, res: list[tuple[int, float, float, str]], i: int, head: bool, text: str, taken: set[int]) -> tuple[int, float]:
+    """cue i 的事件上一段分叉（建轨记的 `forks`）该不该认成剧本里紧挨着的那一行：返回 (行, 本句相似度)，不认是 (-1, 0)。
+
+    cue i 认的是行 h；分叉在 cue 头上就看 h − 1、在尾上看 h + 1（行 n）。要：n 和 h 在同一个文件、没人认（`taken`）；
+    再往外一行（h − 2 / h + 2）正是 cue i 之前 / 之后最近那条认上的 cue 认的行（同 `flank_punct` 的夹缝）；
+    分叉的读数本身像 n（相似度过 `ACCEPT`，纯标点行按 `textfold.punct_fits`）。"""
+    h = res[i][0]
+    n, far = (h - 1, h - 2) if head else (h + 1, h + 2)
+    if h < 0 or not 0 <= n < len(m.refs) or m.unit[n] != m.unit[h] or n in taken:
+        return -1, 0.0
+    near = next((r[0] for r in (reversed(res[:i]) if head else res[i + 1:]) if r[0] >= 0), None)
+    if near != far or not 0 <= far < len(m.refs) or m.unit[far] != m.unit[h]:
+        return -1, 0.0
+    if not m.rn[n] or textfold.by_kind(m.refs[n].jp):
+        return (n, 0.0) if textfold.punct_fits(text, m.refs[n].jp) else (-1, 0.0)
+    # 认不出标点类的纯标点行（`っ`）`punct_fits` 一律不认：归一后不空就照常按相似度比
+    base = sim(norm(text), m.rn[n], False)
+    return (n, base) if base >= ACCEPT else (-1, 0.0)
+
+
+def take_forks(m: Matcher, cues: list[srtio.Cue], evs_of: list[list[dict]], panel_of: list[bool],
+               res: list[tuple[int, float, float, str]]):
+    """**分叉由匹配器裁**（owner 2026-12-04：建轨只记低置信度的分叉，采不采纳交给匹配器）。
+
+    建轨连 run 按文字相似度，短句带一串标点时相邻两句会并成一个事件（`あっ……。` 并进 `ぐっ……。`），投票只留一句，
+    另一句的读数记在事件的 `forks` 里（`build_tracks.forks`）。只有一个事件的 cue（一行字）上的分叉，`fork_line` 认得上剧本里
+    紧挨着的那一行，就把 cue 在分叉的边界上切开：分叉那段成一条新 cue、认那一行（`via` 记 `fork`），原 cue 让出那段时间，认领不变。
+    只切**在事件一头**的分叉（建轨记的 `edge`：这段之前 / 之后没有一票读成定下来的文字）：夹在中间的（读数 A、B、A）不切——
+    从它切到一头会把另一截 A 也划给 B。
+    别的 cue 一条不动。返回切过的 (cues, evs_of, panel_of, res, 每条 cue 的归一文本, 每条 cue 在 `main_cues` 里的原下标)；
+    切出来的 cue 的事件是原事件的拷贝、时间改成各自那段、带 `split`：叠加层的条目据此不做打字机 / 淡入淡出
+    （阶段 3 按事件 id 回读原事件的效果时刻，那是整个事件的，不属于切出来的哪一段）。"""
+    out = ([], [], [], [], [], [])
+    taken = {r[0] for r in res if r[0] >= 0}
+    for i, (c, evs) in enumerate(zip(cues, evs_of)):
+        cut = None
+        if len(evs) == 1 and res[i][0] >= 0:
+            for f in evs[0].get("forks") or ():
+                if f.get("edge") not in ("head", "tail"):
+                    continue
+                # 分叉是采样级的时刻，cue 的首尾回抠过（帧级）：先裁进 cue 里；切点要在 cue 里面（两段都有时长）
+                t0, t1 = max(c.start, f["t_start"] / 1e6), min(c.end, f["t_end"] / 1e6)
+                head = f["edge"] == "head"
+                cut_t = t1 if head else t0
+                if t1 <= t0 or not c.start + 1e-6 < cut_t < c.end - 1e-6:
+                    continue
+                n, base = fork_line(m, res, i, head, f["text"], taken)
+                if n >= 0:
+                    taken.add(n)
+                    cut = (head, t0, t1, f["text"], n, base)
+                    break
+        if cut is None:
+            for lst, v in zip(out, (c, evs, panel_of[i], res[i], m.cn[i], i)):
+                lst.append(v)
+            continue
+        head, t0, t1, text, n, base = cut
+        e = evs[0]
+        fork_c = srtio.Cue(c.start if head else t0, t1 if head else c.end, (text,), c.source)
+        host_c = srtio.Cue(t1, c.end, c.lines, c.source) if head else srtio.Cue(c.start, t0, c.lines, c.source)
+        fork_e = {**e, "text": text, "t_start": round(fork_c.start * 1e6), "t_end": round(fork_c.end * 1e6), "split": True}
+        host_e = {**e, "t_start": round(host_c.start * 1e6), "t_end": round(host_c.end * 1e6), "split": True}
+        pair = [(fork_c, fork_e, (n, base, base, "fork"), norm(text)), (host_c, host_e, res[i], m.cn[i])]
+        for cc, ee, rr, nn in (pair if head else pair[::-1]):
+            for lst, v in zip(out, (cc, [ee], panel_of[i], rr, nn, i)):
+                lst.append(v)
+    return out
+
+
 def ref_rec(r: Line, score: float) -> dict:
     return {"key": r.key, "kind": r.kind, "unit": r.unit, "jp": r.jp, "cn": r.cn, "score": round(score, 3),
             "speaker": r.speaker, "speaker_cn": r.speaker_cn,
@@ -520,8 +597,9 @@ def records(refs: list[Line], cues: list[srtio.Cue], res: list[tuple[int, float,
 
 
 def how_of(cue_norm: str, r: Line, base: float) -> str:
-    """`exact`（归一后相同）/ `fuzzy`（本句过了接受门）/ `context`（本句不到门，靠后文认上的：纯标点、短句、没读全的行）。"""
-    if cue_norm == norm(r.jp):
+    """`exact`（归一后相同）/ `fuzzy`（本句过了接受门）/ `context`（本句不到门，靠后文认上的：纯标点、短句、没读全的行）。
+    纯标点行（`textfold.punct_only`）只能按上下文认上（`Matcher.flank_punct`、`fork_line`），记 `context`。"""
+    if cue_norm and cue_norm == norm(r.jp):
         return "exact"
     return "fuzzy" if base >= ACCEPT else "context"
 
@@ -570,8 +648,10 @@ def match(document: dict, context: dict, options: dict | None = None) -> dict:
     cues, evs_of, panel_of = main_cues(document, start, end)
     m = Matcher(refs, [c.text("") for c in cues])
     res = m.run()
+    n_raw = len(cues)
+    cues, evs_of, panel_of, res, cue_norm, orig = take_forks(m, cues, evs_of, panel_of, res)
     merge_gap = float(o.get("merge_gap", MERGE_GAP))
-    recs = records(refs, cues, res, m.cn, merge_gap)
+    recs = records(refs, cues, res, cue_norm, merge_gap)
     # 回显判定（`flowocr.analyze.echo`，和 gametext 共用）：只喂主轨，全在主轨上、同一个来源；顺序剧本没有锚点时刻，每行取最早那次出现当主
     EC.mark(recs, [c.source for c in cues], [True] * len(cues), panel_of, None, grid=EC.grid_of(document))
     SM.mark_display(recs, cues, lambda c: "dialogue")
@@ -582,6 +662,9 @@ def match(document: dict, context: dict, options: dict | None = None) -> dict:
                                            script_lines=head_script_lines(lines, names),
                                            layout=TB.layout_for(context.get("layout"), context.get("game"),
                                                                          context.get("viewport") or tracksio.recorded_viewport(document)))
+    # 记录里的 `cues` 是 `main_cues` 的下标（契约，下游按它重投影）：上面一路用切开后的下标，这里映射回去
+    for r in recs:
+        r["cues"] = list(dict.fromkeys(orig[i] for i in r["cues"]))
     tracks_path = str(context.get("tracks_path") or "")
     prov = document.get("provenance") or {}
     return {"schema": matchedio.SCHEMA,
@@ -590,7 +673,7 @@ def match(document: dict, context: dict, options: dict | None = None) -> dict:
                            "ref": pv.portable(script), "names": pv.portable(names_path) if names else None,
                            "subs": pv.portable(tracks_path), "tracks_code_fp": prov.get("code_fp"),
                            "params": {"start": start, "end": end, "merge_gap": merge_gap, "accept": ACCEPT, "jump": JUMP, "cover": COVER}},
-            "stats": {**stats_of(refs, recs, len(cues)), "script_lines": len(lines), "band_lines": len(refs),
+            "stats": {**stats_of(refs, recs, n_raw), "script_lines": len(lines), "band_lines": len(refs),
                       "speaker_names": len(names)},
             "cues": recs,
             "display": DISPLAY,

@@ -1,176 +1,163 @@
 # 架构说明
 
-系统怎么分工、哪些行为必须成立、为什么这样设计。怎么搭环境和跑验证见 [开发指南](../dev-guide/README.md)。
+系统怎么分工、哪些行为必须成立、为什么这样设计。环境搭建与开发命令见 [开发指南](../dev-guide/README.md)，采纳规则与当前默认值见 [defaults.md](defaults.md)。
 
 ```text
-视频 ──阶段 1 提取──> obs.jsonl ──阶段 2 分析──> <tag>-tracks.json（一级产物）──阶段 3 输出──> SRT / 字幕稿 ──阶段 4 特效──> 叠加 ASS ──阶段 5 烧录──> 视频
-        flowocr.extract              flowocr.analyze（建轨、匹配、回抠）          flowocr.output（导出器、预设）   flowocr.typeset             flowocr.burn
+视频 ─阶段 1 提取─▶ obs.jsonl ─阶段 2 分析─▶ <tag>-tracks.json ─阶段 3 输出─▶ SRT / 字幕稿 ─阶段 4 特效─▶ 叠加 ASS ─阶段 5 烧录─▶ 视频
+      flowocr.extract           flowocr.analyze                 flowocr.output               flowocr.typeset         flowocr.burn
+                                （建轨、匹配、回抠）            （导出器、预设）
 ```
 
-五个阶段各写一份产物、各有独立入口：换预设不重跑匹配，换匹配器不重跑提取，改字幕稿不重跑阶段 3。
-阶段 3 的字幕稿是人工编辑层（在 Aegisub 里预览、编辑），阶段 4 只读它、可以反复重跑（[字幕稿](artifacts.md#5-字幕稿阶段-3-写阶段-4-读)）；
-阶段 5 只读阶段 4 的叠加 ASS 和源视频，人工改过的叠加 ASS 照样能烧。阶段 3 的叠加预设可以 `--burn` 把 3、4、5 连跑。
-匹配器、输出预设、阶段 4 的扩展效果都是用户可写的 Python 模块（`flowocr.extensions`）。
+五个阶段各有独立产物与入口：换预设不重跑匹配，换匹配器不重跑提取，改字幕稿不重跑阶段 3。
+- 阶段 3 的字幕稿（`*.script.ass`）是人工编辑层，阶段 4 只读它、可反复重跑（[字幕稿与排版契约](script-ass.md)）。
+- 阶段 5 只读阶段 4 的叠加 ASS 与源视频，人工改过的叠加 ASS 照样能烧；阶段 3 的叠加预设加 `--burn` 可把 3–5 连跑。
+- 匹配器、输出预设、阶段 4 扩展效果均为用户可写的 Python 模块（`flowocr.extensions`）。
+
+---
 
 ## 模块与文档
 
-| 模块 | 做什么 | 现行说明 |
+| 模块 | 职责 | 现行说明 |
 | --- | --- | --- |
-| `flowocr.extract.run_ocr2` / `run_groups` | 解码、采样、det / rec、复用判据、在线回抠证据 -> obs | [pipeline.md](pipeline.md)（全流程）、[defaults.md](defaults.md)、下面三节 |
-| `flowocr.extract.framesource` / `framegrid` / `decode_*` / `supervisor` | 取帧（软硬解、pts、时间桶、分片、硬解失败的整体退回） | [帧身份与解码](#帧身份与解码) |
-| `flowocr.extract.ort_server` / `ortclient` / `recort` / `recpool` / `fast_det` / `detpost` | ORT 推理服务与 rec 组批；det 的前处理、配置与后处理 | [推理服务](#推理服务) |
-| `flowocr.extract.ocr_args` / `ocr_complete` | 参数解析（唯一一份）与 obs 复用判据 | [obs 复用判据](#obs-复用判据) |
-| `flowocr.analyze.build_tracks` / `uigate` / `nameplate` / `align` | run -> 区域 -> 槽位 -> 轨，常驻 UI 与名牌打标，区域的对齐方式 | [defaults.md](defaults.md)、[已知的坑](../dev-guide/pitfalls.md) |
-| `flowocr.analyze.match` / `scriptmatch` / `matchers/` | 匹配器入口、内置匹配器（`gametext`：游戏文本库；`naninovel`：Naninovel 顺序剧本，游标 + 局部窗 + 全局跳转 + 上下文加权，记剧本行的说话人）、按游戏补丁（`matchers.gametext` 的 `PATCHES` / `cluster_patch`；生效顺序是默认 → 匹配器补丁 → 命令行显式，覆盖了什么会打印并写进 provenance） | [使用手册·对上原文](../manual/matching.md)、`examples/matcher_minimal.py` |
-| `flowocr.analyze.gamescript` / `gtdbundle` / `game_align` | 游戏文本包（`gtd-bundle/1`：一款游戏一个 zip，私下获得，放数据根的 `gametext/`）-> 这段视频的剧本；读包时核两种哈希、剧本与匹配产物记包的内容指纹；用途 2 的尺 | [使用手册·对上原文](../manual/matching.md)（协议全文在 game-text-data 的 `docs/architecture.md` 里「产物包协议（gtd-bundle/1）」一节，每张表字段的含义在那边的内容契约里） |
-| `flowocr.analyze.refine_boundaries` | 打字机首字 / 全字 / 消失的回抠结算（没有命令行入口）：`build_tracks` 默认（`--refine auto`）在建轨末尾用阶段 1 量好的 obs 证据结算；开视频的离线测量只给开发探针 | [defaults.md](defaults.md) |
-| `flowocr.artifacts.tracksio` / `srtio` / `evalkit` | 一级产物与字幕的读写、评测自检 | [artifacts.md](artifacts.md) |
-| `flowocr.output.export` / `script` / `layout` / `render` / `presets/` | 阶段 3：从一级产物投影出 SRT 和字幕稿（预设 `script`；两步连跑的 `default` / `default_all` / `dev`）；`layout` 是阶段 3、4 共用的排版 | [artifacts.md](artifacts.md) |
-| `flowocr.typeset`（`core` / `assfile` / `fx/`） | 阶段 4：字幕稿 -> 最终叠加 ASS（排版 → 元素 → 运动 → 时间效果）、`restore`、扩展效果 | [字幕稿](artifacts.md#5-字幕稿阶段-3-写阶段-4-读)、`examples/fx_minimal.py` |
-| `flowocr.burn`（`pipeline` / `encode` / `plates` / `inpaint` / `lamagraph`） | 阶段 5：叠加 ASS 烧进源视频；底板路线原样烧，inpainting 路线先用 LaMa 修补掉底板盖住的原文 | [烧进视频](#烧进视频阶段-5)、[defaults.md](defaults.md#170-阶段-5-的默认烧录路线编码质量修补两档2026-10-31) |
-| `flowocr.paths` / `provenance` | 代码根 / 数据根的唯一解析入口；git HEAD、`+dirty`、代码指纹 | [开发指南](../dev-guide/README.md#在-worktree-里并行开发)、[验证与报数](../dev-guide/verification.md#追溯产物要能追溯到是哪一版代码产的) |
+| `flowocr.extract.run_ocr2` / `run_groups` | 解码、采样、det/rec、复用判据、在线回抠证据 → obs | [pipeline.md](pipeline.md)、[defaults.md](defaults.md)、下文各节 |
+| `flowocr.extract.framesource` / `framegrid` / `decode_*` / `supervisor` | 软硬解取帧、pts 时间桶、解码分片、硬解失败整段退回 | [帧身份与解码](#帧身份与解码) |
+| `flowocr.extract.ort_server` / `ortclient` / `recort` / `recpool` / `fast_det` / `detpost` | ORT 推理服务、rec 组批、det 前后处理 | [推理服务](#推理服务) |
+| `flowocr.extract.ocr_args` / `ocr_complete` | 唯一参数解析器与 obs 复用判据 | [obs 复用判据](#obs-复用判据) |
+| `flowocr.analyze.build_tracks` / `uigate` / `align` / `offmain` / `textscore` | run → 区域 → 槽位 → 轨；UI/名牌/注音打标；对齐；非主轨分组；"不是字"打分 | [defaults.md](defaults.md)、[已知的坑](../dev-guide/pitfalls.md) |
+| `flowocr.analyze.match` / `scriptmatch` / `matchers/` | 匹配器入口、`gametext`（含按游戏补丁 `PATCHES` / `cluster_patch`：默认 → 补丁 → CLI 显式）与 `naninovel` 匹配器 | [使用手册·原文匹配](../manual/guide/matching.md)、`examples/matcher_minimal.py` |
+| `flowocr.analyze.gamescript` / `gtdbundle` / `game_align` | `gtd-bundle/1` 文本包消费（核两种哈希、写包指纹）与用途 2 尺 | [artifacts.md](artifacts.md#剧本与游戏文本包gtd-bundle1-消费端)、[使用手册·原文匹配](../manual/guide/matching.md) |
+| `flowocr.analyze.refine_boundaries` | 建轨末尾用 obs `edge` 证据结算帧级起止（`--refine auto`，无独立 CLI） | [defaults.md](defaults.md)、[artifacts.md](artifacts.md#3-回抠只更新时间) |
+| `flowocr.artifacts.tracksio` / `matchedio` / `srtio` / `evalkit` | 一级产物与字幕读写校验、评测自检 | [artifacts.md](artifacts.md) |
+| `flowocr.output.export` / `script` / `layout` / `render` / `presets/` | 阶段 3 投影出 SRT / 字幕稿与 3–4 共用排版 | [artifacts.md](artifacts.md)、[script-ass.md](script-ass.md) |
+| `flowocr.typeset`（`core` / `assfile` / `fx/` / `platecolor`） | 阶段 4：字幕稿 → 最终叠加 ASS、`restore`、扩展效果、底板取色 | [script-ass.md](script-ass.md)、`examples/fx_minimal.py` |
+| `flowocr.burn`（`pipeline` / `encode` / `plates` / `inpaint` / `lamagraph`） | 阶段 5：底板原样烧或 LaMa 抹原文烧录 | [烧进视频（阶段 5）](#烧进视频阶段-5) |
+| `flowocr.timeaxis` | 相对秒时间轴（容器起点、相对秒换算、mpegts seek 往前退），阶段 1/2/4/5 共用 | [帧身份与解码](#帧身份与解码)、[烧进视频（阶段 5）](#烧进视频阶段-5) |
+| `flowocr.paths` / `provenance` | 唯一路径解析入口（代码根 / 数据根）；git HEAD、`+dirty`、代码指纹 | [开发指南](../dev-guide/README.md#在-worktree-里并行开发)、[验证与报数](../dev-guide/verification.md#追溯产物要能追溯到是哪一版代码产的) |
 
-当前默认值、依据和量过没采纳的在 [defaults.md](defaults.md)。
+---
 
 ## 产物契约
 
-机器侧的一级产物只有一份 `<tag>-tracks.json`，读写只走 `flowocr.artifacts.tracksio`，别的格式一律由阶段 3 的导出器（`flowocr.output.export` 出 SRT、`flowocr.output.script` 出字幕稿）从它投影（owner 2026-09-08/09）；
-人工编辑层是字幕稿，阶段 4 只读它、不回读阶段 2（owner 2026-09-27，[字幕稿](artifacts.md#5-字幕稿阶段-3-写阶段-4-读)）：
+机器侧一级产物只有一份 `<tag>-tracks.json`（匹配产物同理为 `*-matched.json`），读写只走 `flowocr.artifacts.tracksio` / `matchedio`，别的格式一律由阶段 3 从它投影（owner 2026-09-08/09）；人工编辑层是阶段 3 的字幕稿 `*.script.ass`，阶段 4 只读它、不回读阶段 2。
 
-- 切分、常驻 UI 的判定、并带的结果都已经写在 JSON 里，导出器不重新判断（回抠也走导出器）。
-- 过滤不删事件、只打标：用途 1 要留、用途 2 要剔，同一份数据；权威清单是逐轨的 `tracks[].ui_lines`。
-- 下游遍历 tracks 一律用白名单 `kind == "region"`：名牌轨和区域轨装的是同一批 run，黑名单会让它被喂第二遍。
-- provenance 已经并进这份 JSON；下游取值用 `python -m flowocr.artifacts.tracksio <tracks.json> main_srt`，别自己 `json.load`。
+- 切分、常驻 UI 判定、主轨挑选结果都已写入 JSON，导出器只做投影、不重新判断。
+- 过滤不删事件、只打标（文本 UI 权威清单为逐轨 `tracks[].ui_lines`），用途 1 与用途 2 共用同一份数据。
+- 下游遍历 `tracks` 一律用白名单 `kind == "region"`（非区域轨装的是区域轨里已有的同一批 run）。
+- 阶段 2 不写 SRT；要文件用 `flowocr-export`，程序里用 `tracksio.track_cues` / `main_cues`。
+- provenance 已并进 JSON；命令行取值用 `python -m flowocr.artifacts.tracksio <tracks.json> main_track`，不自己 `json.load`。
 
-细节见 [artifacts.md](artifacts.md)。
+完整数据结构与四条契约见 [artifacts.md](artifacts.md)，字幕稿与排版契约见 [script-ass.md](script-ass.md)。
 
-## 烧进视频（阶段 5）
-
-两条路线：底板路线是一个 ffmpeg 进程（`subtitles` 滤镜原样烧）；inpainting 路线边解码边修补边编码，整片不进内存。下面几条必须成立：
-
-- **只认标抹底板**：要抹的区域只来自 Effect `fo-fx|plate` 的行（[字幕稿](artifacts.md#5-字幕稿阶段-3-写阶段-4-读)的底板的标），每帧取底板矩形（`\move` 按时段插值）与那一刻 `\clip` 的交（跟着打字机展开）。
-  稿里没有标却有 `\p1` 绘图（旧阶段 4 出的）、标着的行不是一整块矩形（取过色）都报错，不静默地什么都不抹。
-- **流式**：解码、编码是两个 ffmpeg 进程，bgr24 原始帧走管道；读、写管道各一个线程，主线程只修补，两头的队列各最多攒 4 帧。
-  显存不随片长涨；内存随片长涨的主要是 ffmpeg 里 libass 的缓存（涨速越来越慢），另有 mp4 索引和音轨按片长匀速涨（每小时约 23 MB）；60 分钟比 10 分钟的峰值多约 10%，11 小时的整片没实测。
-- **色彩不偏**：YUV ↔ RGB 两头按源的色彩矩阵和范围精确转换，输出帧标上同样的色彩信息；源没标的按高 ≥ 720 当 BT.709、否则 BT.601。
-  ffmpeg 默认的转换回到 YUV 时按 BT.601、舍入也粗，BT.709 的源整片每帧偏 1–2 级；改了之后和不经 RGB 的底板路线一样（±0.03 级）。
-  精确要 swscale 的 `accurate_rnd`、`full_chroma_int`、`full_chroma_inp` 三个一起开：只开 `accurate_rnd` 仍偏约 0.65 级，后两个不配它时不起作用；只换矩阵不开这三个，亮度反而偏得更多（−1.6 级）。
-  代价是 CPU：原神 3 分钟 1080p60 整树多约 260 CPU 秒、墙钟多约 6%。换 `zscale`（zimg）精度相同、精确转换多出的 CPU 少约四成（只做往返的 30 s：比默认转换多 30 对 50 CPU 秒），但整条流水线的墙钟没变快，没用。
-- **不留半成品、不碰输入**：先写 `<输出>.part`，成功了再改名；失败或 Ctrl-C 删掉，两个 ffmpeg 进程一并结束。输出就是源视频或 ASS 时报错。
-- **时间基准**：烧一段时解码从起点开始、时间戳从 0 算，烧字幕前加回起点（ASS 的时间是原片的）。前提是源的时间从 0 起（现有素材都是）；
-  不是的话整段烧和烧一段会差那么多，和阶段 1 带前摇的 av1（见[帧身份与解码](#帧身份与解码)）也没对过。
-- **后端**：同阶段 1 的规矩（[TensorRT 后端](defaults.md#160-tensorrt-后端--backend-auto--trt-precision-fp32rec-池-1-个det-profile-上限批-42026-10-16-owner-定trt-后端计划)）但不给开关：
-  装了 TensorRT 走 TRT EP fp16，引擎缓存和阶段 1 的放在一起（`flowocr-trt remove` 一并删）；没装走 CUDA EP fp32（显存池上限 2 GiB）并提示；没有 GPU 走 CPU。
-  fp16 出 NaN 的窗按需建 fp32 会话重算；各后端都数出 NaN 的窗，有就写在结尾那行。
+---
 
 ## 帧身份与解码
 
-- **帧身份是这一帧自己的时间戳** `t_us = round(pts_time × 1e6) − S`（整数微秒；S 是容器的 `format.start_time`，播放器和阶段 5 烧录用的也是这条时间轴）：
-  采样帧、辅助流帧环的键、obs 行、回抠证据里的时刻都是它，换算只在 `framegrid.frame_key` 一处；obs 行没有帧号字段。
-  不猜"帧身份用的帧率"，所以名义帧率报错的素材、VFR、有缺口的录像上都不会撞号。键必须严格递增（主路、辅路、分片合流各核一次），同一 pts 出现两次的坏文件当场报错。
-- **每个时间桶取第一帧**（`extract/framegrid.py`）：目标点 `T_k = k / f` 锚在 0 上，一帧的桶号是 `floor((t + δ) · f)`，δ = 1000.5 µs；
-  一帧入选 ⇔ 它的桶号和上一个输入帧的不同，也就是"在目标点取该时刻及之后的第一帧、取到同一帧只留一帧"。`--fps` 不要求整除素材帧率；素材缺口和 VFR 的稀处只是空桶（`_meta.cells_skipped` 记数）。
-  ffmpeg 的 `select` 和 Python 做同一串双精度运算（运算顺序同表达式），两边选同一批帧。
-  辅助流按"名义帧率 / k"（不超过 `--aux-max-fps`）分桶，辅助桶**或**采样桶换了就入选，所以采样帧一定在辅助流里。取值和依据见 [defaults.md](defaults.md) [§1.79](defaults.md#179-帧身份是帧自己的时间戳按时间桶取帧2026-11-23-owner-定帧身份计划)。
-- **窗口**：`--start` / `--end` 吸附到最近的目标点，窗口是整桶的并集；精确 seek 落在起点前 δ + 1 ms，所以窗口跑、`--workers N` 的各段和整片跑取到同一批帧。
-  窗口尾靠输入端 `-t` 加 `select` 的范围收口，各路一律读到 EOF，不按预计帧数读（VFR 上预计不了）。
-- **pts 怎么取**：取帧层一律 `-copyts`，交出的 pts 和 ffprobe 读的包 pts 是同一把尺；两路从命名的 `showinfo@main` / `@aux` 分流，按 showinfo 的 `n` 逐帧核对：撞号 / 丢行当场报，绝不静默错位。
-  桶号在解析 showinfo 时由整数 `pts` 算好、随帧走过分片的块和合流；开流时核前几帧 `pts × 时间基` 与 `pts_time` 到 µs 一致，滤镜链路换了时间基（桶号会算错）就报错。
-- **解码分片**（[defaults.md 1.18](defaults.md#118-解码分片--decode-shards-22026-09-24decode-buffer)）的块按关键帧切、块的范围按整数 pts `[关键帧, 下一个关键帧)` 写；
-  块的第一帧看不到它真正的上一帧、会被当成新桶选中，合流时它和合流里上一个交出的帧同格就丢掉（接缝去重，`decode_shards.seam_drop`）。
-  前提是容器逐帧带 pts、解码帧的 pts 等于包的 pts；裸 h264 / AVI 这类缺 pts 的容器上可能不成立，现有素材碰不到。
-- 硬解（默认 `--hwaccel cuda`）：被吞的帧会由同一桶的下一帧顶上、只晚一个源帧，看交出的帧本身查不出来，所以核对都问源文件（`framesource.PacketIndex`，按 60 s 一段批量取包 pts、缓存）：
-  - 开跑前 `hwaccel_blocker` 试解窗口起点之后 4 个采样桶，硬解和软解交出的 pts 列表逐个比，不一致就整段改软解（兜住 NVDEC 少交头 1–3 帧）；
-  - 中途两条：相邻采样帧之间隔了空桶，问那几个桶里源里有没有包；采样帧比它的桶起点晚了超过 1.5 个参考帧间隔，问 `[桶起点, 这一帧)` 里有没有包。源里有 = 解码器吞帧，没有 = 素材缺口、放行；
-  - 分片下这两条在块内做；块尾由合流方探到块终点，块交出的第一帧在硬解路上另补一道（`decode_shards.block_first_eaten`）。
-- 有前摇的 av1 硬解时从文件头起解（`-ignore_editlist` + 整数刻度 `setpts` 平移，试解再核像素）。
-  硬解中途 `HwaccelMismatch` -> worker 退出码 75 -> 外层监督者按进程树收尾、确认清空之后再起软解那一趟（`_meta.hwaccel_fallback`）。
-- **参考帧率** `_meta.src_fps`（`framesource.ref_rate`）：名义帧率（`r_frame_rate`，另记 `_meta.nominal_fps`）在 `[平均帧率 × 0.999, 平均帧率 × 2]` 里就取名义，否则取平均。
-  它只给下游算"一个源帧多长"的容差和上面那道 1.5 个参考帧间隔的门，不决定任何帧的身份；判错的后果只是容差差一点，不会撞号、丢帧或判未完成。
-- 硬解的回抠证据 `edge` 和软解不等价（缩放器不同），所以软硬解的 obs 互不复用。
-- 回抠：阶段 1 在线量证据（obs 行的 `edge`，`--refine-fused` 默认开），阶段 2 `build_tracks --refine auto` 只读这些证据结算、不开视频；空臂 `--refine-aux noop` 和 `_meta.edge.on = 0` 都不算有证据（产物停在采样级），有证据却一条都认领不到就非零退出。
-  帧环的键是 `t_us`、按时间取 `[lo, hi]` 里的帧，容量按时间算（跨度 ×（辅助帧率 + 采样帧率）+ 余量）。证据不存窗口里每帧的真实时刻，结算时把候选时刻吸附到辅助流的目标点上：
-  pts 精确的素材上和真实帧差不到 1 µs，pts 按毫秒取整的实测到 ±0.67 ms；证据里的逐帧候选也先吸附到这组目标点上再融合（混着比时零点几毫秒就能把融合判"同意"的两票拆开）。没有开视频的离线测量，在线证据的质量由打字机真值把关。
-- 辅助流是整条管线最大的搬运方（300 s 窗 540p 时 9.3 GB，采样流 1.87 GB），成本在搬运不在缩放。
-- 辅助写端在连接与认证前登记可取消的单一 socket 所有者；MP 适配器仅借用句柄，不负责关闭数字句柄。
-  正常结束须排空并交付 PTS 结束标记；显式取消才可丢弃对应同伴的排队帧，不能伪造正常结束。
-  广播同伴分别取消，全部离开才取消源；分片收尾串行登记清理错误、等待工作线程，清理失败通过错误消息交回调用方，并继续回收共享内存。
-- 契约测试：守卫里的选帧契约（`tests/guards/extract.py` 的 `t_select_contracts`，合成小视频现造：桶号对 ffmpeg `select`、`start_time` 非零时整片 / 窗口 / 两段拼、开放 GOP 的前导帧）；
-  `dev_tools/aux_identity_check.py`（同一个 `t_us` 同一张画面，环里的键正好是按时间桶模拟出的那一批）、`dev_tools/hw_retry_check.py`（重试前整棵树退干净）。
+### 时间轴与时间桶（`framegrid.py`）
+
+- **帧身份即真实 PTS**：`t_us = round(pts_time × 1e6) − S`（整数微秒，`S` 为容器 `format.start_time`），播放器、阶段 1、阶段 4 底板取色与阶段 5 烧录共用同一条时间轴。换算只在 `framegrid.frame_key` 一处；obs 行没有帧号字段。
+- **严格递增门**（`ptsclock.py`）：非有限 / 为负 / 不严格递增（同一 pts 出现两次）当场报错退出码 4；主路、辅路、分片合流各核一次。
+- **时间桶选帧**：目标点 `T_k = k / f` 锚在 0，桶号 `floor((t + δ) · f)`（`δ = 1000.5 µs`）。桶号相对上一帧变化才入选（目标点及之后第一帧，同一帧只留一帧）。`--fps` 不要求整除帧率；缺口与 VFR 稀处记为空桶（`_meta.cells_skipped`）。ffmpeg `select` 与 Python 用同一串双精度表达式保证选同一批帧。
+- **辅助流**：按"名义帧率 / k"（≤ `--aux-max-fps`）分桶，辅助桶或采样桶变化即入选，保证采样帧 ⊆ 辅助流。详见 [defaults-log.md 1.79](defaults-log.md#179-帧身份是帧自己的时间戳按时间桶取帧2026-11-23-owner-定帧身份计划)。
+- **参考帧率** `_meta.src_fps`（`framesource.ref_rate`）：名义帧率在 `[平均帧率 × 0.999, 平均帧率 × 2]` 内取名义，否则取平均；仅用于下游容差与吞帧门，不决定帧身份。
+
+### 窗口、PTS 校验与分片
+
+- **窗口与 mpegts seek**：`--start` / `--end` 吸附到最近采样目标点，精确 seek 落在起点前 `δ + 1 ms`，保证窗口跑、`--workers N` 与整片取同一批帧。无索引容器（mpegts）seek 落晚或无帧时，`framesource.window_seek` 先试解一帧、落晚则按 2 s 起倍增往前退（同阶段 5 `timeaxis.seek_from`），前面多解的帧由 `select` 挡掉；落点没晚的容器（mp4、mkv、webm）seek 位置一字不改（守卫 `t_window_seek_mpegts`）。窗口尾靠 `-t` + `select` 收口，各路读到 EOF。
+- **PTS 核对**：一律带 `-copyts`，从 `showinfo@main` / `@aux` 按序号 `n` 逐帧核对，撞号或丢行当场报错；开流时核前几帧 `pts × time_base` 与 `pts_time` 一致到 µs。
+- **解码分片**（`--decode-shards`，单组默认关，多组共用广播解码时没给就按 2 路，[defaults-log.md 1.18](defaults-log.md#118-解码分片--decode-shards默认关2026-09-24-默认开-2-路2026-12-10-owner-改回默认关)）：按关键帧切 `[kf, next_kf)`，合流时接缝同桶去重（`decode_shards.seam_drop`）；前提是容器逐帧带 pts 且解码 pts 等于包 pts（裸 h264 / AVI 这类缺 pts 的容器上可能不成立，现有素材碰不到）。
+
+### 硬解校验、重试与在线回抠
+
+- **硬解校验**（默认 `--hwaccel cuda`，吞帧会被同桶下一帧顶上，故问源文件 `framesource.PacketIndex`，按 60 s 一段批量取包 pts、缓存）：
+  1. 开跑前 `hwaccel_blocker` 试解起点后 4 个采样桶，核两路正常结束（只比 pts 时两路都出错交 0 帧会放行）与硬/软解 pts 列表一致；任一项不过即整段改软解并记 `_meta.hwaccel_blocked`。
+  2. 报申请解码面超 NVDEC 32 张上限时（面数 = 参考帧 + 余量 + 帧线程数，CPU 线程多的机器上不写重排上限的 h264 会碰上），按超出张数减 `-threads:v`（`surface_retry_threads`）重试一次，过则记 `_meta.hwaccel_retry`，之后一路、分片、广播解码的硬解 ffmpeg 都带这个线程数，不过改软解。没撞上的素材命令一字不改；`--workers N` 时各段各自试解，父进程把这两项按段合并。
+  3. 中途空桶或帧晚于桶起点 > 1.5 参考帧间隔时查源包：源里有包即判吞帧（`HwaccelMismatch` → worker 退出码 75 → 外层监督者按进程树收尾清空后起软解重试，记 `_meta.hwaccel_fallback`），无包则放行。
+  4. 分片下 2、3 两条在块内做；块尾由合流方探到块终点，块交出的第一帧在硬解路上另补一道（`decode_shards.block_first_eaten`）。
+  5. 有前摇的 av1 硬解从文件头起解：`-ignore_editlist` + 整数 `setpts` 平移，试解再核像素。
+- **在线回抠与辅助流**：阶段 1 在线量 `edge`（`--refine-fused` 默认开），阶段 2 `--refine auto` 只读证据结算、不开视频。空臂 `--refine-aux noop` 和 `_meta.edge.on = 0` 不算有证据（停在采样级），**有证据却一条都认领不到时非零退出**。没有开视频的离线测量，在线证据的质量由打字机真值把关。软硬解缩放器不同，其 `edge` 不等价、obs 互不复用。辅助流是整条管线最大的搬运方（300 s 540p 约 9.3 GB，采样流 1.87 GB），成本在搬运不在缩放；帧环按 `t_us` 做键，容量按时间跨度算，结算时候选时刻（含逐帧候选）先吸附到辅助流目标点再融合（防止零点几毫秒偏差拆散同意票；pts 精确素材差 < 1 µs，毫秒取整素材实测 ±0.67 ms）。
+- **辅助写端生命周期**（改了才会出事的不变量）：
+  - 连接与认证前登记可取消的单一 socket 所有者；MP 适配器只借用句柄，不负责关闭数字句柄。
+  - 正常结束须排空并交付 PTS 结束标记；显式取消才可丢弃对应同伴的排队帧，不能伪造正常结束。
+  - 广播同伴分别取消，全部离开才取消源。
+  - 分片收尾串行登记清理错误、等待工作线程；清理失败通过错误消息交回调用方，并继续回收共享内存。
+- **契约测试**：`tests/guards/extract.py` 的 `t_select_contracts`、`dev_tools/aux_identity_check.py`、`dev_tools/hw_retry_check.py`。
+
+---
 
 ## 推理服务
 
-- **资源预算**（owner 2026-10-05，取代 09-19 的"显存配额 8 GB"）：显存按 8 GB 卡、别的程序常驻 1.5 GB 估，flowocr 自己 **6.5 GB**（设计目标，靠下面的最坏情况读数验证，运行时不硬卡；没在 8 GB 的卡上实测过，owner 定放弃；超出时 CUDA 可能把显存溢到系统内存，表现是变慢、不报错；按空闲显存的运行时兜底 owner 2026-10-05 定不做，arena 上限写死 6144 MB）；
-  内存 flowocr 自己 **8 GB**（各进程私有工作集之和）；所有默认配置都要在内，性能几乎不受影响的前提下越少越好。ORT 服务是每个形状一个 session（`--per-shape`）。
-  最坏情况的读数（`dev_tools/jobcpu.py` 的 `res`，显存是含 ffmpeg 的上界；GB = 计数器给的 MiB ÷ 1000；2026-10-05，resource 计划）：
+### 资源预算与最坏情况读数
 
-  | 场景 | 显存（GB） | 私有内存（GB） |
-  | --- | --- | --- |
-  | quick 六段（1080p60，默认档） | ≤ 4.3 | ≤ 3.3 |
-  | 长片单趟（zzz 3.7 h，720p） | 5.35 | 3.1 |
-  | 4K（gi-s1 放大，默认档 / high 档） | 4.5 / 4.6 | 4.9 / 5.5 |
-  | 多组 4 组（wuwa-s2 5 分钟 / wuwa 1080p 前 60 分钟，整屏组） | 5.9–6.2 / 6.1 | 4.9 / 4.8 |
-  | 单组结构最坏（真实服务，会话池打满 + 两条 rec 连接一直发最宽满批 + det 批 4） | ORT 5.96，加 ffmpeg 估约 6.7–7.1（**超预算**，owner 接受：真实素材碰不到） | — |
-  | 纯 CPU（gi-s1 60 s） | 0.7（只有硬解） | 1.9 |
-  | 阶段 2（523 k / 157 万条 obs） | — | 0.55 / 1.43 |
+owner 2026-10-05 定预算（按 8 GB 卡常驻 1.5 GB 估）：**flowocr 显存 ≤ 6.5 GB**（设计目标，arena 上限 6144 MB，运行时不硬卡；没在 8 GB 卡上实测，owner 定放弃；超预算表现为 CUDA 溢到系统内存变慢、不报错；按空闲显存做运行时兜底 owner 定不做）、**私有内存之和 ≤ 8 GB**。以下为 2026-10-05 `jobcpu.py` / `resmon.py` 实测（显存含 ffmpeg 上界，1 GB = 1000 MiB）：
 
-  ORT 显存在长片上是一级一级涨的（按需扩容后历史最高的并发需求 + 碎片），所以短片段上的读数会低估整片；宽批跑完收缩 arena 量过不采纳（[未采纳的实验](defaults.md#3-量过之后没有采纳的)）。
-  - **现行默认**（`--ort-share-mem`，2026-09-23）：同一个模型的 session 共用一个进程级 CUDA arena、权重在显存里只放一份，每个形状的 session 约 50 MB；
-    共享权重的 CUDA 数据缓冲与服务进程同寿命；DLPack 元数据由 native OrtValue 单独拥有，以同一 CRT/libc 的原生 free 回收，不依赖 Python 回调或 keep 列表的销毁顺序。转换或拷贝失败只回收尚未发布的当前 CUDA 缓冲。
-    池子（`--ort-max-sessions`）跟着它开到 64，装得下一段素材的全部形状、不淘汰。这时 `ort_server --gpu-mem-mb`（默认 6144）才真是 arena 的总上限。
-    依据和读数见 [defaults.md](defaults.md) [§1.13](defaults.md#113---ort-share-mem2026-09-23-夜owner自由探索分批提交decode-buffer)。
-    arena 要多少扩多少（`--ort-arena-extend same`）、cuBLAS 每份工作区 4 MB（`--ort-cublas-ws :4096:1`）：每个（调用线程，session）各有一套 cuBLAS 句柄和工作区，
-    两样合起来 zzz 中段 30 分钟 ORT 显存 4.34 → 3.12 GB，墙钟噪声档（[defaults.md](defaults.md) [§1.41](defaults.md#141-ort-显存arena-按需扩---ort-arena-extend-samecublas-工作区---ort-cublas-ws-409612026-10-05resource-计划)）。
-  - **回退模式**（`--no-ort-share-mem`）：每个 session 各自一份 arena、各涨到自己形状的激活峰值（约 155 MB + 峰值），显存按形状数线性涨；
-    池子回到 12、按最久没用的淘汰。这时 `gpu_mem_limit` 只管单个 session 的 arena，封住总量的是 session 数。
-  - `--workers 3` 整机 15.3 GB，已经因为这条出局；`--workers` 维持 1（owner 2026-09-19）。多组 / `--workers` 现在共用一个服务、按 批 × 宽 准入（[defaults.md](defaults.md) 1.42）。
-- **单 worker 默认共用服务**：det 并进 rec 的 ORT 服务，几条连接可以并发请求，普通 session 的推理不加全局锁。服务靠 `--exit-on-stdin-eof` 自退出。
-  附着客户端仅关闭自己的连接与共享内存；发送退出消息失败时，缓冲流和 socket 仍分别关闭，避免取消后留下句柄。
-  CUDA Graph 录图量过两次都不采纳、旋钮已删（捕图要服务内 CUDA 操作互斥，而且 ORT 按线程各捕一次），见 [未采纳的实验](defaults.md#3-量过之后没有采纳的)。
-- **TensorRT 后端**（可选，装了就默认走；取值和依据见 [defaults.md](defaults.md) [§1.60](defaults.md#160-tensorrt-后端--backend-auto--trt-precision-fp32rec-池-1-个det-profile-上限批-42026-10-16-owner-定trt-后端计划)）：
-  - 判定分两头。客户端（`run_ocr2.trt_plan`，CPU 上 `ort_server_args` 根本不调它）看装没装库、`--backend`、自带模型、主进程的 ORT 版本，决定给不给 `ort_server` 传 `--trt-*`；服务端（`ort_server.start_trt`）再核 ORT 版本、载库、缺引擎就现建、算 CPU 参考、建 session、自检。
-    哪一步不过，那个模型就整体用 CUDA EP 的按形状 session，原因按"哪一步：原因"经握手记进 `_meta.backend.models.<模型>.fallback`。服务端在 ready 行之前把进度和回退写成 `{"note": …}` 行，客户端转给用户。
-  - 引擎部分在 `extract/trt_engine.py`，服务端按文件路径载入（服务可能跑在另一个解释器里、不 import flowocr，同 `recprep.py`）；库目录、引擎目录经命令行传。缺引擎时在服务端那个进程里建，缓存名里的 ORT 版本因此和实际跑的对得上。
-  - 缓存名 = 模型 sha256 + TensorRT / ORT 版本 + 算力 + 精度 + 会改引擎的全部 EP 选项（profile、workspace、fp16 开关…）的哈希（ORT 自己只按图结构算哈希，换权重不换结构会读到旧引擎）。建到临时目录、冒烟过了再逐个改名进 `engines/`，`.engine` 最后放。
-    两个进程同时缺同一个引擎时靠操作系统的文件锁排队（进程死了系统放锁）；不用刷修改时间的心跳锁：ORT 建 session 时整段持有 GIL，TensorRT 又在这一步建引擎，心跳线程跳不动，活着的锁会被当成陈锁抢走。
-  - ORT 1.29 上**同一个 TRT session 的并发调用是串行的**，所以每个模型一个小池子，调用各领一个空闲 session，客户端多于池子时排队（排队时间算进 `session_ms`）。
-    超出 profile 的形状或运行时报错，这一次改用 CUDA EP 的按形状 session，计数在 `_meta.ort.<模型>.trt_oop / trt_err`，跑完有就警告。ORT 的 Python 封装在建 session 失败和 run 抛错时都会悄悄换 CPU 重来（建失败时还往 stdout 打一行，而 stdout 是管道模式的回信通道），GPU 上的 TRT / CUDA EP session 建的时候就关掉这个回退（`enable_fallback=0`）。
-  - 每个引擎只有一个 profile（ORT 1.29 建得出多 profile 的引擎，跑的时候只用第一个）；建 session 时就按 profile 上限预留激活，所以 TRT 的显存是一条和素材无关的平线、读数就是上界。`--gpu-mem-mb` 只限 CUDA arena，管不到 TRT 的 workspace。
-  - 起动自检：入库的一张合成文字图（`extract/trt_check.npz`）拼成 profile 的 min / opt / max 三个形状，池子里第一个 session 跑一遍，对 CPU EP 的参考输出（按模型缓存在 `engines/`）：浮点差超过 0.25 的元素 ≤ 0.5%、整数输出不一致 ≤ 2%。要抓的是整张图算错（差到 1.0 那种），不是 TF32 / fp16 的抖动。
-  - TRT EP 的布尔选项只认字符串 `'True'` / `'False'`，写错时整个 EP 静默退回 CUDA EP：`make_session` 断言首选 provider 真是 TRT。
-  - 多组 / `--workers` 共用一个服务时，各组 `_meta` 里的 `trt_oop / trt_err` 和 TRT 说明是整个服务的，不是这一组自己的。`_meta.ort.<模型>.server` 记这个连接实际连的服务（接上的地址，或自己起的服务进程号）；`--workers` 合并各段时按它分组，同一服务取最大、不同服务相加（`--no-ort-share`、接外部地址失败后各段自己起的）。
-- **管线里单次推理比单独跑慢 2~5 倍是并发的代价**：det 单独 37 ms、管线里 66~80 ms，rec 单独 7 ms、管线里 29~35 ms；可 GPU 上核函数的并集只占墙钟不到一半，
-  ffmpeg 的核函数几乎不占卡。拿掉任何一个并发来源（det 挪出服务、rec 只留 1 个在途、软解、不分片）单次都变快，墙钟却几乎都不变快——
-  重叠提交换来的吞吐比拉长的延迟大。别拿单独跑的延迟推管线的墙钟（followups-evidence-0925 报告）。
-- **进程与内存**（私有工作集峰值，zzz 整片 / wuwa-s2 5 分钟）：ORT 服务约 1.9–2.2 GB（另有约 1.7 GB 是映射的 CUDA 库文件，文件支撑、系统可回收，不计）、
-  只解码进程 0.3–0.8 GB（预取按字节封顶 1 GB，4K 时 1.2 GB）、管线进程 0.3–0.7 GB（长片上随轨的状态涨）、回抠进程 0.1–0.2 GB（4K high 档 1.4 GB：帧环按帧数封顶）、ffmpeg 各约 0.2 GB（同时 2–3 个，4K 各 0.5 GB）。
-  ffmpeg 硬解每个还占约 0.3 GB 显存（720p / 1080p，4K 约 0.7 GB）。提交量（整棵树单组约 10 GB、4K 12–13 GB、4 组 16.6 GB）主要是 CUDA 的预留，WDDM 下显存分配一比一计入，不是物理占用；8 GB 内存的机器要靠页面文件兜住提交量（2026-10-05 一趟采样，没在别的机器上核过）。
-- **批与并发的边界**：rec 每裁剪的成本在批 16（Paddle）/ 32（ORT）之后不再降，共享推理服务不需要很大的批；同进程多推理线程不扩展、并发靠多进程（defaults.md 4.0.2）。读数是合成裁剪与 Paddle 时期的，换引擎要重量（inference-runtime 计划）。
-- **推理只用 ONNX Runtime**（2026-10 运行时去掉了 Paddle）：det 的前后处理配置读 ONNX 仓库自带的 `inference.yml`、DB 后处理是照抄 PaddleX 的一份（`extract/detpost.py`），
-  `FastDet` 只认这组参数 + 一个 runner。照抄版和 PaddleX 原实现的等价在去掉 Paddle 之前对拍过，之后守卫拿冻结的 PaddleX 输出做回归（`tests/_oracle_*`）。
-- ORT 的动态形状、补零剂量反应和宽度网格见 [已知的坑](../dev-guide/pitfalls.md#ort-的动态形状)。
-- 每个操作都要有 CPU 版（owner 2026-09-23）：`--device auto` 在 GPU 上建模型并试推理一次。**GPU 不可用**（推理库不带 CUDA、没有卡、驱动太旧、架构不支持、CUDA 运行库加载不了，判据是 `ocr_args.GPU_UNAVAILABLE_MARKS`）就整体退回 CPU，原因写进 `_meta.device_fallback`；**GPU 可用但试推理出了别的错**（显存不够、捕图失败……）报错退出，不静默降级（2026-09-25）。`_meta.device_*` 记实际设备；不求逐字一致、不求并发。
-  CPU 上两条调度规则自动生效（2026-09-25，[defaults.md](defaults.md) [§1.17](defaults.md#117-rec-池同时两个在途--rec-inflight-22026-09-23decode-buffer) 末尾 / [§1.27](defaults.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)）：rec 只留 1 个在途（`--rec-inflight auto`，显式给数照给的）、不按形状分 session 也不预热——
-  CPU 的 det 和 rec 各自就能吃满物理核，多一个在途只是互相挤，按形状分 session 是 CUDA EP 才需要的。ORT 线程池不自旋是两条路共用的默认（[§1.27](defaults.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)）。
-  三样叠起来 gi-s1 60 s 72 → 44 s；生效的服务参数记 `_meta.ort_server_args`；证据只有一段 60 s 素材、一台 8 核机器（perf-nightly-0925 报告）。
+| 场景 | 显存（GB） | 私有内存（GB） |
+| --- | --- | --- |
+| quick 六段（1080p60，默认档） | ≤ 4.3 | ≤ 3.3 |
+| 长片单趟（zzz 3.7 h，720p） | 5.35 | 3.1 |
+| 4K（gi-s1 放大，默认档 / high 档） | 4.5 / 4.6 | 4.9 / 5.5 |
+| 多组 4 组（wuwa-s2 5 min / wuwa 1080p 60 min） | 5.9–6.2 / 6.1 | 4.9 / 4.8 |
+| 单组结构最坏（池满 + 双 rec 最宽满批 + det 批 4） | ORT 5.96，加 ffmpeg 约 6.7–7.1（超预算，owner 接受：真实素材碰不到） | — |
+| 纯 CPU（gi-s1 60 s） | 0.7（仅硬解） | 1.9 |
+| 阶段 2（523 k / 157 万条 obs） | — | 0.55 / 1.43 |
+
+ORT 显存在长片上随历史最高并发需求与碎片逐级上涨，短片段会低估整片。
+
+### 共享服务、显存与引擎
+
+- **只用 ONNX Runtime**：2026-10 已去 Paddle。det 读 ONNX 仓库 `inference.yml`，DB 后处理照抄 PaddleX（`detpost.py`），靠冻结输出 `tests/_oracle_*` 做回归。
+- **单 worker 共用服务**：det 并进 rec 的 ORT 服务，多连接并发不加全局锁，靠 `--exit-on-stdin-eof` 自退出；附着客户端仅关闭自身连接与共享内存，发送退出消息失败时缓冲流与 socket 仍分别关闭。多组 / `--workers` 共用同一服务并按 `批 × 宽` 准入（[defaults-log.md 1.42](defaults-log.md#142-宽识别批封顶多组只起一个-ort-服务2026-10-05resource-计划)）。`--workers` 维持 1（owner 2026-09-19；`--workers 3` 整机 15.3 GB，因显存出局）。
+- **显存共享模式**：
+  - 默认 `--ort-share-mem`（[1.13](defaults-log.md#113---ort-share-mem2026-09-23-夜owner自由探索分批提交decode-buffer)）：同模型 session 共用进程级 CUDA arena 与一份权重，每形状约 50 MB，池上限 `--ort-max-sessions 64`（装得下一段素材的全部形状、不淘汰），这时 `ort_server --gpu-mem-mb`（默认 6144）才真是 arena 的总上限；配 `--ort-arena-extend same` + `--ort-cublas-ws :4096:1`（[1.41](defaults-log.md#141-ort-显存arena-按需扩---ort-arena-extend-samecublas-工作区---ort-cublas-ws-409612026-10-05resource-计划)）。共享权重的 CUDA 数据缓冲与服务进程同寿命；DLPack 元数据由 native OrtValue 单独拥有，以同一 CRT/libc 的原生 free 回收，不依赖 Python 回调或 keep 列表的销毁顺序；转换或拷贝失败只回收尚未发布的当前 CUDA 缓冲。
+  - 回退 `--no-ort-share-mem`：每 session 独立 arena（~155 MB + 激活峰值），显存按形状线性涨，池限 12 并 LRU 淘汰；`gpu_mem_limit` 只管单个 session 的 arena，封住总量的是 session 数。
+- **并发代价**：管线内单次 det/rec 比单独跑慢 2–5× 是多路并发提交换吞吐的正常代价，别拿单独跑的延迟推管线墙钟（[已知的坑](../dev-guide/pitfalls.md#单独跑的推理延迟不能当管线里的延迟)）。
+- **进程内存**（2026-10-05 读数，分片开着时量；单组默认不分片少只解码进程、提交量少 ~2.2 GB，WDDM 下 CUDA 预留按 1:1 计提交量非物理占用）：ORT 服务 1.9–2.2 GB（另有约 1.7 GB 是映射的 CUDA 库文件，文件支撑、系统可回收，不计）、管线 0.3–0.7 GB（长片上随轨的状态涨）、回抠 0.1–0.2 GB（4K high 1.4 GB：帧环按帧数封顶）、ffmpeg 各 ~0.2 GB（4K 各 ~0.5 GB；硬解另占显存 ~0.3 GB，4K ~0.7 GB；分片时只解码进程 0.3–0.8 GB，预取按字节封顶 1 GB、4K 时 1.2 GB）。提交量整棵树单组约 10 GB、4K 12–13 GB、4 组 16.6 GB，主要是 CUDA 预留；8 GB 内存的机器要靠页面文件兜住提交量（2026-10-05 一趟采样，没在别的机器上核过）。
+- **批边界**：批成本在 Paddle 批 16 / ORT 批 32 后趋平、同进程多线程不扩展——**该读数是合成裁剪与 Paddle 时期的，换引擎（如 TRT）须重量**。动态形状与补零见 [已知的坑](../dev-guide/pitfalls.md#ort-的动态形状)。
+
+### TensorRT 后端（可选，装了默认走）
+
+详见 [defaults-log.md 1.60](defaults-log.md#160-tensorrt-后端--backend-auto--trt-precision-fp32rec-池-1-个det-profile-上限批-42026-10-16-owner-定trt-后端计划)：
+
+- **两段判定与回退**：客户端（`run_ocr2.trt_plan`）查库安装、`--backend`、自带模型与 ORT 版本；服务端（`ort_server.start_trt`）核 ORT 版本、载库、建引擎、算 CPU 参考、建 session 与自检。任一步失败则该模型整体回退 CUDA EP 按形状 session，原因按"哪一步：原因"记 `_meta.backend.models.<模型>.fallback`。服务端在 ready 行之前把进度和回退写成 `{"note": …}` 行，客户端转给用户。
+- **缓存与并发锁**（`extract/trt_engine.py`）：服务端按文件路径载入它（服务可能跑在另一个解释器里，同 `recprep.py`，所以这个模块不能 import flowocr；库目录、引擎目录经命令行传）；缺引擎时在服务端那个进程里建，缓存名里的 ORT 版本因此和实际跑的对得上。缓存名 = 模型 sha256（ORT 自己只按图结构算哈希，换权重不换结构会误读旧引擎）+ TRT/ORT 版本 + 算力 + 精度 + 全部影响引擎的 EP 选项哈希；建到临时目录、冒烟过后再原子改名进 `engines/`（`.engine` 最后放）。多进程缺同一引擎时用**操作系统文件锁**排队（不用心跳锁，因 ORT 建引擎全程持 GIL）。
+- **session 池与防静默降级**：ORT 1.29 同一个 TRT session 并发串行，故每模型建小池排队（排队时间算进 `session_ms`）；超 profile 或运行报错单次退 CUDA EP（记 `trt_oop` / `trt_err`，跑完有就警告）。GPU session 建时一律关 `enable_fallback=0` 防 ORT 悄悄回退 CPU 或往 stdout 管道打印杂字。TRT 布尔选项只认字符串 `'True'`/`'False'`，写错时整个 EP 静默退回 CUDA EP，所以 `make_session` 断言首选 provider 确为 TRT。
+- **显存与起动自检**：每引擎单 profile（ORT 1.29 建得出多 profile 的引擎，跑的时候只用第一个）、按上限预留激活，显存为与素材无关的平线（`--gpu-mem-mb` 管不到 TRT workspace）。起动自检用入库合成图 `extract/trt_check.npz` 在 min/opt/max 三形状对 CPU 参考（浮点差 > 0.25 的元素 ≤ 0.5%，整数不一致 ≤ 2%）。多组 / `--workers` 共用同一服务时，各组 `_meta` 中的 `trt_oop` / `trt_err` 反映整个服务，`_meta.ort.<模型>.server` 记这个连接实际连的服务（接上的地址，或自己起的服务进程号），合并各段按它分组（同一服务取 max，不同服务相加）。
+
+### CPU 回退（owner 2026-09-23：每个操作都要有 CPU 版）
+
+- `--device auto` 在 GPU 上建模型并试推理一次：命中 `ocr_args.GPU_UNAVAILABLE_MARKS`（无 CUDA 库/无卡/驱动旧/架构不支持/运行库加载失败）则整体退回 CPU 并记 `_meta.device_fallback`；GPU 可用但试推理报其他错（如显存不足）直接报错退出，不静默降级（2026-09-25）。`_meta.device_*` 记实际设备；CPU 版不求与 GPU 逐字一致、不求并发。
+- CPU 上两条调度规则自动生效（2026-09-25）：rec 仅留 1 个在途（`--rec-inflight auto`，显式给数照给的）、不分形状建 session、不预热——CPU 的 det 和 rec 各自就能吃满物理核，多一个在途只是互相挤，按形状分 session 是 CUDA EP 才需要的；`--ort-spin off` 为 GPU/CPU 共同默认（[1.27](defaults-log.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)；三样叠起 gi-s1 60 s 72 → 44 s，生效的服务参数记 `_meta.ort_server_args`；证据仅一段 60 s 素材、一台 8 核机器）。
+
+---
 
 ## obs 复用判据
 
-驱动只复用"跑完了、pts 时间轴、帧身份是 `t_us`、同一窗口、同一组**生效**参数"的 obs（`flowocr.extract.ocr_complete`，参数按 `ocr_args` 解析后比，默认值翻了也拦）。
-参数按对复用的影响分四档，集合定义在 `src/flowocr/extract/ocr_args.py`：
+驱动仅复用「跑完、pts 时间轴、`frame_key == "t_us"`、同一窗口、同一组解析后生效 `config`」的 obs（`flowocr.extract.ocr_complete`，参数解析唯一入口在 `ocr_args.py`，按解析后的生效值比，默认值翻了也拦）：
 
-| 档 | 含义 | 进这一档的条件 |
+| 档位 | 行为 | 准入条件 |
 | --- | --- | --- |
-| `NON_PRODUCT` | 压根不写进 config | 不影响产物的输出类参数（路径、进度、时间线、trace） |
-| `SCHEDULING` | 写进 config 分得开臂，但**不触发重建** | 取任何值都不改产物；加之前必须 `obs_identical` 逐字节验过 |
-| `NOISE_EQUIV` | 行为同 SCHEDULING | 依据是 **owner 定的噪音级**、不是逐字节相同（owner 2026-09-23：对账过的噪音级都可直接豁免；改读哪一帧的旋钮不算） |
-| `ADDED_NOOP` | 只赦免"加旋钮之前的行为"那个值 | 新加的默认关旋钮，不让现成 obs 全部重建 |
-| `REMOVED_NOOP` | 只赦免"删旋钮之前的默认"那个值 | 删掉的旋钮：产物记着、解析器不认识；值是它没开时的那个数 |
+| `NON_PRODUCT` | 不写入 `config` | 不影响产物的输出类参数（路径、进度、时间线、trace） |
+| `SCHEDULING` | 写进 `config`，**不触发重建** | 任何取值不改产物；入档前须 `obs_identical` 逐字节验过 |
+| `NOISE_EQUIV` | 同 `SCHEDULING` | owner 定的噪声级等价，不是逐字节相同（owner 2026-09-23：资源/调度类对账后可直接入；改读哪帧的不算） |
+| `ADDED_NOOP` | 仅豁免新旋钮的旧行为值 | 新增默认关旋钮，避免存量 obs 全量重建 |
+| `REMOVED_NOOP` | 仅豁免已删旋钮的关闭值 | 已删旋钮的旧 obs 兼容 |
 
-`rec_engine` / `det_engine` 已不是选项（2026-10 去掉 Paddle 之后只有 ORT），但照旧固定写进 config 当身份串：没有这两个键的旧 obs 按 `ADDED_NOOP` 记成 `paddle`，
-对现在的 `ort` 判差异，免得 Paddle 产的旧产物被当成 ORT 的复用。`det_engine` 按条件豁免（`NOISE_EQUIV_IF`，只限默认 det 模型 + 官方 ONNX 那一对：两种 det 的产物按噪音级复用）。改产物的旋钮一翻默认，磁盘上现成 obs 的 config 就对不上、驱动会一律重建——这是有意的。
-obs 头（`_meta`）里的参数只看 `config`（解析后的生效值），不记命令行原样（`argv`）；`video` 记成可移植的路径（数据根下相对、用户目录下 `~/…`），复用判据比之前两边都先换成这个形式。画面宽高是必需字段：缺宽高的是很早的 obs，建轨直接报错让重跑提取，不再开视频补探（2026-10-06）。
-代码指纹不进复用判据（改一下代码就重跑所有整片不划算，只提示）；所以改了"读哪一帧"的修复要自己认出受影响的旧产物、作废：
-帧身份是 `t_us`、按时间桶选帧（[帧身份与解码](#帧身份与解码)）的 obs 记 `_meta.frame_key = "t_us"`，没有这个标记的旧 obs 一律不复用（原因写"帧身份是旧的帧号，重跑阶段 1"）；
-建轨读到它且要回抠（`--refine auto`）时报同样的原因退出，`--refine off` 照读（那条路只用 `t_us`），旧的 `tracks.json` 下游照读。
-采样桶和辅助桶要结合素材的名义帧率才定得下来：`--aux-max-fps` 不按原值比（60 fps 素材上 60 和 120 是同一回事），而是和 `--fps` 一起按产物自己的 `_meta.nominal_fps` 算出生效值、和 `_meta.sample_clock` / `aux_clock` 比。
+- `rec_engine` / `det_engine` 虽不再是选项，仍固定写入 `config` 作身份串（无此键的旧 obs 按 `paddle` 判差异；`det_engine` 默认 det + 官方 ONNX 走 `NOISE_EQUIV_IF`）。
+- 改产物的旋钮一翻默认，磁盘上现成 obs 的 `config` 就对不上、驱动会一律重建——这是有意的。obs 头（`_meta`）只看 `config`，不记命令行原样（`argv`）。
+- `video` 存可移植路径（数据根下相对、用户目录下 `~/…`），复用判据比之前两边都先换成这个形式；缺画面宽高的旧 obs 建轨直接报错要求重跑提取（2026-10-06）。
+- 代码指纹不进复用判据；改"读哪一帧"的变更须自升标识作废旧产物（如缺 `_meta.frame_key = "t_us"` 的旧 obs 一律拒复用，原因写"帧身份是旧的帧号，重跑阶段 1"；建轨 `--refine auto` 报同样的原因退出，`--refine off` 照读（那条路只用 `t_us`），旧的 `tracks.json` 下游照读）。
+- `--aux-max-fps` 不按原值比（60 fps 素材上 60 和 120 是同一回事），而是与 `--fps` 结合 `_meta.nominal_fps` 换算为生效桶，与 `_meta.sample_clock` / `aux_clock` 比较。
+
+---
+
+## 烧进视频（阶段 5）
+
+两条路线：默认底板路线（单 ffmpeg `subtitles` 滤镜原样烧）与 `--inpaint` 路线（边解码边用 LaMa 修补底板盖住的原文边编码，整片不进内存）。详见 [defaults-log.md 1.70](defaults-log.md#170-阶段-5-的默认烧录路线编码质量修补两档2026-10-31)。
+
+- **只认标抹底板**：仅抹 Effect 为 `fo-fx|plate` 的行（每帧取底板矩形与当前 `\clip` 之交，`\move` 按时段插值）。无标却含 `\p1` 绘图（旧阶段 4 产物）或带标却非整块矩形（做过底板取色）均直接报错，不静默漏抹。
+- **流式与内存**：inpainting 为解码 + 编码两 ffmpeg 进程经 bgr24 管道连接，读写各一线程、主线程只修补，两头队列各上限 4 帧。显存不随片长涨；内存随片长缓涨（libass 缓存 + mp4 索引与音轨约 23 MB/h；60 分钟比 10 分钟的峰值多约 10%，11 小时的整片没实测）。
+- **精确色彩转换**：YUV ↔ RGB 按源色彩矩阵/范围转换（未标源高 ≥ 720 按 BT.709，否则 BT.601），输出帧标上同样的色彩信息；必须同时开启 swscale 的 `accurate_rnd`、`full_chroma_int`、`full_chroma_inp`（偏差压到 ±0.03 级，代价约 +6% 墙钟；只开 `accurate_rnd` 仍偏 ~0.65 级，只换矩阵不开三开关亮度反偏 −1.6 级；`zscale` 精度相同、精确转换多出的 CPU 少约四成但整条流水线墙钟不变，未采纳）。
+- **原子写出**：先写 `<输出>.part`，成功再改名；失败或 Ctrl-C 删临时文件并终止两个 ffmpeg；输出指向源视频或 ASS 时报错。
+- **时间基准与 mpegts 缺口**：
+  - ASS 时间为减容器 `format.start_time`（`S`）的相对秒。inpainting 解视频带 `-copyts` 自行减 `S`；底板路线与 inpainting 取音轨不带 `-copyts`（免照拷音轨留在绝对时间），先各解一帧量出 0 点偏移，烧字幕（及换帧率）前加回相对秒、烧完减回输出轴，保证音画相对位置与源一致（不换帧率时差半帧以内；降帧率 30→15/20 fps 差 ≤ 1 输出帧，20 fps 实测 38 ms；升帧率未量上限）。`-ss` 相对 `S`。inpainting 成品 0 点取音轨与首帧较早者，音轨晚起步时推后音轨（以音轨为 0 的话开头的画面落到负时间戳，普通 mp4 的读法会把它们丢掉）；原始帧走管道丢了时间戳，第一帧的时刻另解一帧量出来，修补和烧字幕都从它起算。
+  - 缺口：两路不带 `-copyts` 的 ffmpeg 一律带 `-dts_delta_threshold 1e9`（`pipeline.KEEP_GAPS`），否则 ffmpeg 会把中途超过 10 s 的时间戳跳变当断点拉平、断点后的字幕或声音错开缺口那么长；这个参数只对 mpegts 这类带不连续标记的容器起作用，mp4/mkv/webm 上产物逐字节不变。成品表现：底板路线为无帧空段（播放器停在断点前画面），inpainting 用重复帧填平。无索引容器 seek 落到起点后的下一个关键帧（实测晚 0.7–2 s，起点在最后一个关键帧之后时一帧都解不出），用 `timeaxis.seek_from` 按 2 s 起倍增往前退（最多退到 0），再剪回起点。守卫 `t_burn_offset` / `t_burn_gap` 覆盖合成片；真素材仅量过一段 30 s 60 fps 片，带前摇 av1、4K、10 bit/HDR 源尚未实测对账。
+- **后端**：同阶段 1 规矩但不给开关——装 TRT 走 TRT EP fp16（引擎缓存与阶段 1 共用，`flowocr-trt remove` 一并清），未装走 CUDA EP fp32（显存池上限 2 GiB）并提示，无 GPU 走 CPU；fp16 出 NaN 的窗按需建 fp32 会话重算并在结尾报数。

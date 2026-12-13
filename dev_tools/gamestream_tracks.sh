@@ -55,12 +55,12 @@ print('ok' if m.get('complete') else 'partial', round(t / 1e6 / 3600, 6))
   "$PY" -m flowocr.analyze.build_tracks "$obs" --outdir "out/gs-$tag" --tag "$tag" || {
     echo "**[fail] build_tracks $tag**"; FAILED=$((FAILED+1)); continue; }
 
-  # 主轨走 provenance 里的 main_srt，**不许 glob 猜**（字典序事故见 docs/dev-guide/verification.md「追溯」）。
-  main=$("$PY" -m flowocr.artifacts.tracksio "out/gs-$tag/$tag-tracks.json" main_srt)
+  # 主轨按 provenance 的 main_track 取，**不许 glob 猜**（字典序事故见 docs/dev-guide/verification.md「追溯」）；体检直接吃 tracks.json。
+  main=$("$PY" -m flowocr.artifacts.tracksio "out/gs-$tag/$tag-tracks.json" main_track)
   if [ -n "$main" ]; then
     echo "---- 用途 2 的轨体检：$main ----"
     # 体检只在出错时非零（报警照样返回 0）；出错要计进失败，别让驱动照样报成功（2026-09-24 整理复审）
-    "$PY" "$CODE"/dev_tools/track_health.py "out/gs-$tag/$main" --hours "$hrs" \
+    "$PY" "$CODE"/dev_tools/track_health.py "out/gs-$tag/$tag-tracks.json" --hours "$hrs" \
       || { echo "**[fail] $tag track_health**"; FAILED=$((FAILED+1)); }
   else
     echo "---- **没有主轨**（build_tracks 一条都没接受）——用途 2 这部素材上是空的 ----"

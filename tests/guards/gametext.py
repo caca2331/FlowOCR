@@ -113,6 +113,120 @@ def t_miss_window() -> None:
           and MD.Detector.same_speaker(_NS(ad=_NS(speaker=None), rep=lambda k: k), "leia", "miria"))
 
 
+def t_version_pairs() -> None:
+    """绝区零两位主角各一版的成对行（`miss_detect.version_pairs` 只看文本，`Detector.resolve_pairs` 按录像二选一，owner 2026-12-05）。"""
+    print("成对的两版")
+    from types import SimpleNamespace as _NS
+
+    import miss_detect as MD
+
+    def ln(k, ja, cn, en, status=None):
+        return {"key": k, "text": ja, "cn": cn, "en": en, "status": status}
+    unit = {"uid": "u", "lines": [
+        # 真的一对：日文差得多（进不了变体组），译文几乎一样（zzz 整场 Main_GalGame 11800010 _025 / _026）
+        ln("rin", "…ちゃん！お兄ちゃん！\\N大丈夫！？びっくりした…心臓が止まるかと思ったよ。",
+           "……哥！哥哥！你没事吧！？吓死我了……", "Wise! Wise! Are you okay?! You scared me half to death..."),
+        ln("wise", "…リン！リン！\\N大丈夫か！？まったく…今のは本当に肝が冷えたよ。",
+           "……铃！铃！你没事吧！？真是的……吓死我了。", "Belle! Belle! Are you okay?! You scared me half to death..."),
+        # 选项按钮 + 选完说出口的那句：译文像，日文长短差一倍多（两句都上屏）
+        ln("btn", "あの声が？", "那个声音又出现了？", "The voice is back?"),
+        ln("say", "あの声が、また聞こえたんだね？", "那个声音又出现了吗？", "The voice is back again?"),
+        # 原文带性别标记的（主角自己的话，两位主角共用一行）不参与
+        ln("g1", "じゃあテストしてみよう", "那就测试一下吧", "Let's test it then"),
+        ln("g2", "じゃあテストしてみよっか、お願いね", "那就测试一下吧，拜托了", "Let's test it then, please"),
+        # 隔开的逐字重复（循环里的同一句）
+        ln("r1", "そうだったのか、わかったよ", "原来如此，我明白了", "I see, got it"),
+        ln("x", "全然関係ない別の台詞です", "完全无关的另一句台词", "A totally unrelated line"),
+        ln("r2", "そうだったのか、わかったよ", "原来如此，我明白了", "I see, got it"),
+        # 已经并进变体组的、锚在字幕带外的不参与
+        ln("v", "…リン！リン！大丈夫か！？", "……铃！铃！你没事吧！？吓死我了……", "Belle! Are you okay?! You scared me half to death...", "Variant"),
+        ln("ob", "大丈夫か！？びっくりしたよ", "你没事吧！？吓死我了……", "Are you okay?! You scared me half to death...", "OffBand"),
+    ]}
+    got = MD.version_pairs([unit], frozenset({"g1"}))
+    check("成对：互为最像、译文过门的一对算（日文相似 < 0.5 也算）；选项 + 说出口那句、性别标记行、逐字重复、Variant / OffBand 都不算",
+          got == [("rin", "wise")], got)
+    check("成对：只给绝区零配（原神 / 星铁的主角差异在同一行的性别标记里）", MD.PAIR_GAMES == ("zzz",))
+
+    # 互为最像在过门之前定：最像的那个过不了门（选项按钮 + 说出口那句），说出口那句就不再找次像的配（宁可少配，有意保守）
+    say2 = ln("say2", "あの声、また聞こえたのか？", "那个声音又响起了吗？", "The voice is back again, huh?")
+    alone = MD.version_pairs([{"uid": "u", "lines": [unit["lines"][3], say2]}])
+    three = MD.version_pairs([{"uid": "u", "lines": [unit["lines"][2], unit["lines"][3], say2]}])
+    check("成对：最像的候选过不了门时不退而配次像的（单独两行能配，加上选项按钮就不配）",
+          alone == [("say", "say2")] and three == [], (alone, three))
+
+    # 按录像二选一：拿一个最小的 Detector 替身，只用到 ad.pairs / items_of / claims / _ev
+    def resolve(rows, items=None, events=None, recls=None):
+        # tol 取绝区零整场的采样间隔 0.5 s；`recls`：借伙伴的"另一版本已输出"排除伙伴重落时 `classify` 交回的行
+        det = _NS(ad=_NS(pairs=[("a", "b")]), items_of=items or {}, _ev=events or {}, tol=0.5, rep=lambda k: k,
+                  line_of={"a": "ln-a", "b": "ln-b"}, recls=[])
+        det.own_spans = lambda r: MD.Detector.own_spans(det, r)
+        det.classify = lambda ln, exclude: det.recls.append((ln, exclude)) or dict(recls[ln])
+        MD.Detector.resolve_pairs(det, rows)
+        return {r["key"]: r for r in rows}
+
+    def row(k, cat, **kw):
+        return {"key": k, "cat": cat, "class": evalkit.CLASSES[2], **kw}
+
+    def miss(k, **kw):
+        return row(k, MD.MISS, layer=MD.L_NOEV, read="obs 搜到（锚点漏掉）", **kw)
+    item = {"a": [{"start_us": 10_000_000, "end_us": 12_000_000}]}
+    r = resolve([row("a", MD.OUT), row("b", MD.UNREAD, partial=0.2)], item)
+    check("二选一：一版已输出、另一版没读到 -> 后者记成对的没播那版、不进分母（ruler 的 md_den）",
+          r["b"]["cat"] == MD.PAIRED and r["b"]["was"] == MD.UNREAD and r["a"]["cat"] == MD.OUT and r["a"]["pair"] == "b"
+          and MD.ruler({"rows": list(r.values())})["md_den"] == 1, r)
+    r = resolve([row("a", MD.OUT), miss("b", read_t=11.0)], item)
+    check("二选一：另一版的读数全落在这一版画出来的时段里（同一段字被两版都认了）-> 去掉它",
+          r["b"]["cat"] == MD.PAIRED and r["b"]["was"] == f"{MD.MISS}/{MD.L_NOEV}", r)
+    # 负例：两版各有一段读数落在对方之外 -> 两句都上过屏，照原样计（漏照报）
+    for why, kw, ev in (("远隔", {"read_t": 300.0}, None),
+                        ("紧挨着（这一版画到 12 s、那一版 12.5 s 读到）", {"read_t": 12.5}, None),
+                        ("首尾相接（这一版画到 12 s、那一版恰在 12.0 s 读到：时段按 [起, 止) 算）", {"read_t": 12.0}, None),
+                        ("那一版另有一个定位到这一版时段里的事件", {"read_t": 40.0, "event": 7}, {7: {"t_start": 10_000_000, "t_end": 11_000_000}})):
+        r = resolve([row("a", MD.OUT), miss("b", **kw)], item, ev)
+        check(f"二选一（负例）：两版各有自己的读数、各有一段在对方之外（{why}）-> 照原样计、记 pair_refuted",
+              r["b"]["cat"] == MD.MISS and r["a"]["cat"] == MD.OUT and r["b"]["pair_refuted"] == "a"
+              and MD.ruler({"rows": list(r.values())})["md_den"] == 2, r)
+    # 同一次上屏、边界差一点（叠加调整过起止）：那一版的事件 9.995–11.9 s、读数 11 s 都算落在这一版的 10–12 s 里
+    r = resolve([row("a", MD.OUT), miss("b", read_t=11.0, event=7)], item, {7: {"t_start": 9_995_000, "t_end": 11_900_000}})
+    check("二选一：边界只差不到一个采样间隔的算同一段（事件 9.995–11.9 s 对这一版 10–12 s）-> 去掉另一版",
+          r["b"]["cat"] == MD.PAIRED, r)
+    # 认领逐条看支撑：撑不住的那次认领（`claim_spans` 里没有）不进证据
+    far = {"a": [{"start_us": 40_000_000, "end_us": 42_000_000}]}
+    r = resolve([row("a", MD.OUT), row("b", MD.MISS, layer=MD.L_NOITEM, read="认领过", claim_spans=[(10.0, 11.0)])], far)
+    check("二选一：另一版撑得住的认领在 10–11 s、这一版画在 40–42 s -> 两句照计（撑不住的认领不在 claim_spans 里、不背书）",
+          r["b"]["cat"] == MD.MISS and r["b"]["pair_refuted"] == "a", r)
+    # "另一版本已输出"的成对候选另搜到了自己的读数（`run` 里的 own_read）：紧挨着读到 -> 两句照计
+    # 推翻了成对，借伙伴的"另一版本已输出"就不成立：排除伙伴重落（这里重落成漏），分子少一、漏多一
+    sib_b = row("b", MD.SIB, sibling="a", sibling_via="整行相似", read="obs 搜到（锚点漏掉）", read_t=12.5)
+    redo = {"ln-b": miss("b", read_t=12.5, event=9)}
+    r = resolve([row("a", MD.OUT), dict(sib_b)], item, recls=redo)
+    rl = MD.ruler({"rows": list(r.values())})
+    check("二选一：整行相似借的是伙伴、自己在 12.5 s 读到过（伙伴画到 12 s，按 0.5 s 采样间隔紧挨着）-> 两句照计，"
+          "借伙伴的那版排除伙伴重落成漏（覆盖 1/2、漏 1）",
+          r["b"]["cat"] == MD.MISS and r["b"]["pair_refuted"] == "a" and r["b"]["unborrowed"] == "a"
+          and (rl["md_den"], rl["md_cov"], rl["md_miss"]) == (2, 1, 1), (r, rl))
+    r = resolve([row("a", MD.OUT), {**sib_b, "sibling": "z"}], item, recls=redo)
+    check("二选一：推翻成对时，另一版本已输出借的不是伙伴（别的行）-> 不重落",
+          r["b"]["cat"] == MD.SIB and "unborrowed" not in r["b"], r)
+    r = resolve([row("a", MD.OUT), row("b", MD.SIB, sibling="a", sibling_via="整行相似")], item)
+    check("二选一：整行相似判成另一版本、自己没读数（借的是这一版的时段）-> 去掉它",
+          r["b"]["cat"] == MD.PAIRED, r)
+    fill = {"a": [{"start_us": 10_000_000, "end_us": 12_000_000, "fill": True}]}
+    r = resolve([row("a", MD.OUT, fill=True), miss("b", read_t=11.0)], fill)
+    check("二选一：填位输出的时段是借来的，压不过另一版自己的读数 -> 留读到的那版（照报漏），去掉填位那版",
+          r["a"]["cat"] == MD.PAIRED and r["b"]["cat"] == MD.MISS, r)
+    r = resolve([row("a", MD.UNREAD, partial=0.1), row("b", MD.UNREAD, partial=0.4)])
+    check("二选一：两版都没读到 -> 只留部分读数多的那版（一对只算一个分母条目）",
+          r["a"]["cat"] == MD.PAIRED and r["b"]["cat"] == MD.UNREAD, r)
+    # zzz 11800040 的 `_033`（没锚点的选项按钮，处境是 Talk）配上说出口那句 `_035`：两句都没读到、部分读数都是 0
+    r = resolve([row("a", MD.UNREAD, partial=0.0), row("b", MD.UNREAD, partial=0.0)])
+    check("二选一：分不出先后（两版都没读到、部分读数一样）-> 两版照计、记 pair_undecided，不替录像二选一",
+          r["a"]["cat"] == r["b"]["cat"] == MD.UNREAD and r["a"]["pair_undecided"] == "b"
+          and MD.ruler({"rows": list(r.values())})["md_den"] == 2, r)
+    r = resolve([row("a", MD.OFF), row("b", MD.UNREAD)])
+    check("二选一：任一版是匹配器决定不显示的不动", r["a"]["cat"] == MD.OFF and r["b"]["cat"] == MD.UNREAD, r)
+
+
 def t_miss_detect() -> None:
     """疑似漏字幕判断器（`dev_tools/miss_detect.py`，miss-detector 计划 S2 的契约测试）：合成剧本 + tracks + obs，
     真的跑 `run_match` 出匹配产物，再过检测器——每类端到端钉一条；定层在同一份产物上改认领 / 喂入表各造一条。"""
@@ -203,12 +317,12 @@ def t_miss_detect() -> None:
                    (95_000_000, [100, 600, 300, 640], "カチーナ")]
     evs = [{"id": i, "region": r, "box": [100, 900 - 300 * r, 700, 940 - 300 * r], "t_start": int(a * S), "t_end": int(b * S),
             "text": t, "flags": [], "conf": 0.9, "n_obs": 10} for i, (r, a, b, t) in enumerate(shows)]
-    tdoc = {"schema": tracksio.SCHEMA, "tag": "m", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
-            "provenance": {"main_track": "r00", "main_srt": "m-region00-subtitle.srt"}, "events": evs,
+    tdoc = with_main({"schema": tracksio.SCHEMA, "tag": "m", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+            "provenance": {"main_track": "r00"}, "events": evs,
             "regions": [{"index": 0}, {"index": 1}],
             "tracks": [{"id": f"r0{r}", "kind": "region", "region": r, "label": "subtitle", "srt": f"m-region0{r}-subtitle.srt",
                         "ui_lines": [], "cues": [{"id": f"c{i}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [i]}
-                                                 for i, e in enumerate(evs) if e["region"] == r]} for r in (0, 1)]}
+                                                 for i, e in enumerate(evs) if e["region"] == r]} for r in (0, 1)]})
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         rp, tp, op, mp = d / "m-ref.json", d / "m-tracks.json", d / "m.jsonl", d / "matched.json"
@@ -225,8 +339,16 @@ def t_miss_detect() -> None:
         cref = GA.load_ref(rp)
         with contextlib.redirect_stdout(io.StringIO()):
             res = SM.run_match(cref, str(tp), "nonoise", "keep", 0.75, SM.MERGE_GAP)
+            m_cli = SM.run_match(cref, str(tp), "main", "keep", 0.75, SM.MERGE_GAP)
+            m_api = SM.run_match(cref, str(tp), "main", "keep", 0.75, SM.MERGE_GAP, doc=tracksio.load(tp))
+        check("feed=main：只给 tracks 路径（CLI）和给 doc（匹配器 API）两条路都从 tracks.json 投影主轨（目录里没有 SRT），"
+              "`subs_path`（记进 matched.json 的 `provenance.subs`）都是 tracks.json，cue 和记录相同",
+              not list(d.glob("*.srt")) and m_cli["subs_path"] == m_api["subs_path"] == tp
+              and m_cli["cues"] == m_api["cues"] and len(m_cli["cues"]) == 3
+              and len(m_cli["recs"]) == len(m_api["recs"]) > 0,
+              (m_cli["subs_path"], len(m_cli["cues"]), len(m_cli["recs"]), len(m_api["recs"])))
         st = SM.match_stats(cref, res["recs"], res["suspect_raw"])
-        mdoc = SM.matched_doc(cref, res["recs"], res["n_raw"], st, str(rp), res["subs_path"], res["tp"], [],
+        mdoc = SM.matched_doc(cref, res["recs"], res["cues_raw"], st, str(rp), res["subs_path"], res["tp"], [],
                               {"fuzzy": 0.75, "merge_gap": SM.MERGE_GAP, "feed": "nonoise", "feed_panel": "keep"},
                               res["items"], res["ov_stats"], res["evs"], res["textbox"])
         mp.write_text(_json.dumps(mdoc, ensure_ascii=False), encoding="utf-8")
@@ -234,6 +356,31 @@ def t_miss_detect() -> None:
         tb_ok = isinstance(mdoc["overlay"].get("textbox"), dict) and not raises(lambda: _SC.need_textbox(mdoc))
         check("gametext 路径（run_match -> matched_doc）也写文本框画像和正文条目的原文整块，过阶段 3 的门",
               tb_ok and any(it["layer"] == "body" for it in mdoc["overlay"]["items"]), mdoc["overlay"].get("textbox"))
+        from flowocr.analyze.matchers import gametext as _GT
+        argv0 = sys.argv
+        with contextlib.redirect_stdout(io.StringIO()):
+            api = _GT.match(tracksio.load(tp), {"ref": str(rp), "tracks_path": str(tp)}, {"feed": "nonoise"})
+            cp = d / "cli.json"
+            sys.argv = ["scriptmatch", str(rp), "--subs", str(tp), "--out", str(cp), "--feed", "nonoise"]
+            try:
+                SM.main()
+            finally:
+                sys.argv = argv0
+            cli = _json.loads(cp.read_text(encoding="utf-8"))
+        sys.argv = ["scriptmatch", str(rp), "--subs", str(tp), "--out", str(d / "x.json"), "--textbox-own"]
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                SM.main()
+            rejected = None
+        except SystemExit as e:
+            rejected = e.code
+        finally:
+            sys.argv = argv0
+        own_params = [("textbox_own" in doc["provenance"]["params"], "own" in doc["overlay"]["stats"]["textbox"]) for doc in (api, cli)]
+        check("条目画像覆盖没有开关（owner 2026-12-07）：gametext 匹配器和 scriptmatch CLI 两条路径都不带参数、都写统计 own，"
+              "匹配器不认 textbox_own 这个 --opt 键，scriptmatch CLI 拒收 --textbox-own",
+              own_params == [(False, True)] * 2 and "textbox_own" not in _GT.OPTION_KEYS and rejected == 2
+              and not (d / "x.json").exists(), (own_params, rejected))
         det = MD.Detector(mp)
         out = det.run()
         got = {r["key"]: (r["cat"], r.get("layer"), r.get("read")) for r in out["rows"]}
@@ -256,25 +403,25 @@ def t_miss_detect() -> None:
         e0 = det.feed.fed_cue[0]
         layers = {
             "认领没条目": diag("今日はとても良い天気ですね", 10.0, patch=lambda dt: (
-                dt.claims.__setitem__("zq", [(10.0, 12.0)]), dt.claim_recs.__setitem__("zq", [{"ocr": "今日はとても良い天気ですね"}])))["layer"],
+                dt.claims.__setitem__("zq", [(10.0, 12.0)]), dt.claim_recs.__setitem__("zq", [{"start": 10.0, "end": 12.0, "ocr": "今日はとても良い天気ですね"}])))["layer"],
             # 认领没撑住（认领它的 cue 里没有一行读数撑得住）就不按"认领了、没生成条目"定层，往事件那边追
             "认领没撑住": diag("今日はとても良い天気ですね", 10.0, patch=lambda dt: (
-                dt.claims.__setitem__("zq", [(10.0, 12.0)]), dt.claim_recs.__setitem__("zq", [{"ocr": "全然違う台詞"}])))["layer"],
+                dt.claims.__setitem__("zq", [(10.0, 12.0)]), dt.claim_recs.__setitem__("zq", [{"start": 10.0, "end": 12.0, "ocr": "全然違う台詞"}])))["layer"],
             "定位弱": diag("今日はとても良い天気ですね、それにしても明日の予定はどうなっているのかな", 10.0)["layer"],
             "同一段字": diag("今日はとても良い天気ですね、本当に", 10.0)["layer"],
             "认成别的行": diag("今日はとても良い天気ですね、本当に", 10.0, patch=lambda dt: dt.feed.rec_of.__setitem__(
-                e0, {"ref": {"key": "zz", "jp": "全然違う台詞"}}))["layer"],
+                e0, [{"ref": {"key": "zz", "jp": "全然違う台詞"}}]))["layer"],
             # 事件 0 已被 a 的正文条目画着，那就是"认成别的行"；下面两种先把它拿掉
             "没认上": diag("今日はとても良い天気ですね、本当に", 10.0, patch=lambda dt: (
-                dt.feed.rec_of.__setitem__(e0, {"ref": None}), dt.items_ev.pop(0)))["layer"],
+                dt.feed.rec_of.__setitem__(e0, [{"ref": None}]), dt.items_ev.pop(0)))["layer"],
             "没喂": diag("今日はとても良い天気ですね、本当に", 10.0, patch=lambda dt: (dt.feed.fed_cue.pop(0), dt.items_ev.pop(0)))["layer"]}
         cw = diag("知らない看板の文字です", 51.0, kind="Choice", cn=None)
         from flowocr.analyze import script_align as _SA
         hd = MD.Detector(mp)
         hd.feed.heads = frozenset({_SA.norm("ナヴィア")})
-        hd.claim_recs = {"n1": [{"ocr": "ナヴィア"}], "n2": [{"ocr": "ナヴィア\nナヴィア…"}],
-                         "n3": [{"ocr": "口ナヴィアの執務室に行く"}], "t1": [{"ocr": "旅人のねるめろ(本物)だよ"}],
-                         "p1": [{"ocr": "ムアラニ\n…!!!"}], "s1": [{"ocr": "カチーナ：コホンッ。"}]}
+        hd.claim_recs = {"n1": [{"start": 10.0, "end": 12.0, "ocr": "ナヴィア"}], "n2": [{"start": 10.0, "end": 12.0, "ocr": "ナヴィア\nナヴィア…"}],
+                         "n3": [{"start": 10.0, "end": 12.0, "ocr": "口ナヴィアの執務室に行く"}], "t1": [{"start": 10.0, "end": 12.0, "ocr": "旅人のねるめろ(本物)だよ"}],
+                         "p1": [{"start": 10.0, "end": 12.0, "ocr": "ムアラニ\n…!!!"}], "s1": [{"start": 10.0, "end": 12.0, "ocr": "カチーナ：コホンッ。"}]}
         hd.names = {GS.cnorm("カチーナ")}
 
         def nl(k, text="ナヴィア…", tpl=False):
@@ -348,6 +495,7 @@ def t_gtdbundle() -> None:
     import json
     from flowocr.analyze import gtdbundle as GB
     from flowocr.analyze import gamescript as GS
+    from flowocr.analyze import scriptmatch as SM
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         dirb = _mini_bundle(td / "dir" / "genshin")
@@ -490,6 +638,104 @@ def t_gtdbundle() -> None:
         check("称谓表是可选表：包里有就读成 {语种: {键: 文本}}，没有是 None（称谓留成占位），契约主版本不对报错",
               got_p[0] == {"ja": {i: f"pronouns-ja-{i}" for i in range(3)}, "zh-Hans": {i: f"pronouns-zh-Hans-{i}" for i in range(3)}}
               and got_p[1] is None and bad_raises, got_p)
+
+        # 星铁过场字幕：`GAMES` 里的可选表（`OPTIONAL_TABLES`）——包里有就读成 `Cutscene` 行，旧包没有照读，有了契约主版本就要对上
+        def cap(code, i):
+            txt = {"ja": ["あれは何だ！", "", "{F#彼女}{M#彼}を追え"], "zh-Hans": ["那是什么！", "", "追上{F#她}{M#他}"]}[code]
+            return {"id": f"CS_{i}", "source": f"Config/CutSceneCaption/CS_{i}_Caption.json", "video_ids": [i], "cutscenes": [],
+                    "lines": [{"start": 1.0 * k, "end": 1.0 * k + 0.5, "text": t, "position": "Center" if k == 2 else None}
+                              for k, t in enumerate(txt[:3 - i] if i < 2 else [])]}     # 第 3 段一条字幕都没有：不成单元
+        sr = ("missions", "dialogues", "sentences")
+        old = _mini_bundle(td / "sr-old" / "starrail", game="starrail", tables=sr)
+        new = _mini_bundle(td / "sr-new" / "starrail", game="starrail", tables=(*sr, "cutscene_captions"), rows={"cutscene_captions": cap})
+        badc = _mini_bundle(td / "sr-bad" / "starrail", game="starrail", tables=(*sr, "cutscene_captions"), rows={"cutscene_captions": cap})
+        mb = json.loads((badc / "manifest.json").read_text(encoding="utf-8"))
+        mb["tables"]["cutscene_captions"]["contract"] = "starrail.cutscene_captions/2"
+        (badc / "manifest.json").write_text(json.dumps(mb), encoding="utf-8")
+        saved = (GS.GAMETEXT, dict(GS._BUNDLES))
+        try:
+            GS.GAMETEXT, GS._BUNDLES = str(old), {}
+            old_tabs, old_units = GS.tables_of("starrail", GS.bundle_of("starrail")), GS.load_hsr_captions()
+            GS.GAMETEXT, GS._BUNDLES = str(new), {}
+            new_tabs, new_units = GS.tables_of("starrail", GS.bundle_of("starrail")), GS.load_hsr_captions()
+            GS.GAMETEXT, GS._BUNDLES = str(badc), {}
+            bad_raises = raises(lambda: GS.bundle_of("starrail"), GB.BundleError)
+        finally:
+            GS.GAMETEXT, GS._BUNDLES = saved
+        got = [(u.uid, u.solo, [(ln.key, ln.kind, ln.role, ln.raw, ln.cn) for ln in u.lines]) for u in new_units]
+        check("星铁过场字幕是可选表：旧包照读（不读这张表、没有过场字幕行），新包一段过场一个单元、空文本跳过、没有字幕的过场不成单元、key 带行号，契约主版本不对报错",
+              "cutscene_captions" not in old_tabs and old_units == [] and new_tabs[-1] == "cutscene_captions"
+              and got == [("hsr:cs:CS_0", False, [("hsr:cs:CS_0:0", "Cutscene", "Default", "あれは何だ！", "那是什么！"),
+                                                  ("hsr:cs:CS_0:2", "Cutscene", "Center", "{F#彼女}{M#彼}を追え", "追上{F#她}{M#他}")]),
+                          ("hsr:cs:CS_1", True, [("hsr:cs:CS_1:0", "Cutscene", "Default", "あれは何だ！", "那是什么！")])]
+              and bad_raises, got)
+        check("过场字幕行不进用途 2 的分母，显示协议归 cutscene（同绝区零的 Comic / Cinema）",
+              not GS.in_band("Cutscene", None) and SM.group_of("Cutscene", None, "Center") == "cutscene"
+              and SM.group_of("Cutscene", None, "Default") == SM.group_of("Loose", None, "Cinema"))
+
+        # 两处生产接线：`load_starrail` 把过场字幕并进库、`library` 缓存命中时按 `tables_of` 核存储哈希。
+        # 其余三张表给最小的合法形状（`_hsr_script` / 台词块读得动），台词块给一行字，库不为空。
+        three = (("ja", "jp"), ("zh-Hans", "chs"), ("en", "en"))
+        shapes = {"missions": lambda c, i: {"id": i, "name": None, "scripts": []},
+                  "dialogues": lambda c, i: {"id": i, "events": []},
+                  "sentences": lambda c, i: {"id": 100 + i, "sources": [], "speaker": None, "text": f"台詞{i}番目のテキスト"}}
+
+        def cap3(short=None):
+            def row(code, i):
+                txt = {"ja": ["止まれ！", None, "逃がすな"], "zh-Hans": ["站住！", None, "别让他跑了"],
+                       "en": ["Stop!", None, "Don't let him go"]}[code]
+                n = 2 if code == short and i == 0 else 3
+                return {"id": f"CS_{i}", "source": "s", "video_ids": [], "cutscenes": [],
+                        "lines": [{"start": 0.0, "end": 1.0, "text": t, "position": None} for t in txt[:n]]}
+            return row
+        lib_old = _mini_bundle(td / "lib-old" / "starrail", game="starrail", tables=sr, rows=shapes, n=1)
+        lib_new = _mini_bundle(td / "lib-new" / "starrail", game="starrail", tables=(*sr, "cutscene_captions"), langs=three,
+                               rows={**shapes, "cutscene_captions": cap3()}, n=1)
+        short_zh = _mini_bundle(td / "short-zh" / "starrail", game="starrail", tables=(*sr, "cutscene_captions"), langs=three,
+                                rows={**shapes, "cutscene_captions": cap3("zh-Hans")}, n=1)
+        short_en = _mini_bundle(td / "short-en" / "starrail", game="starrail", tables=(*sr, "cutscene_captions"), langs=three,
+                                rows={**shapes, "cutscene_captions": cap3("en")}, n=1)
+        import os
+        saved = (GS.GAMETEXT, dict(GS._BUNDLES), GS.USE_CACHE, os.environ.get("FLOWOCR_DATA_ROOT"))
+        caches = []
+        try:
+            os.environ["FLOWOCR_DATA_ROOT"] = str(td / "data")
+            GS.USE_CACHE = True
+            with redirect_stdout(io.StringIO()):
+                GS.GAMETEXT, GS._BUNDLES = str(lib_old), {}
+                for _ in range(2):      # 命中时核错了表会抛 KeyError 之类：记下来报失败，不让整套守卫中断
+                    try:
+                        caches.append(GS.library("starrail")[-1])
+                    except Exception as exc:  # noqa: BLE001
+                        caches.append(repr(exc))
+                GS.GAMETEXT, GS._BUNDLES = str(lib_new), {}
+                miss_new = GS.library("starrail")
+                caches.append(miss_new[-1])
+                direct = GS.load_starrail()
+                # 装成 zip 指纹不变、走缓存命中：先用好的 zip 证明命中，再拿过场字幕成员被改过的那份（读到底也会报，所以要先证明走的是命中）
+                GS.GAMETEXT, GS._BUNDLES = str(_zip_bundle(lib_new, td / "lib-zip" / "starrail-1.0-a.zip", game="starrail")), {}
+                caches.append(GS.library("starrail")[-1])
+                GS.GAMETEXT, GS._BUNDLES = str(_zip_bundle(lib_new, td / "lib-bad" / "starrail-1.0-b.zip", game="starrail",
+                                                           tamper="cutscene_captions_jp.jsonl.zst")), {}
+                tampered_hit = raises(lambda: GS.library("starrail"), GB.BundleError)
+                short_raises = []
+                for src in (short_zh, short_en):
+                    GS.GAMETEXT, GS._BUNDLES = str(src), {}
+                    short_raises.append(raises(GS.load_hsr_captions, SystemExit))
+        finally:
+            GS.GAMETEXT, GS._BUNDLES, GS.USE_CACHE = saved[:3]
+            if saved[3] is None:
+                os.environ.pop("FLOWOCR_DATA_ROOT", None)
+            else:
+                os.environ["FLOWOCR_DATA_ROOT"] = saved[3]
+        cs_lib = [(ln.key, ln.raw, ln.cn, ln.en) for u in miss_new[0] for ln in u.lines if ln.kind == "Cutscene"]
+        cs_direct = [ln.key for u in direct for ln in u.lines if ln.kind == "Cutscene"]
+        check("过场字幕的接线：load_starrail 把这张表并进库（剧本库里有 Cutscene 行，英文一并读进）、text 为 null 的字幕跳过；"
+              "日中英哪份条数不一样都退出",
+              cs_lib == [("hsr:cs:CS_0:0", "止まれ！", "站住！", "Stop!"), ("hsr:cs:CS_0:2", "逃がすな", "别让他跑了", "Don't let him go")]
+              and cs_direct == [k for k, *_ in cs_lib] and short_raises == [True, True], (cs_lib, cs_direct, short_raises))
+        check("剧本库缓存：旧包（没有过场字幕表）先建后命中、不报错；新包的过场字幕成员被改过（清单没动），缓存命中时照样核出来报错",
+              caches == ["cache miss", "cache hit", "cache miss", "cache hit"] and tampered_hit, (caches, tampered_hit))
 
 
 def t_gametext() -> None:
@@ -961,6 +1207,53 @@ def t_gametext() -> None:
                       [(19.8, btn[2], "x"), (20.0, "そう", "x"), (20.1, "まったく別のせりふです", "x"), (20.2, btn[0], "x")], step=0.5)
     check("夹缝认领：容差下两端倒序（下一行 19.8 s、上一行 20.2 s 都在 20.0 s 的一个间隔内）时，两端之间单元里认了别的行（20.1 s）照样不认",
           st_rev["sub_hit"][1] == -1, st_rev["sub_hit"])
+    # 保留 cue（scored 判成不是字的事件，owner 2026-12-05：不确定的留着、匹配器按行序确认）：只进夹缝认领
+    def flank_r(texts, subs, reserve):
+        scr = [SA.Entry(key=f"k{i}", kind="Talk", cmd="", text=t, src="u") for i, t in enumerate(texts)]
+        return GA.run(scr, [[[0.0, 100.0]]] * len(texts), subs, 0.75,
+                      rows={f"k{i}": ("u", i) for i in range(len(texts))}, variant_of={}, reserve=reserve)
+    r_in = flank_r([UP, "でも…", DOWN], [fl_a, fl_x, fl_b], [False, True, False])
+    r_eq = flank_r([UP, "でも…", DOWN], [(10.0, UP, "x")], [True])
+    r_ev = flank_r([UP, "でも…", DOWN], [fl_a, fl_x, fl_b], [True, False, False])
+    r_tie = flank_r([UP, "でも…", DOWN], [fl_a, (11.8, "でも", "x"), fl_x, fl_b], [False, True, False, False])
+    check("保留 cue 不抢普通 cue 的夹缝认领：同一行两条都对得上时认给普通 cue（哪怕保留 cue 更早）",
+          r_tie["sub_hit"] == [0, -1, 1, 2] and r_tie["subs"] == 3, (r_tie["sub_hit"], r_tie["subs"]))
+    check("保留 cue：夹在相邻两行的认领之间、读法相容就认（算喂进去的 cue）；和某行逐字相同但没夹住的不认（前几遍看不见它）；"
+          "保留 cue 不当别人的夹缝证据",
+          r_in["sub_hit"] == [0, 1, 2] and r_in["context_subs"] == [1] and r_in["subs"] == 3 and r_in["unmatched_subs"] == 0
+          and r_eq["sub_hit"] == [-1] and r_eq["subs"] == 0 and r_eq["unmatched_subs"] == 0
+          and r_ev["sub_hit"] == [-1, -1, 2] and r_ev["subs"] == 2,
+          (r_in["sub_hit"], r_in["subs"], r_in["unmatched_subs"], r_eq["sub_hit"], r_eq["subs"], r_ev["sub_hit"], r_ev["subs"]))
+    # 走一遍 run_match：没认上的保留 cue 不出记录、不算喂进去；产物里记录的 `cues` 按投影里的原下标（含保留 cue），cues_raw 是投影条数
+    rv_ev = [(5.0, "まったく別のせりふです", 0.9), (10.0, f"ナヴィア\n{UP}", 0.1), (12.0, "ナヴィア\nでも", 0.9), (14.0, f"ナヴィア\n{DOWN}", 0.1)]
+    rv_doc = with_main({"frame_us": 500_000, "size": [1920, 1080], "provenance": {"main_track": "r00"}, "regions": [{"index": 0}],
+              "events": [{"id": k, "region": 0, "text": tx, "t_start": int(t * 1e6), "t_end": int((t + 1.5) * 1e6), "flags": [],
+                          "box": [400, 850, 1500, 880], "junk": j} for k, (t, tx, j) in enumerate(rv_ev)],
+              "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle", "srt": "r.srt", "ui_lines": [],
+                          "cues": [{"id": f"c{k}", "t_start": int(t * 1e6), "t_end": int((t + 1.5) * 1e6), "events": [k]}
+                                   for k, (t, _, _) in enumerate(rv_ev)]}]})
+    rscr = [SA.Entry(key=f"k{i}", kind="Talk", cmd="", text=t, src="u") for i, t in enumerate([UP, "でも…", DOWN])]
+    rref = GA.Ref(doc={"units": [{"uid": "u", "lines": [{"key": e.key, "cn": e.text} for e in rscr]}], "sequence": [], "provenance": {}},
+                  script=rscr, windows=[[[0.0, 100.0]]] * 3, role={}, variant_of={}, rows={f"k{i}": ("u", i) for i in range(3)})
+    def rv_run(doc, panel):
+        res = SM.run_match(rref, "r-tracks.json", "scored", panel, 0.75, SM.MERGE_GAP, overlay=False, doc=doc)
+        return res, SM.matched_doc(rref, res["recs"], res["cues_raw"], SM.match_stats(rref, res["recs"]), "ref.json", Path("r-tracks.json"),
+                                   res["tp"], [], {"fuzzy": 0.75, "merge_gap": SM.MERGE_GAP, "feed": "scored", "feed_panel": panel},
+                                   None, None, None, None, orig=res["orig"], feed_stats=res["feed_stats"])
+    rres, rmd = rv_run(rv_doc, "keep")
+    check("保留 cue 走完 run_match：认上的那条成记录（context），没认上的（5 s 那条）不出；记录的 cue 下标按投影（含保留 cue）记，"
+          "cues_raw 是投影条数，cues_fed / reserve / reserve_claimed 记喂入",
+          [r["how"] for r in rmd["cues"]] == ["exact", "context", "exact"] and [r["cues"] for r in rmd["cues"]] == [[1], [2], [3]]
+          and rmd["stats"]["cues_raw"] == 4 and rmd["stats"]["cues"] == 3 and len(rres["cues"]) == 3
+          and (rmd["stats"]["cues_fed"], rmd["stats"]["reserve"], rmd["stats"]["reserve_claimed"]) == (3, 2, 1),
+          ([r["how"] for r in rmd["cues"]], [r["cues"] for r in rmd["cues"]], rmd["stats"]))
+    import copy as _copy
+    sp_doc = _copy.deepcopy(rv_doc)
+    sp_doc["tracks"][0]["cues"][2]["panel_like"] = True           # 12 s 那条保留 cue 在面板样 cue 里：strict 退回它的弱认领
+    _, smd = rv_run(sp_doc, "strict")
+    check("保留 cue 的认领被 --feed-panel strict 退回后照样不出记录、不算喂进去",
+          [r["cues"] for r in smd["cues"]] == [[1], [3]] and smd["stats"]["reserve_claimed"] == 0 and smd["stats"]["cues_fed"] == 2,
+          ([r["cues"] for r in smd["cues"]], smd["stats"]))
     import claim_audit as CA
     fl_audit = CA.audit(cref, [fl_a, fl_x, fl_b], [11.5, 13.5, 15.5], None, 0.5)[3]
     check("`claim_audit.audit` 跟得上 `claim_flanked` 的参数（剧本有行序时不报错），列出夹缝认领",
@@ -1013,6 +1306,26 @@ def t_gametext() -> None:
     st_twice, _ = flank([UP, "でも…", DOWN], [fl_a, fl_x, (12.5, "ナヴィア\nでも", "x"), fl_b])
     check("夹缝认领一行只认一次：两条 X 都满足时认最早那条，重复认领不涨",
           st_twice["sub_hit"] == [0, 1, -1, 2] and GA.repeat_claims(st_twice["sub_hit"]) == (0, 0), st_twice["sub_hit"])
+    st_pu, _ = flank([UP, "……！？", DOWN], [fl_a, (12.0, "ナヴィア\n!?", "x"), fl_b])
+    st_pu_no, _ = flank([UP, "！？", DOWN], [fl_a, (12.0, "ナヴィア\n……", "x"), fl_b])
+    st_pu_txt, _ = flank([UP, "でも…", DOWN], [fl_a, (12.0, "ナヴィア\n……", "x"), fl_b])
+    check("夹缝认领·纯标点（owner 2026-12-04）：剥了名牌只剩 `!?` 的 cue 认中间的纯标点行 `……！？`（读少了点算）；"
+          "`……` 不认 `！？`（读出了那行没有的类）、纯标点 cue 不认有字的行",
+          st_pu["sub_hit"] == [0, 1, 2] and st_pu["context"] == 1
+          and st_pu_no["sub_hit"][1] == -1 and st_pu_txt["sub_hit"][1] == -1,
+          (st_pu["sub_hit"], st_pu_no["sub_hit"], st_pu_txt["sub_hit"]))
+    st_kd = {q: flank([UP, row, DOWN], [fl_a, (12.0, f"ナヴィア\n{q}", "x"), fl_b])[0]["sub_hit"][1]
+             for row, q in (("ーー！", "ーー？"), ("——ッ！", "ッ？"), ("——ッ！", "——！"), ("っ", "っ"))}
+    check("夹缝认领·认得出类的纯标点行只按标点类认（neon 外审）：`ーー？` 不认 `ーー！`、`ッ？` 不认 `——ッ！`（归一后的 `ーー` / `ツ` "
+          "不能绕过类检查）；`——！` 认 `——ッ！`；认不出类的 `っ` 照常按归一文本认",
+          st_kd == {"ーー？": -1, "ッ？": -1, "——！": 1, "っ": 1}, st_kd)
+    from flowocr import textfold
+    check("`textfold.punct_fits`：两边都纯标点、读数的类都在行里；有字的一边不算",
+          textfold.punct_fits("！?", "………！？") and textfold.punct_fits("?？?", "？？？") and textfold.punct_fits("...", "……。")
+          and not textfold.punct_fits("……", "！？") and not textfold.punct_fits("!?", "え!?") and not textfold.punct_fits("", "！"))
+    check("`textfold.punct_only`：当横线用的 `ー` / `～`（类别不是标点）、剧本的换行记号 `\\N` 也算纯标点；词里的 `ー` 不算",
+          textfold.punct_fits("ーー！", "――！") and textfold.punct_fits("～～", "〜") and textfold.punct_fits("……", "……\\N……")
+          and not textfold.punct_only("ラーメン") and not textfold.punct_only("\\N"))
     st_norows = GA.run([SA.Entry(key=f"k{i}", kind="Talk", cmd="", text=t, src="u") for i, t in enumerate([UP, "でも…", DOWN])],
                        [[[0.0, 100.0]]] * 3, [fl_a, fl_x, fl_b], 0.75)
     check("夹缝认领：不给 rows（老调用）时这一遍不跑", st_norows["sub_hit"] == [0, -1, 2] and st_norows["context"] == 0,
@@ -1361,8 +1674,8 @@ def t_gametext() -> None:
     tdoc = {"events": [{"id": 0, "region": 3, "text": "ここで待っていてくれ", "box": [300, 100, 900, 140],
                         "t_start": 10_000_000, "t_end": 14_000_000}], "frame_us": 500_000}
     check("选项层那条路找到的台词（主轨外逐字相等、没被认领，多是对话记录面板）归 elsewhere，默认不画",
-          [(it["layer"], it["group"]) for it in SM.choice_items(tdoc, set(), tref)] == [("offmain", "elsewhere")],
-          SM.choice_items(tdoc, set(), tref))
+          [(it["layer"], it["group"]) for it in SM.choice_items(tdoc, tref)] == [("offmain", "elsewhere")],
+          SM.choice_items(tdoc, tref))
     fr = [{"cues": [0], "ref": {"key": "a", "kind": "Talk", "jp": "今日はいい天気ですね"},
            "extra": [{"key": "b", "kind": "Choice", "jp": "また後で来るね"}]},
           {"cues": [1], "ref": {"key": "c", "kind": "Talk", "jp": "全然違う台詞がここにある"}, "extra": []}]
@@ -1377,7 +1690,7 @@ def t_gametext() -> None:
          "anchor": {"episodes": [[10.0, 12.0]]}}]}]}, script=[], windows=[], role={}, variant_of={})
     cdoc = {"events": [{"id": 0, "region": 3, "text": "また後で来るね", "box": [1500, 500, 1800, 540],
                         "t_start": 10_000_000, "t_end": 14_000_000}], "frame_us": 500_000}
-    got_free, got_taken = SM.choice_items(cdoc, set(), cref), SM.choice_items(cdoc, set(), cref, {0})
+    got_free, got_taken = SM.choice_items(cdoc, cref), SM.choice_items(cdoc, cref, {0})
     check("选项层：已被正文 / 第二条认领用掉的事件不再出块（同一个按钮不画两遍）；出的块带组、不是填位",
           [(it["layer"], it["group"], it["fill"]) for it in got_free] == [("choice", "choice", False)] and got_taken == [],
           (got_free, got_taken))
@@ -1390,7 +1703,7 @@ def t_gametext() -> None:
                  "anchor": {"episodes": [[9.0, 11.0]]}}] if ctx else [])}]}, script=[], windows=[], role={}, variant_of={})
         d = {"events": [{"id": 0, "region": 3, "text": text, "box": [1500, 500, 1800, 540],
                          "t_start": int(t * 1e6), "t_end": int(t * 1e6) + 3_000_000}], "frame_us": 500_000}
-        return [(it["key"], it["cn"]) for it in SM.choice_items(d, set(), r)]
+        return [(it["key"], it["cn"]) for it in SM.choice_items(d, r)]
     ch = ("ch", "Choice", "どうして戦士を選抜する必要があるの？", "为什么要选拔战士？")
     check("选项层·前缀路：按钮后半截被挡住，读数是选项行的前缀（≥6 字、占一半）就出整句译文；"
           "处境 OffBand 的行也算选项类；太短、不到一半、以它开头的还有别的说法（台词、没译文的行也算）、行不是选项类、不在单元时段里、单元此刻不在播（别的行的锚点离得远；这一行自己的锚点可能就是凭这个读数锚上的，不算），都不认",
@@ -1462,11 +1775,12 @@ def t_gametext() -> None:
     check("探针 probe_band_layers 把 cluster_windowed 的旋钮接全了（以后加旋钮不接就跑不起来）",
           PBL.check_cluster_kwargs() is None)
     check("探针的聚类参数逐个来自产物 provenance，不是函数默认值",
-          PBL.cluster_kwargs({"mutual_x": True, "region_time_gate": 7, "region_h_ratio": 2.5})
-          == {"mutual_x": True, "time_gate": 7, "h_ratio": 2.5},
-          PBL.cluster_kwargs({"mutual_x": True, "region_time_gate": 7, "region_h_ratio": 2.5}))
-    check("旧产物没有 region_h_ratio 键：取加旋钮之前的行为 1.7",
-          PBL.cluster_kwargs({"mutual_x": False, "region_time_gate": 0})["h_ratio"] == 1.7)
+          PBL.cluster_kwargs({"mutual_x": True, "region_time_gate": 7, "region_h_ratio": 2.5, "region_assign": "cap"})
+          == {"mutual_x": True, "time_gate": 7, "h_ratio": 2.5, "assign": "cap"},
+          PBL.cluster_kwargs({"mutual_x": True, "region_time_gate": 7, "region_h_ratio": 2.5, "region_assign": "cap"}))
+    check("旧产物没有 region_h_ratio / region_assign 键：取加旋钮之前的行为 1.7、并查集",
+          PBL.cluster_kwargs({"mutual_x": False, "region_time_gate": 0})["h_ratio"] == 1.7
+          and PBL.cluster_kwargs({"mutual_x": False, "region_time_gate": 0})["assign"] == "uf")
 
     # 跨进程确定性：内置 hash() 对 str 每个进程随机加盐；gram 哈希必须和它无关
     code = ("import sys, json; sys.path[:0] = [sys.argv[1], sys.argv[2]]; from flowocr.analyze import gamescript as GS; "
@@ -1628,13 +1942,32 @@ def t_readables() -> None:
     with tempfile.TemporaryDirectory() as d2:
         GA.GS.bundle_of, GA.GS.paired, SM.paths.data_root = (lambda game: OneTable()), (lambda game, stem: iter(pairs)), (lambda: Path(d2))
         try:
-            got = SM.readable_paras("genshin")
-            again = SM.readable_paras("genshin")          # 第二次走缓存
+            got = SM.readable_paras("genshin", "M")
+            again = SM.readable_paras("genshin", "M")     # 第二次走缓存
         finally:
             GA.GS.bundle_of, GA.GS.paired, SM.paths.data_root = o_b, o_p, o_root
     check("readables 表 id 重复、source 不同：两条都收进段索引；缓存读回来一样；英文段数和日文对得上的带英文段，对不上的记 None",
           got is not None and len(got) == 2 and got == again
           and sorted(v[2] or "" for v in got.values()) == ["", "This book holds many tales of olden times."], got)
+
+    # 星铁书籍正文的花括号（2026-12-10）：和剧本行同一道清洗——注音删读音留正文、性别写法按剧本的 gender 选、标签删、
+    # 占位留着（阶段 3 标、阶段 4 填）；归一键从删掉占位的日文段算；缓存键带 gender
+    check("paragraphs：注音 / 性别写法 / 标签 / 插图 {Img#n} 清掉、占位留着，按字面 \\n 分段",
+          SM.paragraphs("{RUBY_B#ほし}星{RUBY_E#}の{M#彼}{F#彼女}は{NICKNAME}に<i>会った</i>\\n{Img#1}二段目{TEXTJOIN#22}", "F")
+          == ["星の彼女は{NICKNAME}に会った", "二段目{TEXTJOIN#22}"])
+    mk_jp = "{NICKNAME}、{RUBY_B#ふる}古{RUBY_E#}い時代の{M#王子}{F#王女}の物語がここに書かれている"
+    mk = [({"id": 3, "source": "s", "text": mk_jp}, {"id": 3, "source": "s", "text": "{NICKNAME}，这里写着古老时代{M#王子}{F#公主}的故事"}, None)]
+    with tempfile.TemporaryDirectory() as d3:
+        GA.GS.bundle_of, GA.GS.paired, SM.paths.data_root = (lambda game: OneTable()), (lambda game, stem: iter(mk)), (lambda: Path(d3))
+        try:
+            gm, gf = SM.readable_paras("starrail", "M"), SM.readable_paras("starrail", "F")
+        finally:
+            GA.GS.bundle_of, GA.GS.paired, SM.paths.data_root = o_b, o_p, o_root
+    check("readable_paras：键从删掉占位、清掉标记的日文段算，译文段留占位、性别按给的选；两种性别各缓存一份",
+          list(gm) == [GA.GS.cnorm("古い時代の王子の物語がここに書かれている")]
+          and list(gm.values())[0][1] == "{NICKNAME}，这里写着古老时代王子的故事"
+          and list(gf) == [GA.GS.cnorm("古い時代の王女の物語がここに書かれている")]
+          and list(gf.values())[0][1] == "{NICKNAME}，这里写着古老时代公主的故事", (gm, gf))
 
     class NoTable:
         fingerprint = "x"
@@ -1643,9 +1976,18 @@ def t_readables() -> None:
     orig = GA.GS.bundle_of
     GA.GS.bundle_of = lambda game: NoTable()
     try:
-        ref = GA.Ref(doc={"provenance": {"game": "genshin"}}, script=[], windows=[], role={}, variant_of={})
-        check("选开了阅读面板、文本包里却没有 readables 表：当场报错，不静默什么都不盖",
-              raises(lambda: SM.readables_of(ref), SystemExit))
+        def exit_msg(doc: dict) -> str:
+            try:
+                SM.readables_of(GA.Ref(doc=doc, script=[], windows=[], role={}, variant_of={}))
+            except SystemExit as e:
+                return str(e)
+            return ""
+        no_tab = exit_msg({"provenance": {"game": "genshin"}, "gender": "M"})
+        no_gender = exit_msg({"provenance": {"game": "genshin"}})
+        bad_gender = exit_msg({"provenance": {"game": "genshin"}, "gender": "X"})
+        check("选开了阅读面板、文本包里却没有 readables 表：当场报错，不静默什么都不盖；剧本没有主角性别（选不了性别写法）也报错",
+              "readables" in no_tab and "gender" not in no_tab and "gender" in no_gender and "gender" in bad_gender,
+              (no_tab, no_gender, bad_gender))
     finally:
         GA.GS.bundle_of = orig
 
@@ -1894,10 +2236,10 @@ def t_name_roles() -> None:
             for i, bx, t, tx, fl in ((0, [500, 850, 1400, 880], 0, "せりふ", []), (1, name, 0, "アンピー", pl), (2, name, 10, "ボタン", pl),
                                      (3, name, 20, "ミニ", pl), (4, title, 0, "傭兵", pl),
                                      (5, name, 30, "リン", []), (6, name, 40, "#1", []), (7, name, 60, "ざつおん", []), (8, name, 70, "アキラ", pl))]
-    odoc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+    odoc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
             "provenance": {"main_track": "r00"}, "events": oevs, "regions": [{"index": 0, "align": "center", "align_how": {"by": "none"}}],
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "t-r00.srt", "ui_lines": [],
-                        "cues": [{"id": f"c{e['id']}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [e["id"]]} for e in oevs]}]}
+                        "cues": [{"id": f"c{e['id']}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [e["id"]]} for e in oevs]}]})
     ref = {"key": "k0", "jp": "台詞", "cn": "台词", "group": "dialogue", "fill": False}
     blank = {"jp": None, "cn": None, "name_src": None}
     oitems = [{"layer": "body", "start_us": 0, "end_us": 5 * S, "rows": [oevs[0]["box"]], "events": [0], **ref, "claim": [0, -1],
@@ -2090,10 +2432,10 @@ def t_name_ink() -> None:
     # 接线：匹配产物的 overlay.name_ink 经 render_script 写进字幕稿的样式头，ink 为 False 的那块用 PlainName
     evs = [{"id": i, "region": 0, "box": box, "t_start": a * S, "t_end": (a + 2) * S, "text": "パイモン", "flags": ["nameplate"],
             "conf": 0.9, "n_obs": 10} for i, a in ((0, 0), (1, 10))]
-    rdoc = {"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+    rdoc = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
             "provenance": {"main_track": "r00"}, "events": evs, "regions": [{"index": 0, "align": "center", "align_how": {"by": "none"}}],
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "t-r00.srt", "ui_lines": [],
-                        "cues": [{"id": f"c{e['id']}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [e["id"]]} for e in evs]}]}
+                        "cues": [{"id": f"c{e['id']}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [e["id"]]} for e in evs]}]})
     plate = {"fill": False, "name_src": "speakers", "ocr": "パイモン"}
     with tempfile.TemporaryDirectory() as td:
         tp = Path(td) / "t-tracks.json"
@@ -2128,6 +2470,31 @@ Hanna: 远野汉娜
 ; ？？？
 Unknown: ? ? ?
 """
+
+
+def t_name_ink_offset() -> None:
+    """名牌取色取帧（`nameink.grab`）在起点不为 0 的源上：时刻是相对秒（`t_us` 那把尺），取 t 及之后的第一帧，
+    mkv（start_time 2 s）、mpegts（约 1.4 s；seek 落到下一个关键帧、最后一个关键帧之后一帧都解不出）和起点为 0 的 mp4 取到同一个源帧。"""
+    print("名牌取色：起点不为 0 的源")
+    import math
+    from unittest.mock import patch
+
+    from flowocr import timeaxis as TA
+    from flowocr.analyze import nameink as NI
+
+    with tempfile.TemporaryDirectory() as td:
+        src = offset_sources(Path(td))
+        ts = (0.05, 0.71, 1.41, 2.62, 3.41, 3.9, 3.99)           # 1.41：mpegts 落到 2 s 的关键帧；3.41：最后一个关键帧（3 s）之后
+
+        def got(v):
+            return [None if (img := NI.grab(v, round(t * 1e6), 64, 36)) is None else frame_no(img) for t in ts]
+        want = [n if (n := math.ceil(t * 30 - 1e-9)) < 120 else None for t in ts]
+        res = {k: got(v) for k, v in src.items()}
+        check("mp4、mkv、mpegts 上每个时刻取到的源帧都是 t 及之后的第一帧（带 -seek_timestamp 时差 start_time 那么多；"
+              "mpegts 上不往前退时落到下一个关键帧、片尾一帧都取不到）", all(x == want for x in res.values()), (want, res))
+        with patch.object(TA, "seek_from", lambda v, t, tol, digits=3: t):
+            late = got(src["ts"])
+        check("守卫会响：mpegts 上落晚了不往前退，1.41 s 取到别的帧、3.41 s 取不到", late != want and late[4] is None, late)
 
 
 def t_naninovel() -> None:
@@ -2166,6 +2533,83 @@ def t_naninovel() -> None:
               NV.norm("{\\c&H0000ff&}え、な……<b>ぁ</b>！？ＡＢ\\N") == NV.norm("えなあAB"))
         # 两个二元组各撞两行、倒排表交错（あい -> 0, 2；いう -> 1, 3）、共有数全是 1：按集合顺序取的话，
         # 不管哪个二元组先数，前 3 个都不是 [0, 1, 2]（[0, 2, 1] 或 [1, 3, 0]），改回去必红
+        fl = [NV.Line(key=f"u_N{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+              for i, t in enumerate(["ここは牢獄だ。", "！？", "静かにしてくれないか？", "……", "エマは鉄格子に縋りついて叫んだ。"])]
+        fl_res = NV.Matcher(fl, ["ここは牢獄だ。", "!?", "静かにしてくれないか？", "!", "エマは鉄格子に縋りついて叫んだ。"]).run()
+        check("纯标点的 cue 按上下文认（owner 2026-12-04）：前后两条认的是隔一行的两行、中间是纯标点行、标点类相容就认（via flank）；"
+              "`!` 不认 `……`",
+              [r[0] for r in fl_res] == [0, 1, 2, -1, 4] and fl_res[1][3] == "flank",
+              [(r[0], r[3]) for r in fl_res])
+        dl = [NV.Line(key=f"u_D{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+              for i, t in enumerate(["ここは牢獄だ。", "――！", "静かにしてくれないか？", "エマは鉄格子に縋りついて叫んだ。"])]
+        # 后一句只读出半截（打字机中途），主循环给 `ーー！` 的分不够、轮到按上下文认
+        dl_res = NV.Matcher(dl, ["ここは牢獄だ。", "ーー！", "静かに", "エマは鉄格子に縋りついて叫んだ。"]).run()
+        check("按上下文认纯标点：当横线用的 `ー`（正则里算字）读成的 `ーー！` 也认 `――！`（不先按归一文本非空挡掉）",
+              [r[0] for r in dl_res] == [0, 1, 2, 3] and dl_res[1][3] == "flank", [(r[0], r[3]) for r in dl_res])
+        fk_lines = [NV.Line(key=f"u_N{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+                    for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "あっ……。", "……あれ？"])]
+
+        def fk(fork_text, t0=5_500_000, t1=7_017_000, edge="tail", host="ぐっ……。", lines=fk_lines):
+            cs = [NV.srtio.Cue(0.0, 3.0, ("ここは牢獄だ。",)), NV.srtio.Cue(3.0, 7.0, (host,)), NV.srtio.Cue(7.0, 9.0, ("……あれ？",))]
+            es = [[{"id": 0, "text": "ここは牢獄だ。", "t_start": 0, "t_end": 3_000_000, "box": [0, 0, 1, 1]}],
+                  [{"id": 1, "text": host, "t_start": 3_000_000, "t_end": 7_000_000, "box": [0, 0, 1, 1],
+                    "forks": [{"text": fork_text, "t_start": t0, "t_end": t1, "n": 3, **({"edge": edge} if edge else {})}]}],
+                  [{"id": 2, "text": "……あれ？", "t_start": 7_000_000, "t_end": 9_000_000, "box": [0, 0, 1, 1]}]]
+            mm = NV.Matcher(lines, [c.text("") for c in cs])
+            return NV.take_forks(mm, cs, es, [False] * 3, mm.run())
+        cs, es, _, rs, _, orig = fk("あっ……。")
+        cs_x, _, _, rs_x, _, orig_x = fk("まったく別の字")
+        cs_m, _, _, rs_m, _, _ = fk("あっ……。", 5_500_000, 6_500_000, None)
+        # 切点落在 cue 端点上：尾分叉裁进 cue 后是 3–6 s（切点 3 s 是 cue 头）；cue 认行 2 时头分叉 `ぐっ……。` 裁完是 4–7 s（切点 7 s 是 cue 尾）。
+        # 两条都认得上相邻那一行，原来的"分叉占满整条才不切"判不出，会切出零时长的一段
+        cs_z, _, _, rs_z, _, _ = fk("あっ……。", 2_500_000, 6_000_000, "tail")
+        cs_zh, _, _, rs_zh, _, _ = fk("ぐっ……。", 4_000_000, 7_500_000, "head", host="あっ……。")
+        dk_lines = [NV.Line(key=f"u_K{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+                    for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "――！", "……あれ？"])]
+        cs_d, _, _, rs_d, _, _ = fk("ーー！", lines=dk_lines)
+        check("分叉由匹配器裁（owner 2026-12-04）：`ぐっ……。` 那条 cue 尾上的分叉 `あっ……。` 正是剧本里夹在它和下一条认领之间、没人认的那一行，"
+              "就在分叉起点切开、分叉那段认那一行（via fork，终点裁进 cue），原 cue 认领不变；读数对不上那一行就不切",
+              [r[0] for r in rs] == [0, 1, 2, 3] and rs[2][3] == "fork" and [(c.start, c.end) for c in cs][1:3] == [(3.0, 5.5), (5.5, 7.0)]
+              and es[2][0]["text"] == "あっ……。" and es[1][0]["t_end"] == 5_500_000
+              and [r[0] for r in rs_x] == [0, 1, 3] and len(cs_x) == 3 and orig == [0, 1, 1, 2] and orig_x == [0, 1, 2]
+              and es[1][0]["split"] and es[2][0]["split"] and "split" not in es[0][0],
+              ([r[0] for r in rs], [(c.start, c.end) for c in cs], [r[0] for r in rs_x], orig))
+        check("切点不在 cue 里面（尾分叉裁完从 cue 头起、头分叉裁完到 cue 尾）不切：不出零时长的一段",
+              len(cs_z) == 3 and [r[0] for r in rs_z] == [0, 1, 3] and len(cs_zh) == 3 and [r[0] for r in rs_zh] == [0, 2, 3],
+              ([(c.start, c.end) for c in cs_z], [r[0] for r in rs_z], [(c.start, c.end) for c in cs_zh], [r[0] for r in rs_zh]))
+        check("分叉读成 `ーー！`、相邻那一行是纯标点 `――！`：照样认、照样切（不先按归一文本非空挡掉）",
+              [r[0] for r in rs_d] == [0, 1, 2, 3] and rs_d[2][3] == "fork", ([(c.start, c.end) for c in cs_d], [r[0] for r in rs_d]))
+        _, _, _, rs_dq, _, _ = fk("ーー？", lines=dk_lines)
+        tk_lines = [NV.Line(key=f"u_T{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+                    for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "っ", "……あれ？"])]
+        _, _, _, rs_t, _, _ = fk("っ", lines=tk_lines)
+        check("分叉·认得出类的纯标点行只按标点类认：`ーー？` 不认 `――！`；认不出类的 `っ` 按相似度认 `っ`",
+              [r[0] for r in rs_dq] == [0, 1, 3] and [r[0] for r in rs_t] == [0, 1, 2, 3] and rs_t[2][3] == "fork",
+              ([r[0] for r in rs_dq], [(r[0], r[3]) for r in rs_t]))
+        check("分叉夹在事件中间（没有 `edge`：读数 A、B、A，哪怕离尾只有一个采样间隔）不切：切到哪头都会把另一截 A 划给 B",
+              len(cs_m) == 3 and [r[0] for r in rs_m] == [0, 1, 3], ([(c.start, c.end) for c in cs_m], [r[0] for r in rs_m]))
+        # 走一遍 match：记录的 `cues` 和 `cues_raw` 仍按 `main_cues` 计（下游 miss_detect 按它重投影、核条数）
+        (d / "ScriptsF" / "Act").mkdir(parents=True)
+        (d / "ScriptsF" / "Act" / "F01.bytes").write_text("".join(
+            f"# F01_Narrative00{i}\n; {t}\n译{i}\n\n" for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "あっ……。", "……あれ？"])),
+            encoding="utf-8")
+        fev = [{"id": 0, "region": 0, "text": "ここは牢獄だ。", "t_start": 0, "t_end": 3_000_000, "flags": [], "box": [400, 850, 1500, 880]},
+               {"id": 1, "region": 0, "text": "ぐっ……。", "t_start": 3_000_000, "t_end": 7_000_000, "flags": [], "box": [400, 850, 1500, 880],
+                "forks": [{"text": "あっ……。", "t_start": 5_500_000, "t_end": 7_017_000, "n": 3, "edge": "tail"}]},
+               {"id": 2, "region": 0, "text": "……あれ？", "t_start": 7_000_000, "t_end": 9_000_000, "flags": [], "box": [400, 850, 1500, 880]}]
+        fdoc = tracksio.dump(d / "f-tracks.json", with_main({
+            "meta": {}, "frame_us": 500_000, "size": [1920, 1080], "provenance": {"main_track": "r00"}, "regions": [{"index": 0}],
+            "events": fev, "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle", "srt": "f.srt",
+                                       "cues": [{"id": f"c{k}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [k]}
+                                                for k, e in enumerate(fev)]}]}))
+        fout = X.load("naninovel", "matcher").match(fdoc, {"script": str(d / "ScriptsF"), "tracks_path": str(d / "f-tracks.json")}, {})
+        matchedio.validate(fout, need_overlay=True)
+        check("按分叉切开的 cue：两段记录都记原下标，`cues_raw` 是 `main_cues` 的条数",
+              [(r["cues"], r["ref"]["key"], r.get("via")) for r in fout["cues"]][1:3]
+              == [([1], "F01_Narrative001", "local"), ([1], "F01_Narrative002", "fork")]
+              and fout["stats"]["cues_raw"] == len(NV.main_cues(fdoc)[0]) == 3
+              and [bool(it.get("split")) for it in fout["overlay"]["items"] if it["layer"] == "body"] == [False, True, True, False],
+              ([(r["cues"], (r["ref"] or {}).get("key"), r.get("via")) for r in fout["cues"]], fout["stats"]["cues_raw"]))
         check("全局搜索的候选：并列按下标排，同一份输入每次跑都一样",
               NV.Index(["あいx", "いうy", "あいz", "いうw"]).candidates("あいう", top=3) == [0, 1, 2])
 
@@ -2188,10 +2632,10 @@ def t_naninovel() -> None:
                 evs.append({"id": len(evs), "region": 0, "t_start": int((a + (2 if k == 7 else 0)) * 1e6), "t_end": int(b * 1e6),
                             "text": t, "flags": [], "box": [400, 850 + 40 * r, 1500, 880 + 40 * r]})
             cues.append({"id": f"c{k}", "t_start": int(a * 1e6), "t_end": int(b * 1e6), "events": ids})
-        doc = {"meta": {}, "frame_us": 500_000, "size": [1920, 1080],
-               "provenance": {"main_track": "r00", "main_srt": "n-region00-subtitle.srt"}, "regions": [{"index": 0}],
+        doc = with_main({"meta": {}, "frame_us": 500_000, "size": [1920, 1080],
+               "provenance": {"main_track": "r00"}, "regions": [{"index": 0}],
                "events": evs, "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle",
-                                          "srt": "n-region00-subtitle.srt", "cues": cues}]}
+                                          "srt": "n-region00-subtitle.srt", "cues": cues}]})
         tp = d / "n-tracks.json"
         doc = tracksio.dump(tp, doc)
         m = X.load("naninovel", "matcher")
@@ -2269,7 +2713,7 @@ def t_naninovel() -> None:
                      {"id": ids[1], "region": 0, "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "text": body, "flags": [],
                       "box": [300, 850, 1500, 890]}]
             pcues.append({"id": f"p{k}", "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "events": ids})
-        pdoc = tracksio.dump(d / "p-tracks.json", {**doc, "events": pevs, "tracks": [{**doc["tracks"][0], "cues": pcues}]})
+        pdoc = tracksio.dump(d / "p-tracks.json", with_main({**doc, "events": pevs, "tracks": [{**doc["tracks"][0], "cues": pcues}]}, fresh=True))
         pout = m.match(pdoc, {"script": str(d / "Scripts")}, {})
         pnames = [(it["ocr"], it["cn"], it["name_src"]) for it in pout["overlay"]["items"] if it["layer"] == "name"]
         bare = m.match(pdoc, {"script": str(d / "Scripts"), "names": str(d / "no-such-names.bytes")}, {})
@@ -2290,7 +2734,7 @@ def t_naninovel() -> None:
             q_evs += [{**pevs[0], "id": ids[0], "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "text": nm},
                       {**pevs[1], "id": ids[1], "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "text": body}]
             q_cues.append({"id": f"q{k}", "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "events": ids})
-        qdoc = tracksio.dump(d / "q-tracks.json", {**doc, "events": q_evs, "tracks": [{**doc["tracks"][0], "cues": q_cues}]})
+        qdoc = tracksio.dump(d / "q-tracks.json", with_main({**doc, "events": q_evs, "tracks": [{**doc["tracks"][0], "cues": q_cues}]}, fresh=True))
         qout = m.match(qdoc, {"script": str(d / "Scripts")}, {})
         qnames = [(it["ocr"], it["cn"], it["name_src"]) for it in qout["overlay"]["items"] if it["layer"] == "name"]
         check("naninovel 名牌投票（整条路）：`桜羽工マ` 下面三句都是エマ说的 -> 樱羽艾玛（voted）；2 字的 `エラ` 读错一个字，同样三票也不认；stats 记 name_from_voted",
@@ -2317,7 +2761,7 @@ def t_naninovel() -> None:
             h_evs += [{**pevs[0], "id": ids[0], "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "text": nm},
                       {**pevs[1], "id": ids[1], "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "text": body}]
             h_cues.append({"id": f"h{k}", "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "events": ids})
-        hdoc = tracksio.dump(d / "h-tracks.json", {**doc, "events": h_evs, "tracks": [{**doc["tracks"][0], "cues": h_cues}]})
+        hdoc = tracksio.dump(d / "h-tracks.json", with_main({**doc, "events": h_evs, "tracks": [{**doc["tracks"][0], "cues": h_cues}]}, fresh=True))
         hnames = NV.load_names(d / "CharacterNames.bytes")
         hlines = NV.load_script(d / "Scripts3", hnames)
         hout = m.match(hdoc, {"script": str(d / "Scripts3")}, {})
@@ -2392,9 +2836,9 @@ def t_naninovel() -> None:
               and MD.spans_of(list(range(MD.SPAN_MIN - 1))) == [])
         check("检测器·naninovel 的剧本 provenance 不含 tracks（跨臂比的正是建轨不同的臂），含 obs",
               "subs" not in det.ad.provenance and "tracks_code_fp" not in det.ad.provenance and det.ad.provenance["obs"] == str(obs))
-        agg = {"events": [{"id": i, "region": i % 2, "t_start": 0, "t_end": 1_000_000, "text": "x", "flags": []} for i in (0, 1, 2)],
+        agg = {"events": [{"id": i, "region": i % 2, "t_start": 0, "t_end": 1_000_000, "text": "x", "flags": ["main"] if i < 2 else []} for i in (0, 1, 2)],
                "regions": [{"index": 0}, {"index": 1}], "provenance": {"main_track": "main"},
-               "tracks": [{"id": "main", "kind": "main", "regions": [0, 1], "cues": [{"id": "m0", "t_start": 0, "t_end": 1_000_000,
+               "tracks": [{"id": "main", "kind": "main", "seed": 0, "band": {"cy": .85, "h": .04, "x0": .1, "x1": .9, "y0": .8, "y1": .9, "n_core": 1}, "cues": [{"id": "m0", "t_start": 0, "t_end": 1_000_000,
                                                                                         "events": [0, 1], "hide": [0]}]},
                           {"id": "r01", "kind": "region", "region": 1, "cues": [{"id": "o0", "events": [2]}]}]}
         nf = MD.NaniFeed(agg, {"provenance": {"params": {}}, "stats": {"cues_raw": 1}, "cues": []}, frozenset())
@@ -2620,12 +3064,12 @@ def t_echo() -> None:
              (1, 300, 301, "b"), (1, 300, 301, "c"), (1, 300.5, 301, "a")]
     evs = [{"id": i, "region": r, "box": [100, 900 - 300 * r, 700, 940 - 300 * r], "t_start": int(a * S), "t_end": int(b * S),
             "text": text[k], "flags": [], "conf": 0.9, "n_obs": 10} for i, (r, a, b, k) in enumerate(shows)]
-    tdoc = {"schema": tracksio.SCHEMA, "tag": "e", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
-            "provenance": {"main_track": "r00", "main_srt": "e-region00-subtitle.srt"}, "events": evs,
+    tdoc = with_main({"schema": tracksio.SCHEMA, "tag": "e", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+            "provenance": {"main_track": "r00"}, "events": evs,
             "regions": [{"index": 0}, {"index": 1}],
             "tracks": [{"id": f"r0{r}", "kind": "region", "region": r, "label": "subtitle", "srt": f"e-region0{r}-subtitle.srt", "ui_lines": [],
                         "cues": [{"id": f"c{i}", "t_start": e["t_start"], "t_end": e["t_end"], "events": [i]} for i, e in enumerate(evs) if e["region"] == r]}
-                       for r in (0, 1)]}
+                       for r in (0, 1)]})
     with tempfile.TemporaryDirectory() as td:
         rp, tp = Path(td) / "e-ref.json", Path(td) / "e-tracks.json"
         rp.write_text(_json.dumps(refdoc, ensure_ascii=False), encoding="utf-8")
@@ -2695,7 +3139,7 @@ def t_body_start() -> None:
 
 
 def t_body_lent() -> None:
-    """正文块定起点借来的读数记进它的 `events`（2026-10-24，defaults.md 1.66）：正文事件读错（zzz `SKILL INFD`），
+    """正文块定起点借来的读数记进它的 `events`（2026-10-24，defaults-log.md 1.66）：正文事件读错（zzz `SKILL INFD`），
     起点挪到同一处更早、和剧本原文同文的读数上——那个读数要在 body 条目的 `events` 里；选项路不再拿它在同一处再出一块；
     打字机看得见这句字早就在屏，不把整句判成从起点慢慢打出（原来 66.5 s）。"""
     print("正文块借来的读数")
@@ -2780,6 +3224,7 @@ def t_textbox() -> None:
     print("文本框画像与原文整块")
     import json as _json
     from flowocr import extensions as X
+    from flowocr import placeholders as PH
     from flowocr.analyze import scriptmatch as SM
     from flowocr.analyze import textbox as TB
     from flowocr.artifacts import matchedio, tracksio
@@ -3076,7 +3521,7 @@ def t_textbox() -> None:
 
     # ---- 惯性
     def snap(drafts, va="top", h=False, align="left", p=50.0):
-        st = TB.inertia(drafts, {"valign": va, "h_inertia": h}, p, align)
+        st = TB.inertia(drafts, {"valign": va, "h_inertia": h, "em": None}, p, align)
         return st, {d.idx: [s.box for s in d.slots] for d in drafts}
     refs_c = [slots_draft(i, i, [500]) for i in range(3)] + [slots_draft(4 + i, 4 + i, [450, 500, 550]) for i in range(3)]
     _, bc = snap(refs_c + [slots_draft(3, 3, [478, 528])], "center")
@@ -3128,6 +3573,191 @@ def t_textbox() -> None:
     check("惯性·参照只用前后条目的真实行（合成的行不算）；参照不到 INERTIA_MIN_REF 条的用自己的框",
           bs[3] == [[426, 470.0, 900, 500.0]] and bf[2] == [[300, 490, 600, 520]] and st_f["few_ref"] == 3, (bs[3], bf[2], st_f))
 
+    # ---- 条目自己的证据和区域画像矛盾时按条目算（`own_profile`，owner 2026-12-07 定为唯一行为）
+    def own(d, em=20.0, chars=22.0, align="left"):
+        return TB.own_profile(d, {"em": em, "chars": chars, "box_w": chars * em if chars else None, "align": align})
+    a30, a23 = "あ" * 30, "あ" * 23
+    K = "".join(chr(0x4E00 + 7 * i) for i in range(60))   # 60 个各不相同的汉字（对位不会认错起点）
+    one30 = dr(a30, [(a30, [100, 100, 700, 130])])
+    one23 = dr(a23, [(a23, [100, 100, 560, 130])])
+    check("条目画像·折行否决：自己有整行读全、没被折开、宽过区域 chars 一个字以上的行（30 字一行的旁白混进 chars=22 的区域），按这一行的字宽折、框宽跟着换；"
+          "宽过不到一个字（23 对 22）的不改；区域不折（chars 为 null）的也不改",
+          own(one30) == {"chars": 30.0, "box_w": 600.0, "by": ["full"]} and own(one23) == {} and own(one30, chars=None) == {},
+          (own(one30), own(one23), own(one30, chars=None)))
+    check("条目画像·折行按自己的证据：区域的 chars 不在自己折行证据的区间里（气泡在 20 字处折、区域给 17），或区域不折，就按自己的证据；"
+          "落在区间里的不改；被折的那截比自己没折开的整行窄一个字以上（证据自相矛盾）不改",
+          own(wrap20, em=35.0, chars=17.0) == {"chars": 20.0, "box_w": 700.0, "by": ["wrap"]}
+          and own(wrap20, em=35.0, chars=None)["chars"] == 20.0 and own(wrap20, em=35.0, chars=20.0) == {}
+          and own(dr("あかさたなはまやらわいきしちにひみりゐえけせてねへめれ\\N" + "う" * 25,
+                     [("あかさたなはまやらわいきしちにひみりゐえ", [100, 100, 800, 130]), ("けせてねへめれ", [100, 150, 350, 180]),
+                      ("う" * 25, [100, 200, 975, 230])]), em=35.0, chars=17.0) == {},
+          (own(wrap20, em=35.0, chars=17.0), own(wrap20, em=35.0, chars=None)))
+    l2 = "うくすつぬふむゆるをおこそとのほもよろん"
+    wrap2 = dr("あかさたなはまやらわいきしちにひみりゐえけせてねへめれ\\N" + l2 + "がぎぐげござ",
+               [("あかさたなはまやらわいきしちにひみりゐえ", [100, 100, 800, 130]), ("けせてねへめれ", [100, 150, 350, 180]),
+                (l2, [100, 200, 800, 230]), ("がぎぐげござ", [100, 250, 310, 280])])
+    check("条目画像·折行收窄的余量：只有一条证据（[20, 21]）时，区域的 chars 宽过上界一个字以上（23）才收窄，宽一个字（22）不改（游戏按词、按标点断得早）；"
+          "两条证据一致时不留余量（22 就收窄到 20）；放宽那边不留余量（区域 17 比下界 20 窄，照放宽）",
+          own(wrap20, em=35.0, chars=22.0) == {} and own(wrap20, em=35.0, chars=23.0) == {"chars": 20.0, "box_w": 700.0, "by": ["wrap"]}
+          and len(TB.wrap_evidence(wrap2)) == 2 and own(wrap2, em=35.0, chars=22.0) == {"chars": 20.0, "box_w": 700.0, "by": ["wrap"]},
+          (own(wrap20, em=35.0, chars=22.0), own(wrap20, em=35.0, chars=23.0), TB.wrap_evidence(wrap2), own(wrap2, em=35.0, chars=22.0)))
+    part = dr(a30, [(a30, [100, 100, 700, 130])])
+    part.rows[0].text = "あ" * 28                        # 只读到 28 字，对位却盖住了首尾：不算整行读全
+    named = dr(a30, [(a30, [100, 100, 760, 130])])
+    named.rows[0].text = "リン：" + a30                   # 行首带着说话人、读多了：照算这一整行排在了一行里
+    check("条目画像·折行否决只认整行读全的行：OCR 读到的比剧本这一行少过 OWN_READ_TOL 的不算（不按它放宽）；读多了的（带说话人前缀）照算",
+          own(part, em=30.0) == {} and own(named, em=30.0) == {"chars": 30.0, "box_w": 900.0, "by": ["full"]},
+          (own(part, em=30.0), own(named, em=30.0)))
+    short = dr("あいうえおかき", [("あいうえおかき", [100, 100, 254, 130])])
+    brk = "「" + "あ" * 10 + "」"                      # 字宽和 12、墨迹宽 11（首尾括号各空半格）
+    q11 = dr(brk, [(brk, [100, 100, 320, 130])])        # 220 px：按墨迹宽 20、按字宽和 18.3
+    cut = dr(a30, [(a30, [100, 100, 700, 130])])
+    cut.rows[0].text = "あ" * 28                         # OCR 只读到 28 字（打字机没打完、读漏）：那截按对齐算 30 字，行宽不可信
+    check("条目画像·字号否决的量法：按剧本那截的墨迹宽除（首尾括号只占半格：220 px 的「10 字」是 20，对区域 20 不改；按字宽和除是 18.3，会误翻）；"
+          "OCR 读到的字宽和比那截差过 OWN_READ_TOL 的行不量",
+          TB.own_em(q11) == 20.0 and own(q11, chars=None) == {} and TB.own_em(cut) is None and own(cut, em=30.0, chars=None) == {},
+          (TB.own_em(q11), TB.own_em(cut)))
+    wide = dr(a30, [(a30, [100, 100, 1900, 130])])     # 框横向多包进了别的东西：一字宽 60、框高 30
+    tall = dr(a30, [(a30, [100, 100, 700, 140])])      # 框高过一行（并进了下一屏行）：一字宽 20、框高 40
+    check("条目画像·字号否决不用脏框：量出的一字宽不在这一行框高的 OWN_EM_H 倍之间的行不用（60 对框高 30 太宽，20 对框高 40 太高）",
+          TB.own_em(wide) is None and own(wide, em=20.0, chars=None) == {} and TB.own_em(tall) is None and TB.own_em(one30) == 20.0,
+          (TB.own_em(wide), TB.own_em(tall), TB.own_em(one30)))
+    head = dr("かきくけ" + a30, [(a30, [100, 100, 780, 130])])   # 行首 4 字没读出来、框却从行首起（34 格 680 px）：按读到的 30 字量是 22.7
+    i40, i10 = "い" * 40, "う" * 10
+    pad = dr(i40 + i10, [(i40, [100, 100, 900, 130]), (i10, [300, 150, 540, 180])])   # 40 格 800 px（20）、下一屏 10 格框松 240 px（24）
+    lead1 = dr("か" + a30, [(a30, [100, 100, 700, 130])])  # 行首只漏读一个字：照量
+    check("条目画像·字号否决的量法：那截前面没着落的字过 OWN_LEAD_TOL 的行不量（行首漏读 4 个字、框可能包着它们），只差一个字的照量；"
+          "各行合起来除、不取中位（短行的框松一点就偏得多：中位 22 会过门，合起来 20.8 不过）",
+          TB.own_em(head) is None and own(head, chars=None) == {} and TB.own_em(lead1) == 20.0
+          and abs(TB.own_em(pad) - 1040 / 50) < 1e-9 and "em" not in own(pad, chars=None),
+          (TB.own_em(head), TB.own_em(lead1), TB.own_em(pad), own(pad, chars=None)))
+    check("条目画像·字号否决：自己的行（字宽和 ≥ OWN_EM_MIN）按行宽 / 墨迹宽量一字宽（不减常数项），和区域 em 差过 OWN_EM_GATE 就用自己的，"
+          "大小两边都算（20 对 22 差 9%、20 对 18 差 11%）；差不到门（20 对 21，5%）不改；不到 OWN_EM_MIN 字的行不量",
+          own(one30, em=22.0, chars=None) == {"em": 20.0, "box_w": None, "by": ["em"]} and own(one30, em=21.0, chars=None) == {}
+          and own(one30, em=18.0, chars=None) == {"em": 20.0, "box_w": None, "by": ["em"]}
+          and own(short, em=30.0, chars=None) == {},
+          (own(one30, em=22.0, chars=None), own(one30, em=18.0, chars=None)))
+    ab = "あ" * 20 + "\\N" + "い" * 10
+    lft = dr(ab, [("あ" * 20, [100, 100, 500, 130]), ("い" * 10, [100, 150, 300, 180])])
+    ctr = dr(ab, [("あ" * 20, [100, 100, 500, 130]), ("い" * 10, [200, 150, 400, 180])])
+    check("条目画像·多行块左对齐：区域不是左对齐、自己的多行块各行左沿齐（字格极差 ≤ ALIGN_MAX_SPREAD 个 em）、中心差过一个 em 的按左对齐；居中排的、区域本来左对齐的不改",
+          own(lft, chars=None, align="center") == {"align": "left", "by": ["left"]} and own(ctr, chars=None, align="center") == {}
+          and own(lft, chars=None, align="left") == {}, (own(lft, chars=None, align="center"), own(ctr, chars=None, align="center")))
+    trunc = dr("あ" * 20 + "\\N" + "い" * 20, [("あ" * 20, [100, 100, 500, 130]), ("い" * 10, [100, 150, 300, 180])])
+    dash = dr("あ" * 20 + "\\N" + "その後——", [("あ" * 20, [100, 100, 500, 130]), ("その後", [100, 150, 160, 180])])
+    check("条目画像·多行块左对齐按每屏行该有的字宽算中心：居中的两行块里第 2 行只读到左边一半（打字机没打完），左沿齐、中心不该偏，不翻；"
+          "旁白第 2 行「その後——」只读到「その後」，按该有的 5 个字算中心，照判左对齐",
+          own(trunc, chars=None, align="center") == {} and own(dash, chars=None, align="center") == {"align": "left", "by": ["left"]},
+          (own(trunc, chars=None, align="center"), own(dash, chars=None, align="center")))
+    same_w = dr("あ" * 18 + "\\N" + "い" * 14, [("あ" * 18, [490, 100, 830, 130]), ("い" * 14, [490, 150, 830, 180])])
+    check("条目画像·多行块左对齐只补读漏的行尾、不收窄：两行字格一样宽、真居中，该有的字宽一长一短（18 字 360 px、14 字 280 px，比例字）时不翻",
+          TB.own_align(same_w, 20.0) is None and own(same_w, chars=None, align="center") == {},
+          (TB.own_align(same_w, 20.0), own(same_w, chars=None, align="center")))
+    near = dr(ab, [("あ" * 20, [100, 100, 500, 130]), ("い" * 10, [209, 150, 409, 180])])   # 中心差 9 px（0.45 个 em）
+    far = dr(ab, [("あ" * 20, [100, 100, 500, 130]), ("い" * 10, [211, 150, 411, 180])])    # 中心差 11 px（0.55 个 em）
+    check("条目画像·多行块居中：区域左对齐、自己的多行块行宽不同（左右沿都差过一个 em）、中心差不过 OWN_CENTER_SPREAD 个 em 的按居中；"
+          "中心差过门的、区域本来居中的不改",
+          own(ctr, chars=None, align="left") == {"align": "center", "by": ["center"]} and own(near, chars=None, align="left") == {"align": "center", "by": ["center"]}
+          and own(far, chars=None, align="left") == {} and own(ctr, chars=None, align="center") == {},
+          (own(ctr, chars=None, align="left"), own(near, chars=None, align="left"), own(far, chars=None, align="left")))
+    sm = dr("あ" * 8 + "\\N" + "い" * 4, [("あ" * 8, [100, 100, 292, 130]), ("い" * 4, [148, 150, 244, 180])])   # 一字宽 24、框高 30
+    check("条目画像·对齐在区域和条目自己都量不出 em 时按行框高估一字宽（OWN_EM_OF_ROW_H × 行框高中位），照判居中",
+          TB.own_em(sm) is None and abs(TB.row_em(sm) - 24.0) < 1e-9 and own(sm, em=None, chars=None, align="left") == {"align": "center", "by": ["center"]},
+          (TB.own_em(sm), TB.row_em(sm), own(sm, em=None, chars=None, align="left")))
+    rgt = dr(K[:20] + "\\N" + K[20:38], [(K[:20], [100, 100, 500, 130]), (K[20:38], [124, 150, 496, 180])])   # 右沿只差 4 px
+    lead = dr(K[:20] + "\\N" + K[20:39], [(K[:20], [100, 100, 500, 130]), (K[21:39], [122, 150, 482, 180])])  # 第 2 行行首漏读一个字
+    check("条目画像·多行块居中要左右沿都差过一个 em：右对齐的两行（左沿差 24 px、右沿差 4 px，中心差 10 px）、左对齐两行里第 2 行行首漏读一个多字"
+          "（左沿差 22 px、右沿差 18 px）都不判居中",
+          TB.own_align(rgt, 20.0) is None and own(rgt, chars=None, align="left") == {}
+          and TB.own_align(lead, 20.0) is None and own(lead, chars=None, align="left") == {},
+          (TB.own_align(rgt, 20.0), TB.own_align(lead, 20.0)))
+    scr = dr(K[:58], [(K[18:36], [100, 150, 460, 180]), (K[36:54], [100, 200, 460, 230]), (K[54:58], [100, 250, 180, 280])])
+    lead2 = dr(K[:40], [(K[2:20], [140, 100, 500, 130]), (K[20:40], [100, 150, 500, 180])])   # 首屏行漏读行首 2 个字
+    check("折行证据：首屏行滚出了框（一句 18 + 18 + 18 + 4 字，条目只收了后三屏行）时，剧本这一行的第一个 OCR 行前面没着落的字到它那截的 WRAP_LEAD_ROW 倍，"
+          "那一处不当证据（从行首算会是 36 字的假证据），后面的断点照算 18 字；条目照它的 18 字、不按 36 字折。"
+          "首屏行只漏读行首 2 个字（18 字那截的 0.11 倍）的照从行首算，证据 20 字",
+          [x["lo"] for x in TB.wrap_evidence(scr)] == [18.0] and own(scr, em=20.0, chars=18.0) == {}
+          and own(scr, em=20.0, chars=None)["chars"] == 18.0 and [x["lo"] for x in TB.wrap_evidence(lead2)] == [20.0],
+          (TB.wrap_evidence(scr), own(scr, em=20.0, chars=None), TB.wrap_evidence(lead2)))
+    w16 = dr(K[:32], [(K[:16], [100, 100, 420, 130]), (K[16:31], [100, 150, 400, 180]), (K[31:32], [100, 200, 120, 230])])
+    w15 = dr(K[:29] + "っ", [(K[:15], [100, 100, 400, 130]), (K[15:29], [100, 150, 380, 180]), ("っ", [100, 200, 120, 230])])
+    check("条目画像·折行的真证据照常成立：比例字一句断成 16 + 15 + 1 字（两条证据 [16, 17] / [15, 16]，取 16）、"
+          "第 2 处断点后是促音、早断成 15 + 14 + 1 字（只有一条证据 [15, 16]）都按自己的证据折，不因屏上行数比按证据折出来的多而否决",
+          [x["lo"] for x in TB.wrap_evidence(w16)] == [16.0, 15.0] and own(w16, em=20.0, chars=12.0) == {"chars": 16.0, "box_w": 320.0, "by": ["wrap"]}
+          and [x["lo"] for x in TB.wrap_evidence(w15)] == [15.0] and own(w15, em=20.0, chars=12.0) == {"chars": 15.0, "box_w": 300.0, "by": ["wrap"]},
+          (TB.wrap_evidence(w16), own(w16, em=20.0, chars=12.0), TB.wrap_evidence(w15), own(w15, em=20.0, chars=12.0)))
+
+    def own_scene():
+        """一个区域：21 条一行 20 字的台词（一字宽 20）定 em，4 条按 20 / 15 / 10 / 25 字折的条目让区域的 chars 定不下（成立的不到一半）、
+        按字数放宽有区域 OCR 行宽的上限（400 px）；最后一条第 2 行剧本 24 字、OCR 只读到 12 字。"""
+        events, items, shown = [], [], {}
+
+        def add(jp, rows):
+            evs = [{"id": len(events) + i, "text": t, "box": [100, y, 100 + TB.ink_cw(t) * 20.0, y + 30], "flags": [], "region": 0,
+                    "t_start": 0, "t_end": 1} for i, (t, y) in enumerate(rows)]
+            events.extend(evs)
+            shown[len(items)] = (evs, evs)
+            items.append({"jp": jp, "start_us": len(items) * 1_000_000, "events": [e["id"] for e in evs], "layer": "body"})
+        line = "かきくけこさしすせそたちつてとなにぬねの"
+        for _ in range(21):
+            add(line, [(line, 800)])
+        for n in (20, 15, 10):
+            add("あ" * n + "い" * 5, [("あ" * n, 800), ("い" * 5, 840)])
+        add("さ" * 25 + "し" * 5 + "\\N" + "す" * 24, [("さ" * 25, 800), ("し" * 5, 840), ("す" * 12, 880)])
+        return items, {"events": events, "size": [1920, 1080]}, shown
+    from unittest.mock import patch as _patch
+    a_items, a_doc, a_shown = own_scene()
+    with _patch.object(TB, "own_profile", lambda d, prof: {}):      # 没有条目覆盖时的对照：同一场景里上限挡不挡
+        a_tb, _ = TB.annotate(a_items, a_doc, a_shown, None)
+    b_items, b_doc, b_shown = own_scene()
+    b_tb, b_st = TB.annotate(b_items, b_doc, b_shown, None)
+    check("条目画像·annotate 端到端：条目写 textbox_own、统计 own 记条数和判据；自己的折行证据给了 chars（25）的条目，按字数放宽不卡区域 OCR 行宽的上限"
+          "（只读到 12 字的第 3 行放到 24 字 480 px；没有这条覆盖时被 400 px 的上限挡住不放）；区域画像不受覆盖影响",
+          a_tb == b_tb and b_tb["0"]["chars"] is None and not any("textbox_own" in it for it in a_items)
+          and b_items[-1]["textbox_own"].get("chars") == 25.0 and b_st["own"]["items"] > 0 and b_st["own"]["by"].get("wrap", 0) > 0
+          and a_items[-1]["block"][2] == [100, 880.0, 340.0, 910.0] and b_items[-1]["block"][2] == [100, 880.0, 580.0, 910.0],
+          (b_tb, b_st.get("own"), b_items[-1].get("textbox_own"), a_items[-1]["block"], b_items[-1]["block"]))
+
+    def snap_own(drafts, align="center", em=20.0):
+        st = TB.inertia(drafts, {"valign": "top", "h_inertia": True, "em": em}, 50.0, align)
+        return st, {d.idx: [s.box for s in d.slots] for d in drafts}
+    refs_far = [slots_draft(i, i, [500], x0=800, x1=1200) for i in (0, 1, 2, 4, 5, 6)]
+    far_d = slots_draft(3, 3, [503], x0=100, x1=500)
+    far_d.slots[0].jp = "あ" * 20
+    st_far, b_far = snap_own(refs_far + [far_d])
+    st_nojp, b_nojp = snap_own(refs_far + [slots_draft(3, 3, [503], x0=100, x1=500)])     # 对不上剧本的行不知道自己要多宽：照吸
+    st_near, b_near = snap_own(refs_far + [slots_draft(3, 3, [503], x0=790, x1=1190)])
+    lft_d = slots_draft(3, 3, [503], x0=100, x1=500)
+    lft_d.tb = {"align": "left", "by": ["left"]}
+    st_al, b_al = snap_own(refs_far + [lft_d])
+    half_d = slots_draft(3, 3, [503], x0=800, x1=1000)      # 打字机打了一半：这一屏行 20 字、只读到左边 10 字
+    half_d.slots[0].jp = "あ" * 20
+    st_half, b_half = snap_own(refs_far + [half_d])
+    check("条目画像·横向吸附上限：吸附要把一行放宽到比它自己要的宽多出 SNAP_MAX_EM 个 em 以上的整条不横向吸（竖直照吸）、近的照吸；"
+          "只读到半行的，放宽到这一屏行日文该有的宽（20 字 × 20 = 400 px）照吸；没有日文的行不算（照吸，居中放到盖住原框）；条目自己判出别的对齐的不横向吸",
+          b_far[3] == [[100, 470.0, 500, 500.0]] and st_far["snap_far"] == 1 and far_d.tb == {"by": ["snap"]} and b_near[3] == [[790, 470.0, 1210, 500.0]]
+          and b_nojp[3] == [[100, 470.0, 1900, 500.0]] and st_nojp["snap_far"] == 0
+          and b_half[3] == [[800, 470.0, 1200, 500.0]] and st_half["snap_far"] == 0
+          and b_al[3] == [[100, 470.0, 500, 500.0]] and st_al["snap_own_align"] == 1,
+          (b_far[3], st_far, b_nojp[3], b_near[3], b_half[3], b_al[3]))
+    big_d = slots_draft(3, 3, [503], x0=700, x1=1100)       # 自己量出一字宽 40（区域 20）、10 个字：吸到 [700, 1300] 多出 200 px
+    big_d.slots[0].jp = "あ" * 10
+    big_d.tb = {"em": 40.0, "by": ["em"]}
+    st_big, b_big = snap_own(refs_far + [big_d])
+    check("条目画像·横向吸附上限按条目自己的 em 量：多出的 200 px 是区域 em 的 10 个、自己 em 的 5 个，按自己的不到 SNAP_MAX_EM，照吸",
+          b_big[3] == [[700, 470.0, 1300, 500.0]] and st_big["snap_far"] == 0, (b_big[3], st_big))
+    body = {"layer": "body", "start_us": 0, "end_us": 1_000_000, "rows": [[100, 100, 700, 130]], "events": [0], "jp": a30, "cn": "甲" * 30,
+            "block": [[100, 100, 700, 130]], "block_src": ["ocr"]}
+    tdoc0 = {"events": [{"id": 0, "region": 0, "box": [100, 100, 700, 130], "text": a30, "t_start": 0, "t_end": 1_000_000}]}
+    prof0 = {"0": {"valign": "top", "pitch": None, "em": 20.0, "chars": 22.0, "box_w": 440.0, "align": "center", "h_inertia": True}}
+    p_reg = SC._project_one(body, tdoc0, "cn", None, {}, PH.Marks(), textbox=prof0)
+    p_own = SC._project_one({**body, "textbox_own": {"chars": 30.0, "box_w": 600.0, "align": "left", "by": ["full", "left"]}}, tdoc0, "cn", None, {},
+                            PH.Marks(), textbox=prof0)
+    check("阶段 3：条目的 textbox_own 盖过区域画像（按 30 字折、框宽 600、左对齐），没有的照区域（22 字折、居中）",
+          len(p_reg.lines) == 2 and p_reg.align == "center" and p_own.lines == ["甲" * 30] and p_own.align == "left"
+          and p_own.textbox["box_w"] == 600.0 and p_own.textbox["em"] == 20.0,
+          (p_reg.lines, p_reg.align, p_own.lines, p_own.align, p_own.textbox))
+
     # ---- 两条匹配路径都把字段写进产物；缺首行的条目从同一条 cue 的名牌事件补；名牌层逐条不变、rows 不变
     import contextlib
     import io
@@ -3148,16 +3778,17 @@ def t_textbox() -> None:
             tcues.append({"id": f"t{k}", "t_start": int(a * 1e6), "t_end": int((a + 3) * 1e6), "events": ids})
         tevs.append({"id": 6, "region": 0, "t_start": 60_000_000, "t_end": 63_000_000, "text": "ここは牢獄だ。", "flags": [], "box": [400, 850, 800, 880]})
         tcues.append({"id": "t3", "t_start": 60_000_000, "t_end": 63_000_000, "events": [6]})
-        tdoc = tracksio.dump(d / "t-tracks.json", {"meta": {}, "frame_us": 500_000, "size": [1920, 1080],
-                                                   "provenance": {"main_track": "r00", "main_srt": "t-r00.srt"}, "regions": [{"index": 0}],
+        tdoc = tracksio.dump(d / "t-tracks.json", with_main({"meta": {}, "frame_us": 500_000, "size": [1920, 1080],
+                                                   "provenance": {"main_track": "r00"}, "regions": [{"index": 0}],
                                                    "events": tevs, "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle",
-                                                                               "srt": "t-r00.srt", "cues": tcues}]})
+                                                                               "srt": "t-r00.srt", "cues": tcues}]}))
         m = X.load("naninovel", "matcher")
         with contextlib.redirect_stdout(io.StringIO()):
             out = m.match(tdoc, {"script": str(d / "Scripts")}, {})
             real_annotate = TB.annotate
             TB.annotate = lambda items, doc, shown, layout=None: ({}, {"regions": {}, "block_src": {}, "ocr_rows_dropped": 0, "first_missing": 0, "first_filled": 0,
-                                                         "drawn_by": 0, "inertia": {}, "widened": {"rows": 0, "by_src": {}, "dx": {}}})
+                                                         "drawn_by": 0, "inertia": {}, "widened": {"rows": 0, "by_src": {}, "dx": {}},
+                                                         "own": {"items": 0, "by": {}}})
             try:
                 plain = m.match(tdoc, {"script": str(d / "Scripts")}, {})
             finally:
@@ -3178,6 +3809,9 @@ def t_textbox() -> None:
               and ov["textbox"]["0"]["valign"] in TB.MODES and set(ov["textbox"]["0"]) >= {"valign", "pitch", "em", "chars", "box_w", "h_inertia", "evidence"}
               and all(it["block"] and len(it["block_src"]) == len(it["block"]) == len(it["block_drawn_by"]) for it in body),
               (ok_contract, ov["textbox"]))
+        check("条目画像覆盖没有开关（owner 2026-12-07）：naninovel 产物的参数里没有它、统计记 own，匹配器不认 textbox_own 这个 --opt 键",
+              "textbox_own" not in out["provenance"]["params"] and "own" in ov["stats"]["textbox"] and "textbox_own" not in m.OPTION_KEYS,
+              (out["provenance"]["params"], ov["stats"]["textbox"].get("own")))
         plate_of = {it["events"][0]: k for k, it in names}
         check("原文整块：缺的首行（被认成名牌的「……エマさん。」）从同一条 cue 的那个事件补，记下画着它的名牌条目；rows 不变（只有收进来的正文行）；"
               "剧本只有一行的条目整块就是 OCR 行",
@@ -3276,6 +3910,14 @@ def t_en_target() -> None:
     _, cjk = LO.block_layout([0, 0, 100, 1000], ["alpha beta gamma delta"], 10, F, {(F, "alpha beta gamma delta"): 22.0}, size=10)
     check("阅读面板：英文段在空格处断、不切在词中间，断处的空格留在行尾（拼回去就是原段）；不是输出英文的照旧按字数切",
           lines == ["alpha beta ", "gamma ", "delta"] and cjk == ["alpha beta", " gamma del", "ta"], (lines, cjk))
+    _mk = "星の彼女は[`0:アリス]に会った"
+    _, mk6 = LO.block_layout([0, 0, 60, 1000], [_mk], 10, F, {(F, _mk): 10.0 * len(_mk)}, size=1)
+    _, mk_en = LO.block_layout([0, 0, 80, 1000], ["Hello [`1:Bob Smith] went home"], 10, F,
+                               {(F, c): float(len(c)) for c in LO.chunks("Hello [`1:Bob Smith] went home")}, size=10, latin=True)
+    check("阅读面板折行：占位标记当一个字、宽按值的字数，不切开（切开的标记阶段 4 认不出、原样画出来，外审 2026-12-10）",
+          mk6 == ["星の彼女は", "[`0:アリス]に会っ", "た"] and mk_en == ["Hello [`1:Bob Smith] ", "went ", "home"]
+          and all(LO.split_held(t, lambda q, w: LO.cut_rows(q, k, w)) == [t[i:i + k] for i in range(0, len(t), k)]
+                  for t in ("", "一二三四五六七", "ab一二c") for k in (1, 2, 3)), (mk6, mk_en))
     pan = {"layer": "panel", "start_us": 0, "end_us": 1, "rows": [[0, 0, 100, 100]], "row_h": 10,
            "paras": {"jp": ["あ", "い"], "cn": ["甲", "乙"], "en": ["Alpha", None]}}
     check("阅读面板：英文缺一段（段数和日文对不上）的整块不画英文、不崩；中文照画",

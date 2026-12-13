@@ -356,7 +356,8 @@ class CroppedDet:
         return np.ascontiguousarray(img[y0:y1, x0:x1])
 
     def _shift(self, polys):
-        return [np.asarray(p) + self.off for p in polys]
+        # asanyarray：细检来的框是 ndarray 的子类（`finedet.FinePoly`），平移之后标记还在；普通数组上和 asarray 一样
+        return [np.asanyarray(p) + self.off for p in polys]
 
     def predict(self, img: np.ndarray):
         polys, scores = self.inner.predict(self._crop(img))
@@ -375,7 +376,8 @@ class CroppedDet:
 
 def split_polys(polys, mask: np.ndarray | None):
     """det 的多边形按遮罩拆（`split_box`）。返回 (新多边形表, 新框表, {新下标: own})。
-    框没被遮到的原样保留多边形；裁过 / 拆过的换成子框的矩形（几何裁剪不是模型的新检测，方案第 2 条）。"""
+    框没被遮到的原样保留多边形；裁过 / 拆过的换成子框的矩形（几何裁剪不是模型的新检测，方案第 2 条）；
+    带来源标记的框（细检来的 `finedet.FinePoly`，按 `DET` 属性认、不 import 那个模块）拆出来的子框照样带。"""
     boxes_in = [[round(min(float(p[0]) for p in q)), round(min(float(p[1]) for p in q)),     # 口径同 run_ocr2.poly_to_box
                  round(max(float(p[0]) for p in q)), round(max(float(p[1]) for p in q))] for q in polys]
     if mask is None:
@@ -383,7 +385,11 @@ def split_polys(polys, mask: np.ndarray | None):
     out_p, out_b, own_of = [], [], {}
     for q, b in zip(polys, boxes_in):
         for sb, own in split_box(b, mask):
-            out_p.append(q if sb == b else [[sb[0], sb[1]], [sb[2], sb[1]], [sb[2], sb[3]], [sb[0], sb[3]]])
+            if sb == b:
+                out_p.append(q)
+            else:
+                r = [[sb[0], sb[1]], [sb[2], sb[1]], [sb[2], sb[3]], [sb[0], sb[3]]]
+                out_p.append(np.asarray(r, np.int16).view(type(q)) if getattr(q, "DET", None) else r)
             if own is not None:
                 own_of[len(out_b)] = own
             out_b.append(sb)

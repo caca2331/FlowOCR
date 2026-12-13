@@ -190,13 +190,15 @@ class Admit:
     激活显存从结构上有界——多组时各组的 det 批、各组的 rec 请求会同时压在一个服务上（4 组实测 rec 8.1 GB + det 6.4 GB）。
     令牌的单位（`unit`）：`img` = 批里几张图（det：长边缩到 960，一张图的激活大致一样大，竖屏、裁切也一样按张数算）；
     `bw` = 批 × 张量宽（rec：高固定 48，激活跟着 批 × 宽 走）。手上一个都没有时照放（单个超过 `cap` 的请求也能跑，不死锁）。
-    没有先来后到：放行时谁装得下谁先走，大请求可能被别组的小请求一直挤着。所以每次等了多久回给调用方（`with … as 等待秒数`，
-    回信的 `admit_ms`），客户端记进 `stats()` 的 `server_admit_sec` / `server_admit_max_ms`。"""
+    **先来后到**（2026-12-06）：有人在等时新来的也排队（`q` 是等待的队），只有队首装得下才放行——放行只看"谁装得下"时，
+    大请求会被别组源源不断的小请求一直挤着（4 组 wuwa-s2 5 分钟单次最长等待是平均推理的 4.6–10.9 倍）。
+    每次等了多久回给调用方（`with … as 等待秒数`，回信的 `admit_ms`），客户端记进 `stats()` 的 `server_admit_sec` / `server_admit_max_ms`。"""
 
     def __init__(self, cap: int, unit: str = "bw") -> None:
         if unit not in ("img", "bw"):
             raise ValueError(f"--admit 的单位只认 img / bw：{unit}")
         self.cap, self.unit, self.used = cap, unit, 0
+        self.q: list = []
         self.cv = threading.Condition()
 
     def units(self, shape: tuple) -> int:
@@ -205,10 +207,19 @@ class Admit:
     @contextlib.contextmanager
     def __call__(self, units: int):
         t0 = time.perf_counter()
+        me = object()
         with self.cv:
-            while self.used and self.used + units > self.cap:
-                self.cv.wait()
+            self.q.append(me)
+            try:
+                while self.q[0] is not me or (self.used and self.used + units > self.cap):
+                    self.cv.wait()
+            except BaseException:                     # 等的时候被打断：出队，别让后面的永远等一个不会来的队首
+                self.q.remove(me)
+                self.cv.notify_all()
+                raise
+            self.q.pop(0)
             self.used += units
+            self.cv.notify_all()                      # 新的队首可能也装得下
         try:
             yield time.perf_counter() - t0
         finally:
@@ -505,7 +516,7 @@ def main() -> int:
     if hasattr(ort, "preload_dlls"):
         ort.preload_dlls()                 # 不调它 CUDA EP 的 DLL 找不到、建 session 直接失败（CPU 包上是空操作）
         # 它在 Windows 上不载 NVRTC，cuDNN 每个形状挑算法时刷一行 "Could not locate nvrtc64_130_0.dll"（stderr 进临时文件）。
-        # 故意不补：补上之后稳态耗时和输出都不变，每个形状首次 Run 多 1~1.7 s 运行时编译（defaults.md 没采纳的表）
+        # 故意不补：补上之后稳态耗时和输出都不变，每个形状首次 Run 多 1~1.7 s 运行时编译（defaults-log.md §3 没采纳的表）
     models = dict(m.split("=", 1) for m in a.model)
     # **设备由调用方说了算**（2026-09-22，Codex 审计 P1）：原来按"这份 onnxruntime 有没有 CUDA EP"自己挑，
     # 于是 NVIDIA 包里 `run_ocr2 --device cpu` 时 rec 照样上 GPU；CPU 包里要 GPU 却静默跑 CPU。

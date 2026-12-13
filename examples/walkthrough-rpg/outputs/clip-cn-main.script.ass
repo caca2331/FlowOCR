@@ -1,0 +1,35 @@
+[Script Info]
+ScriptType: v4.00+
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+PlayResX: 1920
+PlayResY: 1080
+FlowOCR Script: 1
+FlowOCR Source: clip flowocr-matched/8 events-sha256:0aa20107b78a
+FlowOCR Code: 081ffa6a4ce6
+FlowOCR Note: 剧本译文 cn，可见的组 dialogue,name,unmatched，填位画，另画 OCR 原文：unmatched 4 个事件
+FlowOCR Video: examples/walkthrough-rpg/clip.mp4
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Body,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Extra,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Name,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Title,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: PlainName,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: StrayName,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Choice,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Offmain,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Panel,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: UI,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+Style: Special,Microsoft YaHei,48,&H00FFFFFF,&HFF000000,&H20101010,&H00000000,0,0,0,0,100,100,0,0,3,2,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.23,0:00:04.60,Body,r0,0,0,0,fo:ev=1;key=Ch03_Hill_Rio002;box=298 868 1240 917;va=top;fit=tr;rows;plate;tw=1333;grow=0+1333;was=pos:298 890|fs:66|an:4,{\an4\pos(298,890)\fs66\bord5.3\fad(0,33)}这是……星星的碎片？还有一点点温热。
+Dialogue: 0,0:00:04.90,0:00:09.63,Body,r0,0,0,0,fo:ev=3 4;key=Ch03_Hill_Sena003;box=298 871 1042 918|292 928 1026 982;va=top;fit=tr;rows;plate;tw=1933;grow=0+833|1033+1933;was=pos:292 924|fs:56|an:4,{\an4\pos(292,924)\fs56\bord4.8}这蓝色的光，和灯塔的灯是同一种颜色……\N背面还刻着爷爷的字。
+Dialogue: 0,0:00:09.63,0:00:15.13,Body,r0,0,0,0,fo:ev=6;key=Ch03_Hill_Sena004;box=316 863 1372 917;va=top;fit=tr;rows;plate;tw=2100;grow=400+2100;was=pos:316 887|fs:70|an:4,{\an4\pos(316,887)\fs70\bord5.5}『致濑娜。灯火，是为等待归人的人而燃的。』
+Dialogue: 0,0:00:15.43,0:00:23.00,Body,r0,0,0,0,fo:ev=8 9;key=Ch03_Hill_Rio003;box=300 866 1232 917|294 935 470 985;va=top;fit=tr;rows;plate;tw=1467;grow=0+1200|1300+1467;was=pos:294 922|fs:76|an:4,{\an4\pos(294,922)\fs76\bord5.8}爷爷一定也在某个地方，等着那盏灯。\N既然这样——
+Dialogue: 0,0:00:00.23,0:00:04.60,StrayName,r0,0,0,0,fo:ev=0;box=298 782 372 824;fit=src;rows;plate;was=pos:298 801|fs:56|an:4,{\an4\pos(298,801)\fs56\bord4.8}里欧
+Dialogue: 0,0:00:04.90,0:00:15.13,StrayName,r0,0,0,0,fo:ev=2;box=289 777 377 831;fit=src;rows;plate;was=pos:289 801|fs:63|an:4,{\an4\pos(289,801)\fs63\bord5.2}濑娜
+Dialogue: 0,0:00:15.43,0:00:23.00,StrayName,r0,0,0,0,fo:ev=7;box=296 778 374 826;fit=src;rows;plate;was=pos:296 800|fs:62|an:4,{\an4\pos(296,800)\fs62\bord5.1}里欧

@@ -29,6 +29,9 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 用这份 checkout 的 flowocr（worktree 里不串到主 checkout）
+from flowocr.output import export  # noqa: E402
+
 DIALOGUE = re.compile(r"^Dialogue:\s*[^,]*,(\d+):(\d+):(\d+)\.(\d+),(\d+):(\d+):(\d+)\.(\d+),")
 PAD = 0.5
 
@@ -77,7 +80,7 @@ def changed_spans(ta: str, tb: str) -> list[tuple[float, float]]:
 def frames(ass: Path, size: tuple[int, int], t0: float, t1: float, fps: float, bg: str):
     """在 [t0, t1) 上按 fps 渲，逐帧给 (时刻, RGB 数组)。帧的 pts 平移到 t0 起，subtitles 滤镜按 pts 取字。"""
     W, H = size
-    vf = f"setpts=PTS+{t0}/TB,subtitles={ass.name}"
+    vf = f"setpts=PTS+{t0}/TB,{export.sub_filter(ass.name)}"
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"color=c={bg}:s={W}x{H}:r={fps}:d={t1 - t0}",
            "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=ass.parent)
@@ -151,8 +154,6 @@ W, H = 640, 160
 
 
 def doc(events_: list[tuple[float, float, str]]) -> str:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from flowocr.output import export
     st = f"Style: s,{export.FONT_CN},40,&H00FFFFFF,&H000000FF,&H00101010,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,0,0,0,1"
     clock = lambda t: f"{int(t // 3600)}:{int(t // 60 % 60):02d}:{int(t % 60):02d}.{round(t * 100) % 100:02d}"  # noqa: E731
     ev = [f"Dialogue: 0,{clock(a)},{clock(b)},s,,0,0,0,,{body}" for a, b, body in events_]
@@ -162,7 +163,6 @@ def doc(events_: list[tuple[float, float, str]]) -> str:
 def selftest_cases() -> list[tuple[str, str, str, bool]]:
     """(名字, 参照 ASS, 被验 ASS, 该不该逐帧相同)。时刻都错开采样网格（起点 0.01 s、fps 40）。"""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     import preview
     from flowocr.typeset import core
     pos = "\\an5\\pos(320,60)"

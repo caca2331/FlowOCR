@@ -5,7 +5,7 @@
 
   层 2  窗内区域（`cluster_windowed` 里的 `build_regions`）：目标 run 所在的窗区域干不干净
         （有没有带外的 run 混进来）；
-  层 3  跨窗缝合之后的最终区域（直接读 `-tracks.json`）：它落进了哪个区域、那个区域进没进主轨。
+  层 3  跨窗缝合之后的最终区域（直接读 `-tracks.json`）：它落进了哪个区域、它自己进没进主轨（事件的 `main` 标）。
 
 目标 run = 框的 cy 在 `--band` 里、内容 ≥ `--min-chars` 字的 run（字幕带形状，**只用来打标签，不进修法**）。
 run 按产物 provenance 里记的参数重建（同一份 obs、同一组 build_runs 参数 = 同一批 run），
@@ -30,9 +30,8 @@ from flowocr.analyze import gamescript as GS  # noqa: E402
 from flowocr.artifacts import tracksio  # noqa: E402
 
 
-RUN_ARGS = ("min_conf", "iou", "sim", "gap_frames", "no_typewriter", "text_pick",
-            "tail_max", "vote_independent", "prefix_min", "typewriter_min_chars", "grow_h_ratio")
-"""`build_runs` 吃的那些参数。两臂只要这几个相同，run 下标就能对上（`--vs` 靠它）。"""
+RUN_ARGS = ("min_conf", *bt.RUN_ARGS)
+"""决定 run 的参数（`bt.make_runs` 读的，加上观测的置信度门）。两臂只要这几个相同，run 下标就能对上（`--vs` 靠它）。"""
 
 
 def cluster_kwargs(pa: dict) -> dict:
@@ -43,15 +42,15 @@ def cluster_kwargs(pa: dict) -> dict:
     `check_cluster_kwargs` 现在机械地拦这件事：`cluster_windowed` 以后再加旋钮，
     不在这里接上就跑不起来。
     `region_h_ratio` 是 2026-09-24 加的旋钮：更早的产物 provenance 里没有这个键，那时的行为就是 1.7（`REGION_H_RATIO`），
-    所以缺键时取它——这是"加旋钮之前的值"，不是函数默认值。"""
+    所以缺键时取它——这是"加旋钮之前的值"，不是函数默认值。`region_assign`（2026-12 加）同理：缺键 = 加旋钮之前的并查集 `uf`。"""
     return {"mutual_x": pa["mutual_x"], "time_gate": pa["region_time_gate"],
-            "h_ratio": pa.get("region_h_ratio", bt.REGION_H_RATIO)}
+            "h_ratio": pa.get("region_h_ratio", bt.REGION_H_RATIO), "assign": pa.get("region_assign", "uf")}
 
 
 def check_cluster_kwargs() -> None:
     want = {n for n, p in inspect.signature(bt.cluster_windowed).parameters.items()
             if p.default is not inspect.Parameter.empty}
-    got = set(cluster_kwargs({"mutual_x": None, "region_time_gate": None, "region_h_ratio": None}))
+    got = set(cluster_kwargs({"mutual_x": None, "region_time_gate": None, "region_h_ratio": None, "region_assign": None}))
     if got != want:
         raise SystemExit(f"探针没把 cluster_windowed 的旋钮接全：缺 {sorted(want - got)}、"
                          f"多 {sorted(got - want)}（见 cluster_kwargs 的来历）")
@@ -79,25 +78,19 @@ def main() -> int:
     obs = [o for o in (json.loads(x) for x in lines[1:] if x.strip()) if o["conf"] >= pa["min_conf"]]
     W, H = doc["size"]
     frame_us = int(round(1e6 / meta["sample_fps"]))
-    runs = bt.build_runs(obs, frame_us, pa["iou"], pa["sim"], pa["gap_frames"],
-                         grow_typewriter=not pa["no_typewriter"], text_pick=pa["text_pick"],
-                         tail_max=pa["tail_max"], vote_independent=pa["vote_independent"],
-                         prefix_min=pa["prefix_min"],
-                         # 这两个旋钮是后加的：旧产物 provenance 里没有，取加旋钮之前的行为
-                         typewriter_min_chars=pa.get("typewriter_min_chars", bt.TYPEWRITER_MIN_CHARS),
-                         grow_h_ratio=pa.get("grow_h_ratio", 1.4))    # 1.4 = 加旋钮之前的行为（默认 09-24 起是 1.7）
+    runs = bt.make_runs(obs, W, H, frame_us, pa)    # 旧产物 provenance 里没有的参数取加它之前的行为（`bt.RUN_ARGS_BEFORE`）
     _, win_regions = bt.cluster_windowed(runs, W, H, int(pa["window_sec"] * 1e6),
                                          **cluster_kwargs(pa))
     win_of = {i: wi for wi, w in enumerate(win_regions) for i in w["runs"]}
 
     def placement(d: dict):
-        """这份产物里，每条 run 落进了哪个事件；在不在主轨按事件判（`tracksio.in_main`：区域整块并进来，或事件带 `band_merged`）。"""
-        mr = tracksio.main_regions(d)
+        """这份产物里，每条 run 落进了哪个事件；在不在主轨按事件判（`tracksio.in_main`：事件带 `main` 标）。"""
         k1 = {(e["t_start"], e["text"], tuple(e["box"])): e for e in d["events"]}
         k2 = {(e["t_start"], e["text"]): e for e in d["events"]}
-        return mr, k1, k2
+        return k1, k2
 
-    main_regions, by_key, by_key2 = placement(doc)
+    by_key, by_key2 = placement(doc)
+    seed = (tracksio.main_track(doc) or {}).get("seed")
     reg = {r["index"]: r for r in doc["regions"]}
     lo, hi = a.band
 
@@ -120,18 +113,18 @@ def main() -> int:
     rows = Counter()
     eaters = Counter()
     for i in target:
-        where = ("对不回" if final[i] is None else "主轨内" if tracksio.in_main(final[i], main_regions) else "主轨外")
+        where = ("对不回" if final[i] is None else "主轨内" if tracksio.in_main(final[i]) else "主轨外")
         rows[(where, "窗区域干净" if dirty(win_of[i]) == 0 else "窗区域混了带外 run")] += 1
         if where == "主轨外":
             eaters[final[i]["region"]] += 1
-    print(f"主轨区域 {sorted(main_regions)}\n目标 run 按（最终落点 × 它所在的窗区域干不干净）：")
+    print(f"主轨的种子区域 {seed}\n目标 run 按（最终落点 × 它所在的窗区域干不干净）：")
     for (w, c), v in sorted(rows.items()):
         print(f"  {w:<6} {c:<16} {v:>6}")
-    out = [dirty(win_of[i]) for i in target if final[i] is not None and not tracksio.in_main(final[i], main_regions)]
+    out = [dirty(win_of[i]) for i in target if final[i] is not None and not tracksio.in_main(final[i])]
     if out:
         print(f"  主轨外的那些，所在窗区域里带外 run 占比：中位 {st.median(out):.2f}，"
               f"干净（=0）的 {sum(1 for x in out if x == 0)}/{len(out)}")
-        print("  混了带外 run = 在**窗内并查集**那一层就连到了别的东西上；干净却在主轨外 = **缝合 / 并带**那一层")
+        print("  混了带外 run = 在**窗内并查集**那一层就连到了别的东西上；干净却在主轨外 = 跨窗缝合定的种子 / 主带，或主轨挑选（主带几何、像台词的门、面板）")
     print("主轨外吃掉目标 run 最多的区域：")
     for ri, v in eaters.most_common(6):
         f = reg[ri]["features"]
@@ -144,14 +137,14 @@ def main() -> int:
         differ = {k: (oa.get(k), pa.get(k)) for k in RUN_ARGS if oa.get(k) != pa.get(k)}   # 后加的键旧产物没有：取 get，缺键和有键算不同（保守）
         if differ:
             raise SystemExit(f"两臂的 build_runs 参数不同，run 下标对不上，不能逐 run 比：{differ}")
-        omr, ok1, ok2 = placement(other)
+        ok1, ok2 = placement(other)
 
-        def where_of(i, mr, k1, k2):
+        def where_of(i, k1, k2):
             e = k1.get((runs[i].t_start, runs[i].text, tuple(runs[i].box)),
                        k2.get((runs[i].t_start, runs[i].text)))
-            return "对不回" if e is None else "主轨内" if tracksio.in_main(e, mr) else "主轨外"
+            return "对不回" if e is None else "主轨内" if tracksio.in_main(e) else "主轨外"
 
-        move = Counter((where_of(i, omr, ok1, ok2), where_of(i, main_regions, by_key, by_key2))
+        move = Counter((where_of(i, ok1, ok2), where_of(i, by_key, by_key2))
                        for i in target)
         print(f"\n逐 run 对账（{Path(a.vs).name} -> {Path(a.tracks).name}，{len(target)} 条目标 run）："
               "\n  **这才是'救回了多少'**——两臂各自的分类总数相减不是它（两边的目标集合一样，落点各自算）")

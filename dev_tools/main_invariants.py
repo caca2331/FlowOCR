@@ -1,14 +1,11 @@
-"""主轨成员的不变量：逐份 tracks 核 `main.regions`、`band_merged` 和主轨 cue 对得上。
+"""主轨的不变量：逐份 tracks 核主轨契约（`flowocr-tracks/2`），打出各项计数。
 
-下游按事件判在不在主轨（`tracksio.in_main`：区域在 `main.regions` 里，或事件带 `band_merged`）。这要求产物满足：
+下游按事件判在不在主轨（`tracksio.in_main`：事件带 `main` 标）。契约在 `tracksio.validate_main`，`load` 每次都核：
+`main` 标 ⇔ 在主轨 cue 的 `events` 里；`main_doubt` ⇒ `main` 且有 `main_why`；有 `main_why` ⇔ `main_doubt` 或 `near_main` 组；
+`near_main` 组的事件没有 `main`、`g-near_main` 轨装的正是它们；有主轨时恰有一条 `kind=main`、`id=main`，`seed`、`band` 齐；
+`regions[].panel` 只在非种子区域上。这里另核契约之外、建轨的写法保证的一条：`near_main` 里没有带框位 UI 标、注音标的事件。
 
-* 打了 `band_merged` 却不在 `main.regions` 里的事件，只出现在 `--main-band-unit window` 的产物里（默认 `region` 臂必须为 0：
-  按事件判和按区域判等价）；
-* 只并了一部分进主轨的区域不列进 `main.regions`；
-* 这些区域里打了标的事件都在主轨 cue 里，进了主轨 cue 的事件都打了标；
-* `tracksio.validate` 通过。
-
-改建轨的并带、主轨或 `band_merged` 的写法之后，在一批现成产物上跑一遍；任何一份违反就退出码 1。
+改建轨的主轨挑选、主轨或分组的写法之后，在一批现成产物上跑一遍；任何一份违反就退出码 1。
 
 用法：python dev_tools/main_invariants.py <tracks.json 或 glob> [...]
 """
@@ -23,24 +20,16 @@ from flowocr.artifacts import tracksio  # noqa: E402
 
 
 def check(doc: dict) -> dict:
-    """返回各项计数；`bad` 是违反的项名。"""
+    """返回各项计数；`bad` 是违反的项名（`tracksio.validate` 不过的直接抛 `SchemaError`）。"""
     tracksio.validate(doc)
-    regs = tracksio.main_regions(doc)
-    mt = tracksio.main_track(doc)
-    flagged = lambda e: "band_merged" in (e.get("flags") or [])   # noqa: E731
-    bm = [e for e in doc["events"] if flagged(e)]
-    outside = [e for e in bm if e["region"] not in regs]
-    in_cue = {i for c in (mt["cues"] if mt else []) for i in c["events"]}
-    part = {e["region"] for e in outside}
-    n = {"band_merged": len(bm), "outside_regions": len(outside), "partial_regions": len(part),
-         "partial_also_listed": len(part & regs),
-         "flagged_not_in_cue": sum(e["id"] not in in_cue for e in outside),
-         "in_cue_unflagged": sum(e["region"] in part and e["id"] in in_cue and not flagged(e) for e in doc["events"])}
-    unit = (doc["provenance"].get("args") or {}).get("main_band_unit", "region")
-    bad = [k for k in ("partial_also_listed", "flagged_not_in_cue", "in_cue_unflagged") if n[k]]
-    if unit != "window" and n["outside_regions"]:
-        bad.append("outside_regions")
-    return {"unit": unit, **n, "bad": bad}
+    evs = doc["events"]
+    fl = [set(e.get("flags") or ()) for e in evs]
+    near = [e for e in evs if e.get("group") == "near_main"]
+    n = {"main": sum("main" in f for f in fl), "main_doubt": sum("main_doubt" in f for f in fl), "near_main": len(near),
+         "panel": sum(bool(r.get("panel")) for r in doc["regions"]),
+         "near_flagged": sum(bool({"ui_footprint", "ruby"} & set(e.get("flags") or ())) for e in near)}
+    bad = [k for k in ("near_flagged",) if n[k]]
+    return {**n, "bad": bad}
 
 
 def main(argv: list[str]) -> int:
@@ -55,11 +44,15 @@ def main(argv: list[str]) -> int:
             n_bad += 1
             continue
         for p in paths:
-            r = check(tracksio.load(p))
+            try:
+                r = check(tracksio.load(p))
+            except tracksio.SchemaError as e:
+                n_bad += 1
+                print(f"违反契约  {p}：{e}")
+                continue
             n_bad += bool(r["bad"])
-            print(f"{'违反 ' + ','.join(r['bad']) if r['bad'] else 'ok'}  {p}（{r['unit']}）：band_merged {r['band_merged']}，"
-                  f"不在 regions 里的 {r['outside_regions']}（部分并入的区域 {r['partial_regions']}，其中也列在 regions 里 {r['partial_also_listed']}）；"
-                  f"打了标却不在主轨 cue 里 {r['flagged_not_in_cue']}；部分并入区域里进了主轨 cue 却没打标 {r['in_cue_unflagged']}")
+            print(f"{'违反 ' + ','.join(r['bad']) if r['bad'] else 'ok'}  {p}：main {r['main']}，"
+                  f"main_doubt {r['main_doubt']}，near_main {r['near_main']}（其中带框位 UI / 注音标 {r['near_flagged']}），面板区域 {r['panel']}")
     return 1 if n_bad else 0
 
 

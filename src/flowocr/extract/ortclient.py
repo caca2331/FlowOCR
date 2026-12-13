@@ -320,7 +320,7 @@ class OrtClient:
           `overhead_sec` 还扣掉服务端前处理；新增的 `server_session_sec` / `server_output_sec` 是其中的子项，不能重复相加。
           session 子项包括获取/构建及计数锁等待，output 子项只计服务端写共享内存；都不是独立 CUDA 核函数时间。
           `server_admit_sec` 也是其中的子项：服务端准入（`ort_server.Admit`，多组共享服务时按激活大小封顶）挡着这个客户端的请求等了多久；
-          `server_admit_max_ms` 是单次最长的一等——准入没有先来后到，大请求被别组的小请求一直挤着时看它。
+          `server_admit_max_ms` 是单次最长的一等（准入先来后到，排在几个请求后面就等几次推理）。
           走 TRT 池子时 `server_session_sec` 还含等空闲 TRT session 的时间；`trt_oop` / `trt_err` 是这个模型退回 CUDA EP 的次数
           （超 profile / 运行中报错，服务端累计，`trt_err_first` 是第一次的错）。
         ⚠ **共享服务下 `built` / `evicted` / `build_sec` 是跨客户端的全局累计值**

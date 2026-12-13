@@ -11,9 +11,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-RUN_FIELDS = ("t_us", "box", "text", "conf", "reused")
-"""`build_tracks.build_runs`（连同它调的 `rejoin_split_lines` / `estimate_shift`）读的字段（`reused` 只在为真时出现，缺了就是假）。
+RUN_FIELDS = ("t_us", "box", "text", "conf", "reused", "probe")
+"""`build_tracks.build_runs`（连同它调的 `rejoin_split_lines` / `estimate_shift`）读的字段（`reused` 和 `probe` 只在为真时出现，缺了就是假；`probe` 是阶段 1 按旧框补读的行，只当续接证据）。
 那边多读一个键要加在这里，不然投影把它丢掉、`.get` 静默拿到 None——守卫从源码扫这几个函数读的键，必须是它的子集。"""
+
+
+def is_probe(o: dict) -> bool:
+    """阶段 1 按旧框补读的行（`run_ocr2 --reuse-probe`）：不是 det 框出来的读数，只给建轨的事后续接当"字还在"的证据。
+    **读 obs 当读数用的地方都要跳过它**（匹配器取 OCR 原文、疑似漏字幕判断器搜读数、回抠的读数点）；建 run 的输入由 `build_runs` 自己分开。"""
+    return bool(o.get("probe"))
 
 
 def read_obs(path: str | Path, min_conf: float = 0.0,

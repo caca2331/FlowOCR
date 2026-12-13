@@ -17,20 +17,21 @@
 取样按 `FPS`、在每行头尾各 `EDGE_SKIP` 秒之外取；剩下的不到一个采样间隔（很短的行）就取中点那一帧（`window_of`）。
 一个样本都没取到的底板（在视频结尾之后的、`window` 模式下窗口外的）保留原来的近黑底板。
 底板的颜色只取决于视频和底板几何，和译文无关；颜色在 Lab 里算（OpenCV 8 位 Lab 换成真 Lab），ΔE 用欧氏距离。
-依据和代价见 docs/architecture/defaults.md 的底板取色一节。
+依据和代价见 docs/architecture/defaults-log.md 的底板取色一节。
 """
 from __future__ import annotations
 
-import json
 import queue
 import re
 import subprocess
+import sys
 import threading
 from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
 
+from flowocr.timeaxis import duration, origin, rebase
 from flowocr.typeset import assfile
 
 VERSION = "h3"
@@ -153,59 +154,109 @@ def lab_to_hex(lab: np.ndarray) -> str:
 
 # ---- 取样 ----
 
-def frames(video: str, s: float, e: float, w: int, h: int, hw: bool = False, quiet: bool = False):
-    """[s, e) 里按 `FPS` 解码、缩到 `w`×`h`，逐帧给 (时刻, BGR)（后台预读 `PREFETCH` 帧）。`-seek_timestamp`：`-ss` 按文件里的时间戳算。
-    `hw`：走 NVDEC（`HWACCEL`）；`quiet`：ffmpeg 的报错不打出来（试解用）。"""
-    vf = f"fps={FPS},scale_cuda={w}:{h},hwdownload,format=nv12,format=yuv420p" if hw else f"fps={FPS},scale={w}:{h}"
-    p = subprocess.Popen(["ffmpeg", "-v", "error", *(["-hwaccel", HWACCEL, "-hwaccel_output_format", HWACCEL] if hw else []),
-                          "-seek_timestamp", "1", "-ss", "%.3f" % s, "-t", "%.3f" % (e - s), "-i", video,
-                          "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL if quiet else None)
-    n = w * h * 3
-    q: queue.Queue = queue.Queue(PREFETCH)
+SEEK_BACK = 2.0
+"""seek 落到起点之后时往前退的起步秒数（按 1 / `FPS` 的整格退，每次加倍，最多退到 0：取样时刻仍在 s 的网格上）。"""
+SHOWINFO = re.compile(r"\] n:\s*(\d+) pts:\s*(-?\d+) pts_time:\s*(-?[\d.e+-]+)")
+FFMPEG_ERR = ("[error]", "[fatal]", "[panic]")
 
-    def read():
-        while len(buf := p.stdout.read(n)) == n:
-            q.put(buf)
-        q.put(None)
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    k = 0
-    try:
-        while (buf := q.get()) is not None:
-            yield s + k / FPS, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
-            k += 1
-    finally:
-        if reader.is_alive():                             # 调用方没读完就走（报错）：停掉 ffmpeg，读线程跟着结束
-            p.kill()
-            while reader.is_alive():
+
+class _Decode:
+    """一趟 ffmpeg：从相对秒 `p` 起解到 `e`，按 `FPS` 抽帧、缩放，stdout 出 BGR、stderr 的 showinfo 出每帧的输出时间戳。
+    两路各一个后台线程读（stdout 预读 `PREFETCH` 帧）；`next()` 给 (输出的整数 pts，单位 1/`FPS` 秒、0 是相对秒 `q`；帧字节)，读完给 None。
+    `-copyts` + `rebase`：时间戳自己减，不让 ffmpeg 平移——mpegts 只解视频、从文件头解时 ffmpeg 按视频流的起点平移
+    （不是容器的 start_time，带音轨的片子上差出音轨早起步的那 21 ms）。`q` 可以早于 `p`（往前退到 0 时网格仍锚在 s 上）。
+    `-fps_mode passthrough`：不然 muxer 那层按恒定帧率补帧（seek 落晚时从 0 补到第一帧），stdout 的帧和 showinfo 的行就对不上了。"""
+
+    def __init__(self, video: str, p: float, q: float, e: float, w: int, h: int, hw: bool, quiet: bool):
+        vf = (rebase(origin(video), q) + ","
+              + (f"fps={FPS},scale_cuda={w}:{h},hwdownload,format=nv12,format=yuv420p" if hw else f"fps={FPS},scale={w}:{h}") + ",showinfo")
+        self.n = w * h * 3
+        self.proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-loglevel", "level+info",
+                                      *(["-hwaccel", HWACCEL, "-hwaccel_output_format", HWACCEL] if hw else []),
+                                      "-copyts", "-ss", "%.3f" % p, "-t", "%.3f" % (e - p), "-i", video,
+                                      "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.frames: queue.Queue = queue.Queue(PREFETCH)
+        self.pts: queue.Queue = queue.Queue()
+        self.threads = [threading.Thread(target=self._out, daemon=True), threading.Thread(target=self._err, args=(quiet,), daemon=True)]
+        for th in self.threads:
+            th.start()
+
+    def _out(self):
+        while len(buf := self.proc.stdout.read(self.n)) == self.n:
+            self.frames.put(buf)
+        self.frames.put(None)
+
+    def _err(self, quiet: bool):
+        for raw in self.proc.stderr:
+            line = raw.decode("utf-8", "replace").rstrip()
+            if m := SHOWINFO.search(line):
+                self.pts.put((int(m.group(2)), float(m.group(3))))
+            elif not quiet and any(x in line for x in FFMPEG_ERR):
+                print(line, file=sys.stderr, flush=True)
+        self.pts.put(None)
+
+    def next(self):
+        buf = self.frames.get()
+        if buf is None:
+            return None
+        got = self.pts.get()
+        if got is None or abs(got[0] / FPS - got[1]) > 1e-3:     # 输出的时间基必须是 1/FPS：时刻按整数 pts 算，和网格逐位一致
+            raise RuntimeError(f"底板取色读不出帧的时间戳（showinfo 给的是 {got}）")
+        return got[0], buf
+
+    def close(self) -> int:
+        """停掉还在跑的 ffmpeg（调用方没读完就走），等读线程结束；返回退出码。"""
+        if any(th.is_alive() for th in self.threads):
+            self.proc.kill()
+            while self.threads[0].is_alive():
                 try:
-                    q.get(timeout=0.1)
+                    self.frames.get(timeout=0.1)
                 except queue.Empty:
                     pass
-    if p.wait() != 0 or k < (e - s) * FPS * 0.9 - 1:      # 帧数允许差一帧左右的取整
-        raise RuntimeError(f"底板取色的解码只得到 {k} 帧（应约 {(e - s) * FPS:.0f}）：{video} {s:.3f}-{e:.3f}")
+        for th in self.threads:
+            th.join()
+        return self.proc.wait()
 
 
-def duration(video: str) -> float:
-    """视频画面的时长（秒）。先看视频流（音轨比画面长时容器时长会算上音轨尾巴）：流的 duration，mkv 不记它就看流标签
-    DURATION（`时:分:秒`）；都没有用容器的，再没有当成无限长。起点不为 0 的片子各容器口径不一（mkv 记的是结束时刻），没验。"""
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=duration:stream_tags=DURATION:format=duration", "-of", "json", video],
-                         capture_output=True, text=True).stdout
-    try:
-        info = json.loads(out)
-    except ValueError:
-        return float("inf")
-    st = (info.get("streams") or [{}])[0]
-    tag = (st.get("tags") or {}).get("DURATION", "").split(":")
-    for dur in (lambda: st["duration"], lambda: sum(float(x) * 60 ** i for i, x in enumerate(reversed(tag))),
-                lambda: info["format"]["duration"]):
+def frames(video: str, s: float, e: float, w: int, h: int, hw: bool = False, quiet: bool = False):
+    """[s, e) 里按 `FPS` 解码、缩到 `w`×`h`，逐帧给 (时刻, BGR)（后台预读 `PREFETCH` 帧）。
+    `hw`：走 NVDEC（`HWACCEL`）；`quiet`：ffmpeg 的报错不打出来（试解用）。
+
+    时刻是**相对秒**：减过容器的 `format.start_time`（S），和阶段 1 的 `t_us`、阶段 5 烧录、播放器同一把尺。
+    `-ss` 给相对秒（ffmpeg 自己加上 S；不带 `-seek_timestamp`，带了按文件里的绝对时间戳算，起点不为 0 的片子整体错 S），
+    时间戳带 `-copyts` 自己减（见 `_Decode`）。帧的时刻取自 showinfo 报的输出时间戳（整数 pts，1/`FPS` 秒一格），不按交出的帧数推。
+    seek 落到 s 之后（mpegts 这类没有索引的容器会落到 s 之后的下一个关键帧，实测晚 0.7–2 s；片尾最后一个关键帧之后的 s 一帧都解不出）时：
+    从 `SEEK_BACK` 秒前重解（每次加倍，最多从 0 起），s 之前的帧不交出。时刻一律写成 s + 格数 / `FPS`（格数从 s 数起）：
+    写成"重解起点 + pts / FPS"会差出 1e-16 级的浮点误差，`\\t` 的毫秒取整就跟着跳一格。"""
+    lead = 0                                              # 重解的网格原点在 s 之前几格
+    while True:
+        q = float("%.3f" % (s - lead / FPS))              # 网格原点（毫秒取整，同 `-ss` 的写法）；往前退到 0 之前时 seek 从 0 起
+        p = max(0.0, q)
+        dec = _Decode(video, p, q, e, w, h, hw, quiet)
         try:
-            return float(dur())
-        except (KeyError, TypeError, ValueError):
-            continue
-    return float("inf")
+            first = dec.next()
+        except BaseException:
+            dec.close()
+            raise
+        if first is not None and first[0] <= lead or p == 0:
+            break
+        dec.close()                                       # s 那一格之前没有帧（或一帧都没有）：seek 落晚了，往前退
+        lead = max(round(SEEK_BACK * FPS), 2 * lead)
+    k = 0
+    try:
+        got = first
+        while got is not None:
+            pts, buf = got
+            t = s + (pts - lead) / FPS
+            if lead <= pts and t < e - 1e-6:               # seek 落晚时 `-t` 从落点算、会多解出 e 及之后的帧：不交出（正常 seek 时也解不到 e 那一格）
+                yield t, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+                k += 1
+            got = dec.next()
+    finally:
+        code = dec.close()
+    if code != 0 or k < (e - s) * FPS * 0.9 - 1:          # 帧数允许差一帧左右的取整
+        raise RuntimeError(f"底板取色的解码只得到 {k} 帧（应约 {(e - s) * FPS:.0f}）：{video} {s:.3f}-{e:.3f}")
 
 
 def hw_works(video: str, s: float, w: int, h: int) -> bool:

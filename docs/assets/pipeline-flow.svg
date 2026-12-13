@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 210" width="1120" height="210" role="img" aria-label="FlowOCR 五阶段工作流：视频提取 OCR、建轨与原文匹配、导出 SRT 或字幕稿、特效排版、烧进视频">
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1.5; }
+      .card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .card-hl { fill: #f0f9ff; stroke: #38bdf8; stroke-width: 1.8; }
+      .step { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; font-size: 12px; font-weight: 700; fill: #0284c7; }
+      .title { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .desc { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; font-size: 12.5px; fill: #475569; }
+      .cmd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: #334155; }
+      .pill { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1; }
+      .pill-text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; font-size: 11.5px; fill: #334155; }
+      .arrow { stroke: #94a3b8; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+    <marker id="ah" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M1,1 L7,4 L1,7" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect x="4" y="4" width="1112" height="202" rx="14" class="bg"/>
+
+  <!-- Stage 1 -->
+  <rect x="24" y="24" width="186" height="122" rx="10" class="card"/>
+  <text x="40" y="48" class="step">第 1 步 · 提取</text>
+  <text x="40" y="72" class="title">读出画面文字</text>
+  <text x="40" y="96" class="desc">逐帧检测与识别文字</text>
+  <text x="40" y="114" class="desc">回抠精确起止时间</text>
+  <text x="40" y="135" class="cmd">flowocr-ocr</text>
+  <rect x="42" y="158" width="150" height="28" rx="14" class="pill"/>
+  <text x="117" y="176" text-anchor="middle" class="pill-text">识别记录 *.jsonl</text>
+
+  <line x1="210" y1="85" x2="238" y2="85" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- Stage 2 -->
+  <rect x="244" y="24" width="194" height="122" rx="10" class="card"/>
+  <text x="260" y="48" class="step">第 2 步 · 建轨 / 匹配</text>
+  <text x="260" y="72" class="title">分轨 &amp; 对上原文</text>
+  <text x="260" y="96" class="desc">按位置聚成字幕/名牌/UI</text>
+  <text x="260" y="114" class="desc">可选：对齐游戏剧本译文</text>
+  <text x="260" y="135" class="cmd">flowocr-tracks / match</text>
+  <rect x="262" y="158" width="158" height="28" rx="14" class="pill"/>
+  <text x="341" y="176" text-anchor="middle" class="pill-text">轨道 / 匹配 *.json</text>
+
+  <line x1="438" y1="85" x2="466" y2="85" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- Stage 3 -->
+  <rect x="472" y="24" width="194" height="122" rx="10" class="card-hl"/>
+  <text x="488" y="48" class="step">第 3 步 · 输出（人工编辑层）</text>
+  <text x="488" y="72" class="title">导出 SRT 或字幕稿</text>
+  <text x="488" y="96" class="desc">直接拿纯文本 SRT，或</text>
+  <text x="488" y="114" class="desc">在 Aegisub 里改译文/时间</text>
+  <text x="488" y="135" class="cmd">flowocr-render</text>
+  <rect x="490" y="158" width="158" height="28" rx="14" class="pill"/>
+  <text x="569" y="176" text-anchor="middle" class="pill-text">*.srt / *.script.ass</text>
+
+  <line x1="666" y1="85" x2="694" y2="85" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- Stage 4 -->
+  <rect x="700" y="24" width="186" height="122" rx="10" class="card"/>
+  <text x="716" y="48" class="step">第 4 步 · 排版特效</text>
+  <text x="716" y="72" class="title">生成原位叠加 ASS</text>
+  <text x="716" y="96" class="desc">自动适配字号、底板</text>
+  <text x="716" y="114" class="desc">还原打字机、竖排与动效</text>
+  <text x="716" y="135" class="cmd">flowocr-typeset</text>
+  <rect x="718" y="158" width="150" height="28" rx="14" class="pill"/>
+  <text x="793" y="176" text-anchor="middle" class="pill-text">叠加字幕 *.ass</text>
+
+  <line x1="886" y1="85" x2="914" y2="85" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- Stage 5 -->
+  <rect x="920" y="24" width="176" height="122" rx="10" class="card"/>
+  <text x="936" y="48" class="step">第 5 步 · 烧录（可选）</text>
+  <text x="936" y="72" class="title">烧进成品视频</text>
+  <text x="936" y="96" class="desc">默认压底板，或加</text>
+  <text x="936" y="114" class="desc">--inpaint 先抹掉原文</text>
+  <text x="936" y="135" class="cmd">flowocr-burn</text>
+  <rect x="936" y="158" width="144" height="28" rx="14" class="pill"/>
+  <text x="1008" y="176" text-anchor="middle" class="pill-text">成品视频 *.mp4</text>
+</svg>

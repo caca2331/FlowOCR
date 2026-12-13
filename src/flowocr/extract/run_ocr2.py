@@ -63,12 +63,14 @@ from flowocr.extract import (  # noqa: E402
 )
 from flowocr.extract.framegrid import DELTA_US, SampleClock, Window  # noqa: E402    采样的时间桶、窗口
 from flowocr.extract.fast_det import FastDet  # noqa: E402
+from flowocr.extract import finedet  # noqa: E402    --small-text：原分辨率切块补检（smalltext 计划）
 from flowocr.extract.recpool import RecPool  # noqa: E402    组批第二步：rec 的异步消费者（--rec-async）
 
 
 STAGE: dict = defaultdict(float)
 """主线程各段的墙钟（秒），写进 `_meta.stage_sec`：wait_frames = 等取帧那一层交帧（解码跟不上时涨的就是它）、det、
 decide（复用判据 + 灰度）、rec（裁剪 + 识别）、commit（建行 / 回补 / 落盘，含等在线回抠的证据）。
+det 含 `--small-text` 的细检（单算的秒数在 `_meta.small_text.sec`，`--timeline` 里是嵌在 det 里的 `det_fine` 区间）。
 2026-09-17 加：融合多付的 +30% 猜了三轮（CPU / 帧环 / GIL）都不对，该直接量。"""
 
 
@@ -833,6 +835,7 @@ def base_meta(args, config: dict, vp: VideoProbe, aux_clock) -> dict:
             **({"aux_clock": aux_clock.as_list()} if aux_clock is not None else {}),
             "cell_tol_us": DELTA_US,
             "quality": ocr_args.quality_of(args),
+            "small_text": {"mode": args.small_text},     # 不是 off 时跑完换成 FineDet 的账（finedet.FineDet.meta）
             **({"ocr_lang_probe": lang_probe(args)} if getattr(args, "ocr_lang", "zh") == "auto" else {}),
             # 头一行只是占位，跑完会连同 pts 区间一起重写（见文末的 `clock.meta()`）。
             # **`t_us` 是解码器给的真实 PTS，不是 `idx / src_fps`**——为什么、
@@ -869,6 +872,17 @@ def apply_region_crop(args, grp, fast_det, meta: dict, W: int, H: int):
     meta["region_crop"] = list(bb)
     print(f"[范围] det 只看外接矩形 {bb}（--region-crop）", flush=True)
     return regions.CroppedDet(fast_det, bb)
+
+
+def make_fine(args, fast_det, vp: "VideoProbe"):
+    """`--small-text`：不是 off 时把粗检包成 `FineDet`（off 时返回 None、路径和加旋钮之前一模一样）。
+    ⚠ 在 GPU 试推理之后、`apply_region_crop` 之前调：试推理那一帧不进切块缓存；裁剪包在外层（`CroppedDet(FineDet(FastDet))`），
+    细检拿到的就是裁好的图。"""
+    if args.small_text == finedet.OFF:
+        return None
+    fine = finedet.FineDet(fast_det, args.small_text, batch=args.det_batch, interval_sec=vp.clock.interval_us / 1e6)
+    print(f"[小字] --small-text {args.small_text}：原分辨率切块补检（门槛版本 {finedet.SMALL_TEXT_REV}）", flush=True)
+    return fine
 
 
 def record_devices(args, meta: dict, device: str, fallback, fast_det, det_cli, ort_cli) -> None:
@@ -1012,14 +1026,21 @@ def setup_edge(args, v2, meta: dict, grp, vp: VideoProbe, aux_clock):
 def settle_hwaccel(args, hw_probe, hw_pool, meta: dict) -> None:
     """**硬解开不开得了，先试解几格**（同 `--workers` 的老规矩：开不了就退回去、打印原因、meta 记生效值）。
     NVDEC 在有前摇的 av1 上少交付 1~3 帧（`gi-s2` 连 pts 0.000 都不交付）；进了默认就不能让这类素材整段跑不了。
-    判据：试解窗口里硬解和软解交出的 pts 列表逐个比（`framesource.hwaccel_blocker`）。
-    试解在起动时就在后台跑了（`hw_probe`，和建模型并行），这里取结论；开不了就把 `args.hwaccel` 置空。"""
+    判据：两路试解都正常结束、硬解和软解交出的 pts 列表逐个相同（`framesource.hwaccel_blocker`）。
+    试解在起动时就在后台跑了（`hw_probe`，和建模型并行），这里取结论；开不了就把 `args.hwaccel` 置空、原因记 `_meta.hwaccel_blocked`；
+    撞上 NVDEC 解码面超限、减线程重试过了的，选中的线程数放进 `args.hw_threads`（取帧层的每个硬解 ffmpeg 都带它），记 `_meta.hwaccel_retry`。"""
+    args.hw_threads = None
     if args.hwaccel:
-        why = hw_probe.result()
+        v = hw_probe.result()
         hw_pool.shutdown()
-        if why:
-            print(f"[硬解] --hwaccel {args.hwaccel} 在这段素材上开不了，退回软解：{why}", flush=True)
+        if v.blocked:
+            print(f"[硬解] --hwaccel {args.hwaccel} 在这段素材上开不了，退回软解：{v.blocked}", flush=True)
+            meta["hwaccel_blocked"] = v.blocked
             args.hwaccel = ""
+        elif v.threads is not None:
+            print(f"[硬解] 解码面超限，减到 -threads:v {v.threads} 重试过了：{v.retry}", flush=True)
+            meta["hwaccel_retry"] = {"threads": v.threads, "why": v.retry}
+            args.hw_threads = v.threads
     meta["hwaccel_effective"] = args.hwaccel or ""
     if os.environ.get(HW_RETRY_ENV):
         meta["hwaccel_fallback"] = os.environ[HW_RETRY_ENV]     # 硬解跑到一半交付不对、整段改软解重跑的原因
@@ -1029,7 +1050,7 @@ def open_source(args, dec, edge, meta: dict, vp: VideoProbe, aux_clock):
     """取帧层：`--decode-shards` 的只解码子进程（硬解开得了才分片），或 framesource 的一路解码；辅助流跟着接到回抠上。
     返回 `(source, dec)`——不分片时 `dec` 已关、是 None。"""
     source_kw = dict(stream=vp.stream, window=vp.window, width=vp.W, height=vp.H,
-                     prefetch=args.prefetch, pix=args.pipe_pix, hwaccel=args.hwaccel or None)
+                     prefetch=args.prefetch, pix=args.pipe_pix, hwaccel=args.hwaccel or None, hw_threads=args.hw_threads)
     lanes = None
     if dec is not None:
         # 硬解开得了才分片（试解不过 / 没 GPU 就走一路软解：owner 要每个操作都有能跑的 CPU 版，不求调度一样）
@@ -1071,6 +1092,7 @@ class Counts:
     tiny: int = 0           # 太小送不进 rec 的框：既不是复用也不是识别
     lost: int = 0           # 后端少返回的框（报警，实测恒 0）
     settled: int = 0        # 窗口路径结算过的帧（收尾自检：必须等于 frames）
+    probe: int = 0          # 按旧框补读送进 rec 的裁剪（已含在 rec 里；`--reuse-probe`）
 
 
 def crop_hashes(c) -> dict:
@@ -1152,6 +1174,7 @@ class Loop:
         self.win: list[dict] = []               # `--rec-window`：已 stage1、等文本的帧（按帧序）
         self.win_q: list[tuple] = []            # 同步路径：排队的裁剪 (窗内第几帧, 框下标, 裁剪)
         self.win_ids: list[list[tuple]] = []    # 异步路径：逐帧的 [(请求号, 框下标)]（和 win 同下标）
+        self.held_probes: list[tuple] = []      # 异步路径：链文本还在途、先不发的补读 (那一帧的 win_ids 项, 读数下标, 链, 裁剪, 链当时的 last_seq)
         self.settle_lag: dict[int, int] = {}     # 异步路径：结算时它后面已判决几帧 -> 帧数（`_meta.rec_settle_lag`）
 
     def in_dense(self, b: list[int]) -> bool:
@@ -1247,7 +1270,37 @@ class Loop:
         self.n.rec += self.v2.commit_stage2(st_, texts, self.fh)
         self.n.settled += 1
         stage("commit", t_st)
+        self.resolve_probes()
         return True
+
+    def resolve_probes(self) -> None:
+        """异步路径，每结算一帧之后：先没发的补读里，链在补读那一刻之前的读都结算完了的（结算推进过它当时的 `last_seq`），
+        按那时的文本决定——够 `PROBE_MIN_CHARS` 个字就发、记进补读那一帧的请求（补读帧在 `last_seq` 之后、还没结算，
+        结算时等它回来），不够就丢（补读行留空文本，落盘时不写）。效果和"文本已知时不到 3 个字不补读"一样，只是把门挪到了
+        文本定下来的那一刻。不看 `text_pending`：链被跨空档接回后可能在补读帧之后又真读，那些读等不得。"""
+        if not self.held_probes:
+            return
+        head = self.win[0]["seq"] if self.win else None
+        held, send = [], []
+        for item in self.held_probes:
+            chain, last_seq = item[2], item[4]
+            if head is not None and head <= last_seq:
+                held.append(item)
+            elif reuse_v2.probe_wanted(chain):
+                send.append(item)
+            else:
+                self.v2.stats["probe_dropped"] += 1
+        self.held_probes = held
+        if send:
+            ids = self.pool.new_ids(len(send))
+            self.pool.submit([(r, item[3]) for r, item in zip(ids, send)])
+            for r, (entry, k, *_rest) in zip(ids, send):
+                # 补读帧在 last_seq 之后，结算刚推进过 last_seq，所以它一定还在 win 里
+                if not any(e is entry for e in self.win_ids):
+                    raise SystemExit("补读自检不过：补读帧先于链在补读前的读结算了")
+                entry.append((r, k))
+            self.n.probe += len(send)
+            self.n.rec += len(send)
 
     def drain(self, keep: int) -> None:
         """异步路径：把未结算的帧压到 `keep` 帧以内（阻塞）——主线程领先结算的上限（`--rec-window` − 1），
@@ -1301,6 +1354,7 @@ class Loop:
             polys, boxes, own_of = regions.take(polys, boxes, own_of, keep_idx)
 
         decided: list[tuple[int, str, float, int]] = []   # 沿用上一帧的
+        probe_boxes: list[tuple[list[int], float, object]] = []  # 按旧框补读的 (框, 原位像素相关, 链)（只在 v2 路径上有）；读数下标接在 boxes 之后
         todo: list[int] = []                             # 需要识别的
         corr_of: dict[int, float] = {}                   # 复用判据算过的框内相关系数（--record-corr 才写出）
         v2_assign: dict = {}
@@ -1329,6 +1383,9 @@ class Loop:
             tr0 = len(v2.trace) if v2.trace is not None else None     # 这一帧的轨迹从哪一条起（decide 每个框写一条）
             decided, todo, v2_assign = v2.decide(n.frames, gray_full, boxes,
                                                  pre=(pre[1] if pre is not None else None))
+            # 按旧框补读（`--reuse-probe`）：断了的链原位再读一次，给建轨的事后续接当"字还在"的证据
+            probe_boxes = [(list(c.box), cv, c) for c, cv in v2.probe_targets(n.frames, boxes, v2_assign)]
+            probe_boxes = [p for p in probe_boxes if not self.in_dense(p[0])]
             stage("decide", t_st)
         for i, b in enumerate(boxes):
             if v2 is not None:
@@ -1361,7 +1418,7 @@ class Loop:
         n_reused_here = len(decided)       # 此刻 decided 里只有沿用上一帧的
         # 只把**送进 rec 的裁剪**外扩，obs 里记的仍是原始 det 框——
         # 复用判据、聚类、几何统计全都不动，这样外扩是个单变量改动。
-        rec_crop = make_rec_crop(args, W, H, frame, boxes, gray)
+        rec_crop = make_rec_crop(args, W, H, frame, boxes + [p[0] for p in probe_boxes], gray)
         if own_of:
             # 绑到这一帧（同 make_rec_crop 的规矩：异步 / 窗口路径会晚一点才调它）
             rec_crop = (lambda i, _base=rec_crop, _f=frame, _b=boxes, _o=own_of:
@@ -1372,6 +1429,14 @@ class Loop:
         keep = [i for i, c in zip(todo_r, crops) if c.size and c.shape[0] > 3 and c.shape[1] > 3]
         crops = [c for c in crops if c.size and c.shape[0] > 3 and c.shape[1] > 3]
         n.tiny += len(todo_r) - len(keep)  # 太小送不进 rec 的：既不是复用也不是识别
+        # 补读的裁剪接在 det 框后面编号；不套自选范围的遮罩（`own_of` 按 det 框记）：补读行只当续接证据，
+        # 读进范围外的字只会让文字对不上 A、证据不成立
+        pk = [len(boxes) + j for j in range(len(probe_boxes))]
+        pcrops = [rec_crop(k) for k in pk]
+        ok_p = [(k, c) for k, c in zip(pk, pcrops) if c.size and c.shape[0] > 3 and c.shape[1] > 3]
+        probes = [(k, *probe_boxes[k - len(boxes)][:2]) for k, _ in ok_p]
+        pchain = {k: probe_boxes[k - len(boxes)][2] for k, _ in ok_p}
+        pcrops = [c for _, c in ok_p]
         if v2 is not None and tr0 is not None:
             for i, c in zip(keep, crops):     # 真读的裁剪指纹（`--trace`，量"同一张图重复读"有多少）
                 v2.trace[tr0 + i].update(t_us=t_us, **crop_hashes(c))
@@ -1380,13 +1445,22 @@ class Loop:
             # 判决里和文本无关的那一半（stage1）照常做完，等文本的那一半（stage2）留到窗口结算。
             # 裁剪是整帧的切片，而帧马上就要放掉——**必须拷**（异步那条还要给后台线程用）。
             if pool is not None:
-                ids = pool.new_ids(len(keep))
-                pool.submit([(r, c.copy()) for r, c in zip(ids, crops)])
-                self.win_ids.append(list(zip(ids, keep)))
+                # 链的文本还在途的补读先不发，等文本定了再决定（`resolve_probes`）：多半是 1–2 个字的链，读回来用不上
+                now_p = [(k, c) for k, c in ok_p if not pchain[k].text_pending]
+                keep_p, crops_p = keep + [k for k, _ in now_p], crops + [c for _, c in now_p]
+                ids = pool.new_ids(len(keep_p))
+                pool.submit([(r, c.copy()) for r, c in zip(ids, crops_p)])
+                entry = list(zip(ids, keep_p))
+                self.win_ids.append(entry)
+                self.held_probes += [(entry, k, pchain[k], c.copy(), pchain[k].last_seq) for k, c in ok_p if pchain[k].text_pending]
+                self.resolve_probes()          # 正常情况下这一刻还定不了（链在途的读在 last_seq 及之前、还没结算），保险起见当场判一次
+                n.probe += len(now_p)
             else:
-                for i, c in zip(keep, crops):
+                keep_p, crops_p = keep + [k for k, _ in ok_p], crops + pcrops
+                for i, c in zip(keep_p, crops_p):
                     self.win_q.append((len(self.win), i, c.copy()))
-            n.rec += len(crops)
+                n.probe += len(pcrops)
+            n.rec += len(crops_p)
             stage("rec", t_rec0)
             n.reused += n_reused_here
             t_st = time.perf_counter()
@@ -1394,7 +1468,7 @@ class Loop:
                 corr_of.update(v2.last_corr)
             st = v2.commit_stage1(n.frames, t_us, boxes, polys,
                                   decided + [(i, "", 0.0, 0) for i in keep], set(keep),
-                                  v2_assign, rec_crop, corr_of, args.record_corr)
+                                  v2_assign, rec_crop, corr_of, args.record_corr, probes)
             stage("commit", t_st)
             if tr0 is not None:
                 for d in st["deferred"]:     # 真读最后落在哪条链（`chain` 字段只是匹配到的候选；被拦下的跨空档链接会另起新链）
@@ -1408,7 +1482,10 @@ class Loop:
                 self.settle_window()
             self.progress_v2()
             return True
-        results, calls = self.run_rec(crops)    # 后端少返回时**不许错位**：缺的位置是 None
+        n.probe += len(pcrops)
+        results, calls = self.run_rec(crops + pcrops)    # 后端少返回时**不许错位**：缺的位置是 None
+        results, presults = results[:len(crops)], results[len(crops):]
+        probe_texts = {k: (r["rec_text"], float(r["rec_score"])) for (k, _, _), r in zip(probes, presults) if r is not None}
         n.rec_calls += calls
         stage("rec", t_rec0)
         # 长度对不上就别静默 zip——短的那一头会把框直接吞掉，输出里不留痕迹。
@@ -1424,7 +1501,7 @@ class Loop:
                 continue
             decided.append((i, r["rec_text"], float(r["rec_score"]), 0))
         read_set = set(keep)
-        n.rec += len(crops)
+        n.rec += len(crops) + len(pcrops)
         # 复用数按**真走了复用分支的框**算。原来是 len(boxes) - len(crops)，
         # 把"太小被过滤掉的框"也算成复用，reuse_rate 虚高。
         n.reused += n_reused_here
@@ -1434,7 +1511,7 @@ class Loop:
             if args.record_corr:
                 corr_of.update(v2.last_corr)   # v2 的相关系数在它自己那儿算（上面 corr_of 只有老路径会填）
             extra = v2.commit(n.frames, t_us, boxes, polys, decided, read_set, v2_assign,
-                              rec_crop, corr_of, args.record_corr, self.fh)
+                              rec_crop, corr_of, args.record_corr, self.fh, probes, probe_texts)
             stage("commit", t_st)
             n.rec += extra
             n.rec_calls += extra
@@ -1453,6 +1530,7 @@ class Loop:
                 "text": text, "conf": round(score, 4),
                 **({"reused": True} if reused else {}),
                 **({"corr": round(corr_of[i], 4)} if args.record_corr and i in corr_of else {}),
+                **({"det": src} if (src := getattr(polys[i], "DET", None)) else {}),   # 细检来的框（finedet.FinePoly）
             }, ensure_ascii=False) + "\n")
             n.boxes += 1
             cur.append((b, text, score, age))
@@ -1514,6 +1592,9 @@ class Loop:
             # 看不见"接错了"。这一条走的是主循环本身：stage1 过几帧，stage2 就得结算几帧。
             raise SystemExit(f"组批自检不过：stage1 了 {self.n.frames} 帧，stage2 只结算了 {self.n.settled} 帧"
                              f"——窗口没排空，或者结算那一路被绕过了")
+        if self.held_probes:
+            # 先没发的补读在链的在途读结算后就该定下来；全部结算之后还剩，就是有链的在途计数没归零
+            raise SystemExit(f"补读自检不过：全部结算之后还有 {len(self.held_probes)} 个补读没定下来发不发")
         if v2 is not None and v2.held:
             # 结束了、还有读在途的链等最后一次读结算完才丢缓存（`ReuseV2.held`）；全部结算之后还剩，就是有链的在途计数没归零
             raise SystemExit(f"回补缓存自检不过：全部结算之后还有 {len(v2.held)} 条结束的链握着缓存（在途计数没归零）")
@@ -1579,7 +1660,7 @@ def final_meta(args, meta: dict, loop: Loop, source, edge, clis: dict) -> None:
                  "sampled_frames": n.frames, "boxes": n.boxes,
                  "rec_calls": n.rec, "rec_predict_calls": n.rec_calls, "reused_boxes": n.reused,
                  "reuse_rate": round(n.reused / max(1, n.boxes), 4),
-                 "dropped_dense": n.dropped, "dropped_tiny": n.tiny, "lost_rec": n.lost,
+                 "dropped_dense": n.dropped, "dropped_tiny": n.tiny, "lost_rec": n.lost, "probe_reads": n.probe,
                  "wall_sec": round(wall, 2), "sec_per_frame": round(wall / max(n.frames, 1), 3),
                  "start_sec": args.start,
                  "end_sec": (args.end if args.end > 0 else
@@ -1709,7 +1790,8 @@ def main() -> int:
     # `--det-batch auto` 等设备定了才能定（`--device auto` 可能退回 CPU）；之后帧环容量、解码槽、det 流都读这个整数
     args.det_batch = meta["det_batch"] = det_batch(args, device)
     record_devices(args, meta, device, fallback, fast_det, det_cli, ort_cli)
-    fast_det = apply_region_crop(args, grp, fast_det, meta, W, H)
+    fine = make_fine(args, fast_det, vp)
+    fast_det = apply_region_crop(args, grp, fine or fast_det, meta, W, H)
     side_clis, pool = make_rec_pool(args, device, rec, ort_cli)
     v2 = make_reuse(args, rec, pool) if args.reuse_v2 else None
     dense = load_dense(args)
@@ -1748,6 +1830,8 @@ def main() -> int:
     tl.mark("boot", "loop_done")
     close_source(meta, source, dec)
     final_meta(args, meta, loop, source, edge, {"rec": ort_cli, "det": det_cli})
+    if fine is not None:
+        meta["small_text"] = fine.meta()
     if args.trace and v2 is not None and v2.trace is not None:
         write_trace(args.trace, v2, out_path, args, int(round(vp.clock.interval_us)))
     if args.timeline:

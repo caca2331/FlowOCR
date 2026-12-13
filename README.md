@@ -1,64 +1,142 @@
-# flowocr
+<div align="center">
 
-把视频里**出现过的所有文字**读出来——不只是底部字幕，还有对话框、名牌、画面上的标注——每条带起止时间（精确到一两帧），
-并按位置自动分成若干条"文字轨"（对白、字幕、界面、水印……）。产物是 SRT，或叠加在原画面上、每条字留在原位的 ASS 字幕，也能直接烧进视频（可以先把原文抹掉）。
+# FlowOCR
 
-## 用来做什么
+**把视频里出现过的所有文字都抓出来——起止时间精确到一两帧、按位置分轨，直接导出 SRT、原位叠加 ASS，或抹掉原文烧进成品视频。**
 
-- **画面文字翻译**：画面各处的文字都读出来、按位置分好轨；在字幕稿里把原文改成译文，叠加时每条译文留在它原来的位置上。
-- **字幕与原文对齐**：游戏、影视常常能找到原文剧本。把读到的字幕对上原文，拿到准确的文本和时间轴，用来做翻译字幕。
-  原神、崩坏：星穹铁道、绝区零有现成的提取工具，按它的说明自己打出文本包（见[相关项目](https://github.com/caca2331/FlowOCR#相关项目)）。
+[![PyPI](https://img.shields.io/pypi/v/flowocr?color=0284c7&label=PyPI)](https://pypi.org/project/flowocr/)
+[![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-2563eb)](https://github.com/caca2331/FlowOCR/blob/main/LICENSE)
+[![CI](https://github.com/caca2331/FlowOCR/actions/workflows/ci.yml/badge.svg)](https://github.com/caca2331/FlowOCR/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20(WSL2)-475569)](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/install.md)
 
-## 能读什么、在哪跑
+[快速上手](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/install.md) ·
+[使用手册](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/README.md) ·
+[图文示例](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/examples/README.md) ·
+[常见问题](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/faq.md) ·
+[更新日志](https://github.com/caca2331/FlowOCR/blob/main/CHANGELOG.md)
 
-- **文字**：识别模型是 PaddlePaddle 的 PP-OCRv6（官方称支持约 50 种语言）。实际验证过的是日文（几十小时实况录像和四款游戏的直播录像）与简体中文；
-  英文只做过零星试跑；日文竖排（综艺节目的竖排说明字）在 8 段片段上验证过；这类说明字多半不在主轨里，要用 `default_all` 预设（或 `--opt keep=all`）才导得出、画得出；叠加字幕里竖排的原文按译文选摆法：中日韩文的译文默认竖着画回原来那几列，其余（英文等）默认横着排成一块。
-- **系统**：Windows 10 / 11；Linux 只在 WSL2 的 Ubuntu 24.04 上验证过。有 NVIDIA 显卡时走显卡；没有也能跑，用 CPU，慢一到两个数量级。
-- 另要 [ffmpeg](https://ffmpeg.org/)（完整构建）。
+</div>
 
-## 快速开始
+<p align="center">
+  <img src="https://raw.githubusercontent.com/caca2331/FlowOCR/main/docs/assets/hero-compare.png" alt="FlowOCR 原画面与抹原文中文叠加对比" width="100%">
+</p>
 
-要先装 [uv](https://docs.astral.sh/uv/) 和完整版 [ffmpeg](https://ffmpeg.org/)；从源码装、参数和产物说明都在 [使用手册](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/README.md)。
-第一次运行会自动下载约 0.2 GB 模型（连不上 Hugging Face、或要离线用，见手册的[数据目录与模型](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/README.md#数据目录与模型)）；长视频先在第 1 步加 `--start 0 --end 60` 试一段。
+<details>
+<summary>查看动态效果（打字机逐字显出 + 抹原文中文叠加）</summary>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/caca2331/FlowOCR/main/docs/assets/hero-demo.gif" alt="FlowOCR 动态效果演示" width="880">
+</p>
+</details>
+
+---
+
+## 为什么用 FlowOCR
+
+普通视频硬字幕提取工具大多只盯底部一条字幕带，遇到游戏对话框、说话人名牌、画面里的路牌和提示框，或者逐字打出的打字机效果，位置和时间轴就很难处理干净。
+
+FlowOCR 按「全画面文字」来设计：
+
+- **不只读底部字幕**：对话、名牌、选项、提示横幅、路牌、竖排说明字都会抓出来，再按位置和时间自动聚成不同的文字轨，常驻 UI 和水印单独标出。
+- **时间精确到一两帧**：起止时间默认回抠到一两帧内（`--quality high` 精确到单帧），逐字打出的打字机效果和淡入淡出都能还原，不再卡在粗糙的采样格上。
+- **改稿交给 Aegisub**：中间会生成一份干净的字幕稿（`*.script.ass`）。你可以在 Aegisub 里改译文、调时间、删多余行，改完再跑第 4 步，按你的改动重新排版出特效。
+- **支持原文剧本对齐**：有现成原文和官方译文时，可以直接把 OCR 结果对上剧本（内置支持原神、崩坏：星穹铁道、绝区零文本包，以及 Naninovel 引擎剧本），省去大量校对。
+- **两种烧录方式**：可以直接压半透明底板快速烧录，也可以加 `--inpaint` 用本地 LaMa 模型先把原文抹干净，再叠上白字黑边译文。
+- **完全本地运行**：基于 ONNX Runtime 跑 PaddlePaddle PP-OCRv6（可选 TensorRT 加速），有 NVIDIA 显卡就走显卡，没有也能用 CPU 跑。
+
+## 工作流一览
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/caca2331/FlowOCR/main/docs/assets/pipeline-flow.svg" alt="FlowOCR 五阶段工作流" width="100%">
+</p>
+
+五个阶段相互独立，按需停在任意一步即可：只要纯文本字幕停在第 3 步；要翻画面各处的字、调样式或抹掉原文重烧，接着往后走第 4、5 步。
+
+## 快速上手
+
+### 1. 安装
+
+先装 [uv](https://docs.astral.sh/uv/) 和完整版 [ffmpeg](https://ffmpeg.org/)（8.0 或更新），装完重开终端：
 
 ```powershell
-uv tool install "flowocr[nvidia]"                   # 没有 NVIDIA 显卡用 "flowocr[cpu]"；驱动要 R580 或更新，不够时自动用 CPU
-uv tool update-shell                                # 第一次用 uv tool 时，然后重开终端
+winget install astral-sh.uv
+winget install Gyan.FFmpeg
 ```
 
-有原文剧本时，推荐**开启匹配器，使用默认配置，先做到第 3 步的字幕稿**；导入 [Aegisub](https://aegisub.org/) 并加载视频，检查文字、时间和位置，改好保存后再跑第 4 步出特效。
-下面以星穹铁道为例，画中文译文（来自文本包）；录像要用游戏的**日文**界面（按日文原文对，中文界面的录像对不上）。先按 [game-text-data](https://github.com/caca2331/game-text-data) 的说明准备文本包，
-放进数据目录的 `gametext\`：直接装的是 `%LOCALAPPDATA%\flowocr\gametext\`（没有就新建；`flowocr-paths` 打印数据目录在哪）。
+再安装 FlowOCR（有 NVIDIA 显卡选 `nvidia`，没有选 `cpu`）：
 
 ```powershell
-flowocr-ocr video.mp4 --out out\v\v.jsonl           # 第 1 步：读字
-flowocr-gamescript out\v\v.jsonl --out out\v\v-ref.json --game starrail                            # 从文本包圈出剧本
-flowocr-tracks out\v\v.jsonl --outdir out\v --tag v --matcher gametext --matcher-ctx game=starrail   # 第 2 步：建轨
-flowocr-match out\v\v-tracks.json --matcher gametext --ctx ref=out\v\v-ref.json --out out\v\v-matched.json   # 对上原文
-flowocr-render out\v\v-matched.json --preset script --opt lang=cn   # 第 3 步：只写字幕稿 v-cn-main.script.ass（lang=cn 中文译文，en 英文，不给是日文原文）
+uv tool install "flowocr[nvidia]"   # 无 N 卡改用 "flowocr[cpu]"
+uv tool update-shell                # 首次使用 uv tool 时运行，然后重开终端
 ```
 
-在 Aegisub 中检查并保存 `out\v\v-cn-main.script.ass`，然后用 `default` 预设出特效字幕：
+> Linux（WSL2 Ubuntu 24.04）、从源码安装、离线下载模型包的做法见[安装说明](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/install.md)。
+
+### 2. 跑通第一段视频
+
+拿一段视频的前 60 秒试跑（首次运行会自动下载约 0.2 GB 识别模型）：
 
 ```powershell
-flowocr-typeset out\v\v-cn-main.script.ass --preset default   # 第 4 步：写 v-cn-main.ass（成品要先抹原文时加 --opt plate=src）
-flowocr-burn out\v\v-cn-main.ass                              # 第 5 步（可选）：烧进视频，写 v-cn-main.mp4；--inpaint 先抹掉原文
+flowocr-ocr video.mp4 --out out\v\v.jsonl --start 0 --end 60
+flowocr-tracks out\v\v.jsonl --outdir out\v --tag v
+flowocr-render out\v\v-tracks.json
 ```
 
-原神 / 绝区零把 `starrail` 换成 `genshin` / `zzz`。没有剧本时省略剧本提取与匹配，用 `flowocr-tracks` 不带匹配参数建轨，再对 `v-tracks.json` 跑第 3 步：
-只翻主字幕用 `--preset script`（字幕稿为 `v-main.script.ass`）；画面各处的字都要翻用 `--preset default_all`，在字幕稿里自己把原文改成译文，见手册的[画面文字翻译](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/script.md#画面文字翻译)。
+跑完后在 `out\v\` 里会得到可编辑的字幕稿 `v-default.script.ass` 和带特效的叠加字幕 `v-default.ass`，用 [mpv](https://mpv.io/) 就能直接配原视频看效果：
+
+```powershell
+mpv video.mp4 --sub-file=out\v\v-default.ass
+```
+
+接下来按你的目标选路线（都在[三种常见用法](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/workflows.md)里）：
+
+- **只要一份 SRT 字幕** → `flowocr-render out\v\v-tracks.json --preset default_srt`
+- **把画面各处的文字翻译回原位** → 用 `--preset default_all` 出稿，在 Aegisub 里改译文，再跑 `flowocr-typeset` 和 `flowocr-burn`
+- **对上游戏原文与官方译文**（原神 / 星铁 / 绝区零 / Naninovel）→ 见[原文匹配指南](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/matching.md)
+
+<details>
+<summary>系统要求与支持范围</summary>
+
+| 项目 | 说明 |
+| --- | --- |
+| 操作系统 | Windows 10 / 11（64 位）；Linux 已在 WSL2 Ubuntu 24.04 验证（原生 Linux 未实测）；暂不支持 macOS |
+| 显卡（可选） | NVIDIA 显卡，驱动 R580 或更新（推理库带 RTX 20 / GTX 16 至 RTX 50 系列原生代码；目前仅在 RTX 5070 Ti 上实跑过，其他显卡或无卡机器欢迎反馈）。无 N 卡或驱动不够时自动退回 CPU |
+| 内存与显存 | 默认设置下显存峰值约 4–5 GB，内存约 3–5 GB（长片、4K、`--quality high` 更多，见[系统要求](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/install.md#系统要求)） |
+| 识别语言 | 默认模型支持简中、繁中、日文、英文及常见拉丁语系（实际验证过日文与简体中文，英文仅零星试跑，日文竖排在 8 段片段上验证过）；另可选韩、俄、泰语模型 |
+| 外部依赖 | 完整版 ffmpeg 8.0+（含 `ffprobe` 与 `showinfo` 滤镜）；改稿推荐 Aegisub，预览推荐 mpv |
+
+</details>
+
+## 文档与示例
+
+手册分成两级——**快速上手**只讲最短路径，不堆参数；**完整指南**展开所有开放功能与调优选项。仓库还自带自制演示样片（随本仓库许可发布），方便直接跟着跑。
+
+| 板块 | 入口 | 适合什么时候看 |
+| --- | --- | --- |
+| **第一级 · 快速上手** | [安装](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/install.md) · [第一次跑通](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/first-run.md) · [三种常见用法](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/quickstart/workflows.md) | 第一次接触，想用最少步骤跑出结果 |
+| **第二级 · 完整指南** | [输出与预设](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/outputs.md) · [改稿与排版](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/editing.md) · [原文匹配](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/matching.md) · [烧进视频](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/burn.md) · [调优与加速](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/tuning.md) · [自定义扩展](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/extensions.md) · [常见问题](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/faq.md) | 需要抹原文烧录、游戏文本包、竖排、TensorRT 加速、局部识别或排错时 |
+| **图文示例** | [RPG 全流程手把手教程](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/examples/rpg-walkthrough.md) · [全画面与竖排翻译](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/examples/screen-translation.md) · [本地示例文件](https://github.com/caca2331/FlowOCR/tree/main/examples) | 想先看实际效果图、或拿现成样片亲手跑一遍 |
+| **开发文档** | [开发指南](https://github.com/caca2331/FlowOCR/blob/main/docs/dev-guide/README.md) · [架构说明](https://github.com/caca2331/FlowOCR/blob/main/docs/architecture/README.md) · [文档地图](https://github.com/caca2331/FlowOCR/blob/main/docs/README.md) | 想了解内部原理、产物格式或二次开发时 |
 
 ## 相关项目
 
-- [game-text-data](https://github.com/caca2331/game-text-data)：从原神、崩坏：星穹铁道、绝区零的社区解包数据里提取对白文本（中日英对齐），
-  打成 flowocr 能直接读的文本包。它只公开提取代码，文本本身不分发——要用的话按它的说明自己打包。
+- **[game-text-data](https://github.com/caca2331/game-text-data)**：从原神、崩坏：星穹铁道、绝区零的社区解包数据中提取中日英对齐对白，打包成 FlowOCR 可直接读取的文本包（仅公开提取代码，文本本身不分发）。
+- **[Nonoka Sub X](https://github.com/Ricori/nonoka-sub-x)**：桌面 AI 字幕工作台（语音转写、LLM 翻译、画面文字识别与擦除、ASS 实时编辑），部分使用了 FlowOCR 的逻辑。
 
-## 问题与参与
+## 问题与反馈
 
-- 用起来有问题、或者在别的显卡 / 机器上跑出了结果，欢迎开 [issue](https://github.com/caca2331/FlowOCR/issues)。
-- Pull request 请以 `main` 为目标。开发环境、代码结构和验证方法见 [开发指南](https://github.com/caca2331/FlowOCR/blob/main/docs/dev-guide/README.md)，全部文档见 [文档地图](https://github.com/caca2331/FlowOCR/blob/main/docs/README.md)。
-- 版本变化见 [CHANGELOG](https://github.com/caca2331/FlowOCR/blob/main/CHANGELOG.md)。
+- 遇到报错、识别异常，或者在不同显卡 / 系统上跑出了结果，欢迎提交 [Issue](https://github.com/caca2331/FlowOCR/issues)。
+- 项目目前由维护者个人开发，暂不接受 Pull Request。
+
+## 致谢
+
+- 感谢 B 站 UP 主 [因果交流電灯-](https://space.bilibili.com/389007) 对本项目的推广。
 
 ## 许可
 
-GPL-3.0-or-later，全文见 [LICENSE](https://github.com/caca2331/FlowOCR/blob/main/LICENSE)。识别用的 PP-OCRv6 模型由 PaddlePaddle 以 Apache-2.0 发布，来源与我们的改动见 [LICENSES/](https://github.com/caca2331/FlowOCR/blob/main/LICENSES/PP-OCRv6-NOTICE.md)。可选的 TensorRT 后端由用户自己从 NVIDIA 下载、按 NVIDIA 的许可协议使用，flowocr 不分发它（[说明](https://github.com/caca2331/FlowOCR/blob/main/LICENSES/TensorRT-NOTICE.md)）。
+本项目按 [GPL-3.0-or-later](https://github.com/caca2331/FlowOCR/blob/main/LICENSE) 开源。第三方组件说明：
+
+- 识别与检测模型：PaddlePaddle PP-OCRv6（Apache-2.0），来源与改动见 [PP-OCRv6-NOTICE](https://github.com/caca2331/FlowOCR/blob/main/LICENSES/PP-OCRv6-NOTICE.md)。
+- 抹原文修补模型：big-lama ONNX（Apache-2.0），见 [LaMa-NOTICE](https://github.com/caca2331/FlowOCR/blob/main/LICENSES/LaMa-NOTICE.md)。
+- 可选加速后端：NVIDIA TensorRT，由用户自行按 NVIDIA 许可下载，FlowOCR 不分发，见 [TensorRT-NOTICE](https://github.com/caca2331/FlowOCR/blob/main/LICENSES/TensorRT-NOTICE.md)。
+- 随包字体：Barlow Condensed（SIL OFL 1.1），见 [BarlowCondensed-NOTICE](https://github.com/caca2331/FlowOCR/blob/main/LICENSES/BarlowCondensed-NOTICE.md)。

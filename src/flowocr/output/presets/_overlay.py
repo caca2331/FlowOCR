@@ -22,16 +22,17 @@ from flowocr.artifacts import matchedio
 from flowocr.output import script
 from flowocr.typeset import core
 
-PRESETS = {"default": ("main", "off", "default"), "default_all": ("all", "off", "default"), "dev": ("all", "on", "dev")}
-"""预设 → (保留范围, why, 阶段 4 的样子)。保留范围 `all` 在 tracks 上是 `keep=all`、在 matched 上是 `show=all`。"""
+PRESETS = {"default": ("main", "off", "default", "off"), "default_all": ("all", "off", "default", "on"), "dev": ("all", "on", "dev", "on")}
+"""预设 → (保留范围, why, 阶段 4 的样子, tw_half)。保留范围 `all` 在 tracks 上是 `keep=all`、在 matched 上是 `show=all`。
+`tw_half`（`script.needs_half`）只在画主轨外的字的两个预设里打开，用户给的不收：`default`（含 matched 默认可见组退回画的 OCR 原文）照旧。"""
 STAGE3 = ("keep", "show", "hide", "why", "lang", "layers", "tracks", "style", "ruby", "typewriter", "fade")
 STAGE4 = core.LOOK_OPTIONS
 
 
 def render(document: dict, output_dir, options: dict | None, preset: str) -> list[Path]:
     o = dict(options or {})
-    span, why, look = PRESETS[preset]
-    o3 = {"why": why, **{k: v for k, v in o.items() if k in STAGE3}}
+    span, why, look, half = PRESETS[preset]
+    o3 = {"why": why, **{k: v for k, v in o.items() if k in STAGE3}, "tw_half": half}
     if document.get("schema") == matchedio.SCHEMA:
         if span == "all":
             o3["show"] = ",".join(["all", *matchedio.names(o3.get("show"))])

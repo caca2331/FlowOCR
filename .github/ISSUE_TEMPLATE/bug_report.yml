@@ -1,0 +1,41 @@
+name: 问题反馈（Bug Report）
+description: 报告报错、识别异常、时间轴错误或烧录问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前建议先查一下 [常见问题与排错](https://github.com/caca2331/FlowOCR/blob/main/docs/manual/guide/faq.md)。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 简述你遇到的问题以及预期结果。
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 运行环境
+      description: 请填写系统、显卡/驱动、ffmpeg 与 FlowOCR 版本。
+      value: |
+        - 操作系统：（如 Windows 11 24H2 / WSL2 Ubuntu 24.04）
+        - 安装方式：（uv tool install / 源码安装，nvidia 还是 cpu）
+        - 显卡与驱动版本：（无 N 卡写 CPU）
+        - ffmpeg 版本：（运行 `ffmpeg -version` 第一行）
+        - FlowOCR 版本：
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现命令与日志
+      description: 贴上实际运行的命令和终端完整报错（可折叠长日志）。
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: 素材与截图（可选）
+      description: 如有画面截图、出错片段描述或字幕稿片段，请附在下面。

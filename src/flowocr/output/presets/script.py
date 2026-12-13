@@ -18,4 +18,6 @@ ACCEPTS = (tracksio.SCHEMA, matchedio.SCHEMA)
 
 
 def render(document: dict, output_dir, options: dict | None = None) -> list[Path]:
-    return [script.render_script(document, output_dir, options)[0]]
+    # `tw_half` 只由 `default_all` / `dev` 两个叠加预设打开（`presets._overlay.PRESETS`，defaults-log.md 1.86），这里用户给的不收
+    o = {k: v for k, v in (options or {}).items() if k != "tw_half"}
+    return [script.render_script(document, output_dir, o)[0]]

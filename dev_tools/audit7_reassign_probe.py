@@ -90,11 +90,9 @@ def redundancy(doc: dict, gap_us: int = 5_000_000) -> tuple[int, int]:
 
 
 def srt_cues(rel: str, doc: dict) -> int:
-    """主轨 **SRT** 的条数。⚠ 和 JSON 里 `cues` 的长度**不是一个数**：
-    剔完常驻 UI 变空的 cue 不写进 SRT（f5 上 5008 vs 4963）。文档引的是 SRT 那个。"""
-    from flowocr.artifacts import srtio
-    p = (ROOT / rel).parent / doc["provenance"]["main_srt"]
-    return srtio.count_cues(p) if p.exists() else -1
+    """主轨导出成 **SRT** 时的条数（`provenance.main_cues`）。⚠ 和 JSON 里 `cues` 的长度**不是一个数**：
+    剔完常驻 UI 变空的 cue 不导出（f5 上 5008 vs 4963）。文档引的是 SRT 那个。"""
+    return doc["provenance"].get("main_cues", -1)
 
 
 def script_lines(rel: str) -> set[str]:

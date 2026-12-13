@@ -37,6 +37,8 @@ def rows(p: str) -> dict:
             fh.seek(0)
         for ln in fh:
             o = json.loads(ln)
+            if o.get("probe"):  # 补读行（`probe`，gap-bridge）不是 det 框、只当续接证据：不进框 / 文本的对账
+                continue
             out[(o["t_us"], tuple(o["box"]))] = o
     return out
 

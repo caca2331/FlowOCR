@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 正式�
 from flowocr.artifacts import evalkit  # noqa: E402
 
 SIDES = ("base", "ours")
-LABEL = {"base": "望言+人手框+老算法", "ours": "flowocr 主轨（全自动）"}
+LABEL = {"base": "基线字幕（人手框+OCR+老算法）", "ours": "flowocr 主轨（全自动）"}
 
 
 def load(d: Path) -> dict[str, dict[str, dict]]:

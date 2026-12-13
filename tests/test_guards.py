@@ -7,7 +7,7 @@
 
 这里只测**机制会不会响**，不测具体数值：数值验证靠端到端 A/B（见 docs/）。
 
-守卫按领域分在 `tests/guards/` 下（extract / analyze / gametext / output / infra），共用的在 `_common.py`；
+守卫按领域分在 `tests/guards/` 下（extract / analyze / gametext / output / burn / infra，评测工具的尺在 fxeval），共用的在 `_common.py`；
 新守卫写成对应模块里的 `t_*` 函数就会被跑到（按模块、再按定义顺序），不用在这里登记。
 """
 from __future__ import annotations
@@ -17,10 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from guards import analyze, burn, extract, gametext, infra, output  # noqa: E402
+from guards import analyze, burn, extract, fxeval, gametext, infra, output, smalltext  # noqa: E402
 from guards._common import FAILED  # noqa: E402
 
-MODULES = (infra, extract, analyze, gametext, output, burn)
+MODULES = (infra, extract, smalltext, analyze, gametext, output, burn, fxeval)
 
 
 def main() -> int:

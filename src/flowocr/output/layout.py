@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import re
+import statistics
 
+from flowocr import placeholders
 from flowocr.artifacts import tracksio
 from flowocr.output import export
 
@@ -448,10 +450,19 @@ def same_size(boxes: list[tuple[int, int, list[float]]], sizes: list[int]) -> li
     return out
 
 
+def leaves_screen(path: list | None, W: int) -> bool:
+    """轨迹上有伸出画面的框（1b / 1c 写的整句虚框）。"""
+    return any(b[0] < 0 or b[2] > W for _, b in path or [])
+
+
 def axes_in_screen(rows: list[list[float]], text_w: list[float], align: str, common: bool, W: int,
-                   fixed: float | None = None) -> list[float]:
-    """锚轴，最宽那行放不进画面就把整组的轴往里推（左 / 右锚时译文比原文长会从一侧伸出去）。"""
+                   fixed: float | None = None, moving: bool = False) -> list[float]:
+    """锚轴，最宽那行放不进画面就把整组的轴往里推（左 / 右锚时译文比原文长会从一侧伸出去）。
+    `moving`（横滚，或轨迹伸出画面的在动条目，`leaves_screen`）不推：位置跟着轨迹走、出了画面的由画面边缘裁掉，
+    推了就和轨迹错开（比屏宽的横滚偏出近一个屏宽）。整条轨迹都在画面里的在动条目照旧推。"""
     axes = anchor_axis(rows, align, common, fixed)
+    if moving:
+        return axes
     spans = [text_span(a, w, align) for a, w in zip(axes, text_w)]
     lo, hi = min(s for s, _ in spans), max(z for _, z in spans)
     pad = EDGE_PAD
@@ -481,6 +492,39 @@ def stacked_axes(items: list[tuple[int, int, list[float]] | None], text_w: list[
     return axes
 
 
+HOLD = 0x100000
+"""占位标记暂时换成的私用区字（补充私用区 B，和 `script.HOLD` 的 A 区错开）：折行时整个标记当一个字。"""
+
+
+def split_held(p: str, fold) -> list[str]:
+    """占位的标记（`` [`编号:值] ``，`flowocr.placeholders`）换成一个私用区字再交给 `fold(段, 字宽)` 折行、折完换回：
+    标记被折行切开，阶段 4 先换值、后把行拼回段落，切开的标记认不出来，会原样画在画面上（外审 2026-12-10）。
+    `字宽(c)`：标记按值的字数算（阶段 4 换成值以后的长度），别的字 1。"""
+    held = [m for m in placeholders.MARK_RE.finditer(p)]
+    if not held:
+        return fold(p, lambda c: 1)
+    it = iter(range(len(held)))
+    q = placeholders.MARK_RE.sub(lambda m: chr(HOLD + next(it)), p)
+
+    def width(c: str) -> int:
+        return len(held[ord(c) - HOLD].group(2)) if HOLD <= ord(c) < HOLD + len(held) else 1
+    return ["".join(held[ord(c) - HOLD].group(0) if HOLD <= ord(c) < HOLD + len(held) else c for c in x) for x in fold(q, width)]
+
+
+def cut_rows(p: str, k: int, width=lambda c: 1) -> list[str]:
+    """中文这类不按空格断的段：每行至多 `k` 个字宽硬切（一个字比 `k` 宽就独占一行）。"""
+    out = [""]
+    n = 0
+    for c in p:
+        w = width(c)
+        if out[-1] and n + w > k:
+            out.append("")
+            n = 0
+        out[-1] += c
+        n += w
+    return out if p else []
+
+
 def block_layout(box: list[float], paras: list[str], row_h: int, font: str, widths: dict,
                  size: int | None = None, latin: bool = False) -> tuple[int, list[str]]:
     """长文本块：译文按段折行填进块里。字号从原文行高换算起，放不下就往小缩（`size` 给了就用它，只折行）；
@@ -493,7 +537,7 @@ def block_layout(box: list[float], paras: list[str], row_h: int, font: str, widt
         out = []
         for p, u in zip(paras, unit):
             k = max(1, int(bw / max(u * size, 1e-6)))
-            out += (words(p, k) if latin else [p[i:i + k] for i in range(0, len(p), k)]) + [""]
+            out += split_held(p, lambda q, w: words(q, k) if latin else cut_rows(q, k, w)) + [""]
         return out[:-1]
     if size is not None:
         return size, layout(size)
@@ -503,12 +547,48 @@ def block_layout(box: list[float], paras: list[str], row_h: int, font: str, widt
     return size, layout(size)
 
 
+def scroll_size(row: list[float], font: str, text: str | None = None, widths: dict | None = None) -> int:
+    """横滚的字号：`row` 是轨迹上的整句框（`script.path_rect`，比条带宽）。原文重画（给了 `text`）和普通条目一样按框高、框宽各给一个上限取小的，
+    宽按 `scroll_width` 分块量——叠加的字体和原文的宽高比不同，只按框高定时一整句宽出 20–50%，按进度比例滚时中段和原文错开；
+    译文只按框高（译文多长都照原文的字高画，滚的速度跟着变，D3）。"""
+    size = (row[3] - row[1]) * export.h_ratio(font)
+    w1 = scroll_width(font, text, widths) if text and widths else 0.0
+    return max(export.FIT_MIN_SIZE, int(min(size, (row[2] - row[0]) / w1) if w1 > 0 else size))
+
+
+def scroll_width(font: str, text: str, widths: dict) -> float:
+    """字号 1 时横滚一整行的墨迹宽：按 `chunks` 分块量、相加（墨迹画布 4096 px 宽，近百字的整行一次量会被截断）。"""
+    return sum(widths.get((font, c), 0.0) for c in chunks(text))
+
+
+def scroll_keys(lines: list[str]) -> list[str]:
+    """横滚的行要量的字宽（`scroll_width` 用的小块）。"""
+    return [c for ln in lines for c in chunks(ln)]
+
+
+def scroll_map(path: list, band: list[float], w: float):
+    """D3：画出来的字（译文，或字宽和原文不同的原文重画）按原文的进度比例滚。走在前面的那条边（往左滚是左沿、往右滚是右沿）离条带入口边
+    （往左滚是右边、往右滚是左边）的距离乘 k =（条带宽 + 译文宽）/（条带宽 + 原文宽）：原文刚进条带时进度 0、整句滑出时进度 1，
+    译文在每一刻和原文同进度——同一刻进、同一刻滑完，停顿、变速跟着原文。轨迹从条带中间开始（切片开头已在滚、D2 强切的后段、
+    开头的窗口没认到）也照这个进度画，不从首点起算。返回 原文框 ↦ 译文框（宽 `w`、高不变）。"""
+    w0 = statistics.median(b[2] - b[0] for _, b in path)
+    k = (band[2] - band[0] + w) / (band[2] - band[0] + w0)
+    left = path[-1][1][0] <= path[0][1][0]
+    e0 = band[2] if left else band[0]
+
+    def to(b):
+        e = e0 + k * ((b[0] if left else b[2]) - e0)
+        return [e, b[1], e + w, b[3]] if left else [e - w, b[1], e, b[3]]
+    return to
+
+
 def motion_segments(boxes: list | None, s: int, e: int) -> list[tuple[int, int, tuple, tuple]]:
     """在动的事件在 `[s, e]` 里**按轨迹逐段拆**，每段 = (起, 止, 起点框左上角, 止点框左上角)。
 
     一条从首点到末点的 `\\move` 会把中间过程抹平（先静止后上移的字被画成从头匀速滑、步进滚动被画成平滑滚动），
     所以同一位置的相邻两点是一段停顿，位置变了才是一段位移。轨迹段被 `[s, e]` 裁掉一半时端点**跟着插值**——
-    照搬原端点会把整段位移重播一遍。轨迹之外的尾巴停在最后一个位置。不动的（没有轨迹）返回一段、端点为 None。"""
+    照搬原端点会把整段位移重播一遍。轨迹之外的头尾停在第一个 / 最后一个位置：回抠把起点量到首个采样点之前（字在首票前就出现了），
+    那一截照样要画，不画的话叠加开头漏掉一截、原文裸露。不动的（没有轨迹）返回一段、端点为 None。"""
     if not boxes or len(boxes) < 2:
         return [(s, e, None, None)]
 
@@ -516,7 +596,10 @@ def motion_segments(boxes: list | None, s: int, e: int) -> list[tuple[int, int, 
         f = 0.0 if t1 <= t0 else (t - t0) / (t1 - t0)
         return (b0[0] + (b1[0] - b0[0]) * f, b0[1] + (b1[1] - b0[1]) * f)
 
+    first_t, first_b = boxes[0]
     out = []
+    if s < min(e, first_t):
+        out.append((s, min(e, first_t), (first_b[0], first_b[1]), (first_b[0], first_b[1])))
     for (t0, b0), (t1, b1) in zip(boxes, boxes[1:]):
         a, z = max(s, t0), min(e, t1)
         if z <= a:

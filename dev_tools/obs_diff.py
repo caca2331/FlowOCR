@@ -43,7 +43,8 @@ def load(path: str) -> tuple[dict, list[dict]]:
     meta = json.loads(lines[0]).get("_meta")
     if meta is None:
         raise SystemExit(f"{path} 第一行不是 _meta")
-    return meta, [json.loads(x) for x in lines[1:] if x.strip()]
+    rows = [json.loads(x) for x in lines[1:] if x.strip()]
+    return meta, [o for o in rows if not o.get("probe")]  # 补读行（`probe`，gap-bridge）不是 det 框、只当续接证据：不进框 / 文本的对账
 
 
 def iou(a: list[int], b: list[int]) -> float:

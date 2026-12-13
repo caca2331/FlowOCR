@@ -56,6 +56,10 @@
 /explore/inpaint-static/*
 !/explore/inpaint-static/*.py
 !/explore/inpaint-static/README.md
+!/explore/smalltext/
+/explore/smalltext/*
+!/explore/smalltext/*.py
+!/explore/smalltext/README.md
 # ↑ 修补器静止判据的离线测量：脚本和说明；读数在数据根 out/inpaint-static/
 !/explore/clean-plate/
 /explore/clean-plate/*
@@ -105,6 +109,22 @@ __pycache__/
 
 # 维护者的私有补充：追踪但发布时剥离（项目约定；全局 ignore 的 *.local.md 在这里放行）
 !/AGENTS.local.md
+# 仅跟踪本实验代码；下载源码、权重和环境不进 Git。
+!/explore/inpaint-mask/
+/explore/inpaint-mask/*
+!/explore/inpaint-mask/*.py
+!/explore/plate-leak/
+/explore/plate-leak/*
+!/explore/plate-leak/*.py
+!/explore/inpaint-models/
+/explore/inpaint-models/*
+!/explore/inpaint-models/*.py
+!/explore/inpaint-models/*.ps1
+!/explore/inpaint-models/*.toml
+!/explore/inpaint-models/README.md
+!/explore/mask-models/
+/explore/mask-models/*
+!/explore/mask-models/*.py
 !/explore/vertical-rec/
 /explore/vertical-rec/*
 !/explore/vertical-rec/*.py

@@ -69,11 +69,8 @@ def main() -> int:
     run([str(bin_dir / "flowocr-tracks"), str(obs), "--outdir", str(out), "--tag", "smoke"])
     run([str(bin_dir / "flowocr-render"), str(out / "smoke-tracks.json")])
 
-    from flowocr.artifacts import srtio, tracksio
-    main_srt = tracksio.load(out / "smoke-tracks.json")["provenance"]["main_srt"]
-    if not main_srt:
-        raise SystemExit("没有主轨")
-    got = [c.text(" ").strip() for c in srtio.read_srt(out / main_srt)]
+    from flowocr.artifacts import tracksio
+    got = [c.text(" ").strip() for c in tracksio.main_cues(tracksio.load(out / "smoke-tracks.json"), "smoke")]
     want = [t for t, _, _ in LINES]
     print("读到：", got)
     if got != want:

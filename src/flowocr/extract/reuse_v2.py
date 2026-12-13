@@ -28,6 +28,11 @@ import numpy as np
 
 _PUNCT = re.compile(r"[\W_]+")
 
+PROBE_MIN_CHARS = 3
+"""按旧框补读（`--reuse-probe`）只给文本至少这么多字（去掉标点、空白）的链：阶段 2 的事后续接只续 ≥ 3 个内容字的行
+（`build_tracks.PREFIX_MIN_CHARS`）。这里数的是正则的单词字符，长音、促音、符号也算，所以只会比内容字数多——
+不会漏掉阶段 2 要续的；不用 `evalkit.content_len` 是免得把 `textfold` 拉进 obs 的代码指纹。"""
+
 
 def same_text(a: str, b: str) -> bool:
     """回补里"文本变没变"的判据：**去掉标点和空白之后**比（2026-09-24，ocr-regions 计划末尾）。
@@ -151,6 +156,12 @@ class Chain:
         return self.inflight > 0
 
 
+def probe_wanted(c: Chain) -> bool:
+    """这条链（文本已定）值不值得按旧框补读：去掉标点空白后至少 `PROBE_MIN_CHARS` 个字。
+    阶段 2 不续更短的行，它们的补读读回来也用不上（quick 六段上占补读的六到八成）。"""
+    return len(_PUNCT.sub("", c.text)) >= PROBE_MIN_CHARS
+
+
 class ReuseV2:
     def __init__(self, args, corr_fn, estimate_shift_fn, rec_one):
         self.a = args
@@ -187,7 +198,8 @@ class ReuseV2:
                       "recover_reads": 0, "recover_events": 0, "recover_waits": 0, "held_peak": 0,
                       "cache_forced": 0, "cache_peak": 0,
                       "cache_overrun": 0, "edge_stale": 0, "flush_deferred": 0,
-                      "gate_digit": 0, "gate_unconfirmed": 0, "gate_dw": 0, "gate_pix": 0, "refresh": 0}
+                      "gate_digit": 0, "gate_unconfirmed": 0, "gate_dw": 0, "gate_pix": 0, "refresh": 0, "probe": 0, "probe_gated": 0,
+                      "probe_dropped": 0}
         # `decide` / `commit` 内部的分段计时（进 `_meta.reuse_v2_sec`）。**先量再挪**：
         # "把 decide / commit 挪出主线程"之前要知道里头到底是谁占时间——这个项目在"凭印象归因"上栽过两次
         # （docs/dev-guide/pitfalls.md「优化之前先 profile」）。`gate` 里就是逐框那次相关系数，是搬得动的那一块。
@@ -377,6 +389,34 @@ class ReuseV2:
             decided.append((i, chain.text, chain.conf, chain.age + 1))
         return decided, todo, assign
 
+    def probe_targets(self, seq: int, boxes: list[list[int]], assign: dict) -> list[tuple[Chain, float]]:
+        """按旧框补读（`--reuse-probe`）的链：这一帧没被任何框接上、断了不超过 N 个采样点、原位没有 det 框
+        （IoU ≥ `--reuse-link-iou`，那种是"框变了"，阶段 2 有残片 / 合并块当证据），也没被时间切点切过。
+        文本已知、去掉标点空白后不到 `PROBE_MIN_CHARS` 个字的链不补读（`probe_wanted`）：阶段 2 不续 1–2 个内容字的行。
+        文本还在途（`text_pending`，窗口模式）的也交出去，由调用方定：默认的异步池先不发，等结算推进过这条链当时的 `last_seq`、
+        补读之前的读都定了，再按同一道门决定发不发（`Loop.resolve_probes`；补读帧在 `last_seq` 之后、帧按序结算，所以一定赶得上）；
+        同步窗口照读（一窗一次分桶，没有中途再发的地方）。"""
+        n = self.a.reuse_probe
+        if not n:
+            return []
+        taken = {id(c) for c, _ in assign.values()}
+        out = []
+        for c in (*self.live, *self.ended):
+            if id(c) in taken or c.severed or not 0 < seq - c.last_seq <= n:
+                continue
+            if not c.text_pending and not probe_wanted(c):
+                continue
+            if any(iou(b, c.box) >= self.a.reuse_link_iou for b in boxes):
+                continue
+            ref = self.grays.get(c.last_seq)
+            cv = (self.corr(self._crop(self.grays[seq], c.box), self._crop(ref, c.box)) if ref is not None else -1.0)
+            if cv < self.a.reuse_probe_corr:
+                self.stats["probe_gated"] += 1
+                continue
+            out.append((c, cv))
+        self.stats["probe"] += len(out)
+        return out
+
     def sever(self, area) -> int:
         """自选范围的时间切点（`regions.cuts_us`）：框和 `area`（H×W bool，那一刻遮罩变了的像素）有交的链，
         活链和记着的已结束链都**不许再被接上**——下一帧同一位置按新链真读，旧链在 commit 里照常结束（结束事件照发）。
@@ -399,17 +439,20 @@ class ReuseV2:
     # stage2 = 要文本的那一半（回填行、回补、给 edge 事件定 changed/same、推落盘水位）。
     # **判据只有一份**：`commit` 就是 stage1 + 马上 stage2，窗口模式只是把 stage2 推迟到窗口结算。
     def commit(self, seq: int, t_us: int, boxes, polys, decided, read_set: set[int],
-               assign: dict, rec_crop, corr_of: dict, record_corr: bool, fh) -> int:
+               assign: dict, rec_crop, corr_of: dict, record_corr: bool, fh,
+               probes: list[tuple[int, list[int], float]] = (), probe_texts: dict | None = None) -> int:
         """decided 含沿用的和真读的（真读的 age=0）。read_set = 真送进 rec 且拿到结果的框。返回这一次收尾的回补读数（同步时就是这一帧的）。"""
         st = self.commit_stage1(seq, t_us, boxes, polys, decided, read_set, assign,
-                                rec_crop, corr_of, record_corr)
+                                rec_crop, corr_of, record_corr, probes)
         texts = {i: (text, score) for i, text, score, _age in decided if i in read_set}
+        texts.update(probe_texts or {})
         return self.commit_stage2(st, texts, fh)
 
     def commit_stage1(self, seq: int, t_us: int, boxes, polys, decided,
                       read_set: set[int], assign: dict, rec_crop, corr_of: dict,
-                      record_corr: bool) -> dict:
+                      record_corr: bool, probes: list[tuple[int, list[int], float]] = ()) -> dict:
         """不需要"读回来的文本"的那一半。返回一个 state，交给 `commit_stage2`。
+        `probes`：按旧框补读的 (读数的下标, 框, 原位像素相关)（`probe_targets`）；只建 `probe` 行、文本由 stage2 填，不碰链、不发回抠事件。
 
         真读的框在这里只建**行骨架**（`text` 先空着）、把链的 `box`/`age`/`last_seq` 推到这一帧，
         并把链标成 `text_pending`——窗口模式下接下来几帧的像素门会因此走**严格门**
@@ -437,6 +480,8 @@ class ReuseV2:
                     row["link"] = link
             if record_corr and i in corr_of:
                 row["corr"] = round(corr_of[i], 4)
+            if src := getattr(polys[i], "DET", None):     # 框的来源（细检来的是 finedet.FinePoly，写 "det": "fine"；普通框没有这个属性）
+                row["det"] = src
             rows.append(row)
             if reused:
                 # 跨空档接回旧链（gap1 / memory）：框消失过又出现，对回抠是一次**新出现**（build_tracks 在这里起新 run）
@@ -505,10 +550,15 @@ class ReuseV2:
                     ended_now.append((c.uid, c.last_row, c.box, c, c.last_us))
         self.ended = [c for c in self.ended if id(c) not in alive and seq - c.last_seq <= a.reuse_mem + 1]
         self.live = new_live
+        probe_rows = []
+        for k, b, cv in probes:
+            row = {"t_us": t_us, "box": list(b), "text": "", "conf": 0.0, "probe": True, "corr": round(cv, 4)}
+            rows.append(row)
+            probe_rows.append((k, row))
         self.buf[seq] = rows
         self.sec["rows"] += time.perf_counter() - t_r
         return {"seq": seq, "t_us": t_us, "rows": rows, "events": events,
-                "ended_now": ended_now, "deferred": deferred, "inherit": inherit}
+                "ended_now": ended_now, "deferred": deferred, "inherit": inherit, "probes": probe_rows}
 
     def commit_stage2(self, st: dict, texts: dict, fh) -> int:
         """要"读回来的文本"的那一半：回填行、回补、给 edge 事件定 kind、推落盘水位。返回这一次收尾的回补读数
@@ -523,6 +573,9 @@ class ReuseV2:
         t_r = time.perf_counter()
         for row, chain, ev in st["inherit"]:
             row["text"], row["conf"], ev[3] = chain.text, round(chain.conf, 4), chain.text
+        for k, row in st["probes"]:
+            text, score = texts.get(k, ("", 0.0))
+            row["text"], row["conf"] = text, round(score, 4)
         # **两遍**（2026-09-26）：先收齐这一帧所有要回补的链（各起一个 `RecoverTask`），再逐链收尾。
         # 链之间互不依赖（回补只改这条链自己的历史行，收尾只动这条链），所以和逐链做完全等价；
         # 同步时同一层的读并成一次发（`_run_tasks`）——原来每条链每层各发一次、几乎全是批 1（wuwa-s2 320 次调用读 323 个框）
@@ -711,6 +764,8 @@ class ReuseV2:
                 keys = keys[:n]
         for s in keys:
             for row in self.buf.pop(s):
+                if row.get("probe") and not row["text"]:       # 补读的裁剪太小 / 读空了：没有证据可给
+                    continue
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def _wait_edge(self, k: int) -> None:

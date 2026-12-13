@@ -1,0 +1,18 @@
+name: 功能建议（Feature Request）
+description: 提出新功能、新游戏/剧本格式支持或体验改进建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 你在做什么类型的视频或字幕工作？现有功能卡在哪里？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的效果
+      description: 希望 FlowOCR 增加或改进什么行为？如果有参考样例或截图欢迎补充。
+    validations:
+      required: true

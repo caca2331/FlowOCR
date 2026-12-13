@@ -50,7 +50,7 @@ from flowocr.output import script as S
 
 RULES = {"A1": "同位重叠", "A2": "起止超出成员", "A3": "起点晚于同句在屏", "B1": "起点被个别成员拉早", "B2": "显出速度离群",
          "B3": "停留时长离群"}
-OPTS = ("keep", "show", "hide", "lang", "tracks", "typewriter", "fade")
+OPTS = ("keep", "show", "hide", "lang", "tracks", "typewriter", "fade", "tw_half")
 """阶段 3 的选项里决定查哪些条目、按什么效果算时刻的那几个（`build_items`、`script.effect_modes`）；阶段 3 的提示按它拼出命令。"""
 
 A1_REFINED_FRAMES = 3
@@ -394,13 +394,13 @@ def _outliers(vals: list[tuple[tuple, int, float, S.Item, object]], ratio: float
 
 
 def rule_b2(items: list[S.Item], doc: dict, ctx: Context, skip: set[int] = frozenset(),
-            typewriter: bool = True, fade: bool = True) -> list[Suspect]:
+            typewriter: bool = True, fade: bool = True, half: bool = False) -> list[Suspect]:
     frame_us = S.native_frame_us(doc)
     vals = []
     for it in _lines(items):
         if id(it) in skip:
             continue
-        tw, _, _, rowt = S.item_effects(it, doc, frame_us, typewriter, fade)
+        tw, _, _, rowt = S.item_effects(it, doc, frame_us, typewriter, fade, half)
         if rowt is not None:
             for k, (a, b) in enumerate(rowt):
                 n = chars(it.row_events[k], doc["frame_us"], it.events)
@@ -417,14 +417,15 @@ def rule_b2(items: list[S.Item], doc: dict, ctx: Context, skip: set[int] = froze
             for x, med, it, (row, reveal) in _outliers(vals, B2_RATIO, both=True)]
 
 
-def rule_b3(items: list[S.Item], doc: dict, ctx: Context, typewriter: bool = True, fade: bool = True) -> list[Suspect]:
+def rule_b3(items: list[S.Item], doc: dict, ctx: Context, typewriter: bool = True, fade: bool = True,
+            half: bool = False) -> list[Suspect]:
     frame_us = S.native_frame_us(doc)
     vals = []
     for it in _lines(items):
         n = chars(it.events, doc["frame_us"])
         if n < B3_MIN_CHARS:
             continue
-        tw, fin, _, _ = S.item_effects(it, doc, frame_us, typewriter, fade)
+        tw, fin, _, _ = S.item_effects(it, doc, frame_us, typewriter, fade, half)
         dwell = it.end_us - (it.start_us + max(tw, fin))
         vals.append((_group(it), it.start_us, dwell / n, it, it.start_us + max(tw, fin)))
     out = []
@@ -436,12 +437,13 @@ def rule_b3(items: list[S.Item], doc: dict, ctx: Context, typewriter: bool = Tru
     return out
 
 
-def check(items: list[S.Item], doc: dict, typewriter: bool = True, fade: bool = True) -> list[Suspect]:
-    """全部规则，按时刻排。B2 跳过 A2 报了起点的条目（首字就是那个偏早的起点，必然显得慢）。"""
+def check(items: list[S.Item], doc: dict, typewriter: bool = True, fade: bool = True, half: bool = False) -> list[Suspect]:
+    """全部规则，按时刻排。B2 跳过 A2 报了起点的条目（首字就是那个偏早的起点，必然显得慢）。
+    `typewriter` / `fade` / `half` 同 `script.effect_modes`（阶段 3 那行提示把 `tw_half` 也照抄出来，复算的是同一组效果）。"""
     ctx = Context(doc)
     early = {id(it) for it in _lines(items) if min(e["t_start"] for e in members(it)) - it.start_us > SAMPLE_TOL * doc["frame_us"]}
     out = rule_a1(items, doc, ctx) + rule_a2(items, doc, ctx) + rule_a3(items, doc, ctx) + rule_b1(items, doc, ctx) + \
-        rule_b2(items, doc, ctx, early, typewriter, fade) + rule_b3(items, doc, ctx, typewriter, fade)
+        rule_b2(items, doc, ctx, early, typewriter, fade, half) + rule_b3(items, doc, ctx, typewriter, fade, half)
     return sorted(out, key=lambda s: (s.start_us, s.rule))
 
 
@@ -480,7 +482,7 @@ def report(sus: list[Suspect], hours: float, show: int = 30) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     from flowocr.output.render import load_doc
-    ap = argparse.ArgumentParser(description="列出阶段 3 字幕稿里起止时间疑似错的条目（只读产物）")
+    ap = argparse.ArgumentParser(prog="flowocr-timing-check", description="列出阶段 3 字幕稿里起止时间疑似错的条目（只读产物）")
     ap.add_argument("product", metavar="产物", help="阶段 2 的产物：*-tracks.json 或匹配产物")
     ap.add_argument("--opt", action="append", default=[], metavar="K=V", help=f"阶段 3 的选项（{' / '.join(OPTS)}），照阶段 3 那行提示给的抄")
     ap.add_argument("--show", type=int, default=30, help="终端最多列多少条（默认 30）")

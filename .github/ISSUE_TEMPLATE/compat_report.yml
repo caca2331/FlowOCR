@@ -1,0 +1,27 @@
+name: 设备与系统跑通反馈（Compatibility Report）
+description: 分享你在其他显卡、纯 CPU 或原生 Linux 机器上的实测结果
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢测试！FlowOCR 目前主要在 Windows + RTX 5070 Ti 与 WSL2 上实测过，非常欢迎补充其他硬件和系统的运行情况。
+  - type: textarea
+    id: hardware
+    attributes:
+      label: 硬件与系统信息
+      value: |
+        - 操作系统：
+        - CPU：
+        - 显卡与驱动版本：
+        - 安装方式：`flowocr[nvidia]` / `flowocr[cpu]`（是否安装了 TensorRT）
+        - ffmpeg 版本：
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 跑通情况与耗时参考
+      description: 跑了哪些阶段（OCR / 建轨 / 匹配 / 烧录 / --inpaint）？是否正常跑通？大概耗时与显存/内存占用如何？
+    validations:
+      required: true

@@ -13,12 +13,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowocr"
-version = "1.0.1"
+version = "1.1.0"
 description = "从视频里抽全部屏幕文字、带起止时间、按区域聚类，导出 SRT / ASS"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-license = "GPL-3.0-or-later"
-license-files = ["LICENSE", "LICENSES/*"]   # 本项目的 GPL 与第三方模型（PP-OCRv6、LaMa，Apache-2.0）的许可与改动说明，随 wheel / sdist 走
+license = "GPL-3.0-or-later AND OFL-1.1"
+license-files = ["LICENSE", "LICENSES/*"]   # 本项目的 GPL 与第三方模型（PP-OCRv6、LaMa，Apache-2.0）、随包字体（Barlow Condensed，OFL 1.1）的许可与改动说明，随 wheel / sdist 走
 authors = [{ name = "caca2331" }]
 keywords = ["ocr", "subtitle", "video", "srt", "ass", "onnxruntime"]
 classifiers = [
@@ -77,7 +77,9 @@ flowocr-tracks = "flowocr.analyze.build_tracks:main"
 flowocr-gamescript = "flowocr.analyze.gamescript:main"
 flowocr-match = "flowocr.analyze.match:main"        # 通用匹配入口（内置 / 用户匹配器同一条路）；scriptmatch 的 CLI 仍在，带评测报表
 flowocr-export = "flowocr.output.export:main"
+flowocr-gtdbundle = "flowocr.analyze.gtdbundle:main"   # 核对文本包、打印指纹
 flowocr-render = "flowocr.output.render:main"
+flowocr-timing-check = "flowocr.output.timing_check:main"   # 字幕稿里起止时间疑似错的条目
 flowocr-typeset = "flowocr.typeset.__main__:main"     # 阶段 4：字幕稿 -> 最终叠加 ASS
 flowocr-burn = "flowocr.burn.__main__:main"           # 阶段 5：叠加 ASS 烧进视频（底板 / inpainting）
 flowocr-paths = "flowocr.paths:main"
@@ -100,6 +102,8 @@ where = ["src"]
 "flowocr.analyze" = ["models/*.json", "layouts/*.json"]
 # TensorRT 后端启动自检的输入图（trt_engine.CHECK）
 "flowocr.extract" = ["trt_check.npz"]
+# 竖排列排成横排时默认的拉丁字体（export.FONTS_BUNDLED，SIL OFL 1.1，许可在 LICENSES/）
+"flowocr" = ["fonts/*.ttf"]
 
 [tool.uv]
 package = true

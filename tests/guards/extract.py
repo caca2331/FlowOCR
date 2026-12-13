@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib  # noqa: F401
 import inspect  # noqa: F401
+import json  # noqa: F401
 import subprocess  # noqa: F401
 import sys  # noqa: F401
 import tempfile  # noqa: F401
@@ -134,6 +135,92 @@ def t_edge_work_messages() -> None:
     check("实际工作产生 progress，证据先于 done，progress 不推进可落盘水位",
           valid and p.work_progress >= 3 and p.done_seq == 2 and p.error is None
           and set(p.rows[1][0]["edge"]) == {"on", "off"})
+
+
+def t_reuse_probe() -> None:
+    """按旧框补读（`ReuseV2.probe_targets` / `commit` 的 probes，gap-bridge 计划）：哪些断了的链补读、补读的文本落在补读行上。"""
+    print("reuse_probe（按旧框补读）")
+    import io
+    import types
+
+    import numpy as np
+
+    sys.modules.setdefault("cv2", types.ModuleType("cv2"))
+    from flowocr.extract import ocr_args
+    from flowocr.extract.reuse_v2 import ReuseV2
+
+    box = [10, 10, 110, 30]
+
+    def chain(text, *extra):
+        """seq 0 上一个框真读成 text，返回 (v, 相关系数的开关)。"""
+        st = {"corr": 1.0}
+        args = ocr_args.parse_args(["dummy.mp4", "--out", "x.jsonl", "--no-refine-fused", *extra])
+        v = ReuseV2(args, lambda a, b: st["corr"], lambda a, b: (0, 0), lambda c: (text, 0.99))
+        dec, todo, assign = v.decide(0, np.zeros((40, 200), np.uint8), [box])
+        v.commit(0, 0, [box], [[[10, 10], [110, 10], [110, 30], [10, 30]]], [(i, text, .99, 0) for i in todo],
+                 set(todo), assign, lambda i: np.zeros((10, 10, 3), np.uint8), {}, False, io.StringIO())
+        return v, st
+
+    def targets(v, seq, boxes=()):
+        dec, todo, assign = v.decide(seq, np.zeros((40, 200), np.uint8), list(boxes))
+        return v.probe_targets(seq, list(boxes), assign)
+
+    v, _ = chain("Return to Type")
+    check("链断了、原位没有 det 框、像素还像：补读", len(targets(v, 1)) == 1)
+    v, _ = chain("Return to Type")
+    check("原位有 det 框（IoU ≥ --reuse-link-iou）：不补读（框变了归残片 / 合并块）", targets(v, 1, [[10, 10, 60, 30]]) == [])
+    v, st = chain("Return to Type")
+    st["corr"] = 0.1
+    check("旧框处像素不像了（相关 < --reuse-probe-corr）：不补读", targets(v, 1) == [] and v.stats["probe_gated"] == 1)
+    v, _ = chain("94")
+    check("文本已知、不到 3 个字的链：不补读（阶段 2 不续 1–2 字的行）", targets(v, 1) == [])
+    v, _ = chain("Return to Type")
+    targets(v, 1), targets(v, 2)
+    check("断了超过 --reuse-probe 个采样点：不再补读", targets(v, 3) == [])
+    v, _ = chain("Return to Type", "--reuse-probe", "0")
+    check("--reuse-probe 0：一次都不补读", targets(v, 1) == [])
+    # 补读的读数（下标接在 det 框后面）落在补读行上，不落在 det 行上
+    v, _ = chain("Return to Type")
+    d2 = [[120, 10, 190, 30]]
+    dec, todo, assign = v.decide(1, np.zeros((40, 200), np.uint8), d2)
+    pt = v.probe_targets(1, d2, assign)
+    v.commit(1, 500_000, d2, [[[120, 10], [190, 10], [190, 30], [120, 30]]], [(i, "Ammo", .99, 0) for i in todo],
+             set(todo), assign, lambda i: np.zeros((10, 10, 3), np.uint8), {}, False, io.StringIO(),
+             [(1, list(pt[0][0].box), pt[0][1])], {1: ("Return to Type", 0.97)})
+    rows = v.buf[1]
+    check("补读行带 probe、文本是补读读回来的；det 行照旧",
+          [(r.get("probe", False), r["text"]) for r in rows] == [(False, "Ammo"), (True, "Return to Type")], rows)
+    # 窗口 / 异步池那两路：stage1 只建补读行的骨架，文本按同一个下标（接在 det 框后面）在 stage2 回填
+    v, _ = chain("Return to Type")
+    dec, todo, assign = v.decide(1, np.zeros((40, 200), np.uint8), d2)
+    pt = v.probe_targets(1, d2, assign)
+    st = v.commit_stage1(1, 500_000, d2, [[[120, 10], [190, 10], [190, 30], [120, 30]]], [(i, "", 0.0, 0) for i in todo],
+                         set(todo), assign, lambda i: np.zeros((10, 10, 3), np.uint8), {}, False,
+                         [(1, list(pt[0][0].box), pt[0][1])])
+    skeleton = [(r.get("probe", False), r["text"]) for r in v.buf[1]]
+    v.commit_stage2(st, {0: ("Ammo", .99), 1: ("Return to Type", .97)}, io.StringIO())
+    check("窗口模式：stage1 时补读行文本是空的，stage2 按下标回填，和同步那路落的一样",
+          skeleton == [(False, ""), (True, "")]
+          and [(r.get("probe", False), r["text"]) for r in v.buf[1]] == [(False, "Ammo"), (True, "Return to Type")],
+          (skeleton, v.buf[1]))
+    st = v.commit_stage1(2, 1_000_000, d2, [[[120, 10], [190, 10], [190, 30], [120, 30]]], [(0, "", 0.0, 0)],
+                         {0}, {}, lambda i: np.zeros((10, 10, 3), np.uint8), {}, False, [(1, list(pt[0][0].box), pt[0][1])])
+    v.commit_stage2(st, {0: ("Ammo", .99), 1: ("", 0.0)}, io.StringIO())
+    out = io.StringIO()
+    v.flush_all(out)
+    wrote = [json.loads(x) for x in out.getvalue().splitlines()]
+    check("落盘：补读读空的行不写，读到字的补读行和 det 行照写",
+          [(r.get("probe", False), r["text"], r["t_us"]) for r in wrote]
+          == [(False, "Return to Type", 0), (False, "Ammo", 500_000), (True, "Return to Type", 500_000),
+              (False, "Ammo", 1_000_000)], wrote)
+    # 文本还在途的链（窗口模式下首读还没回来）照样补读，不按"不到 3 个字"跳过：那时还不知道它多长
+    args = ocr_args.parse_args(["dummy.mp4", "--out", "x.jsonl", "--no-refine-fused"])
+    v = ReuseV2(args, lambda a, b: 1.0, lambda a, b: (0, 0), lambda c: ("94", 0.99))
+    dec, todo, assign = v.decide(0, np.zeros((40, 200), np.uint8), [box])
+    v.commit_stage1(0, 0, [box], [[[10, 10], [110, 10], [110, 30], [10, 30]]], [(i, "", 0.0, 0) for i in todo],
+                    set(todo), assign, lambda i: np.zeros((10, 10, 3), np.uint8), {}, False)
+    pending = [c.text_pending for c in v.live]
+    check("文本还在途的链（窗口模式）照样补读", pending == [True] and len(targets(v, 1)) == 1, (pending, v.stats))
 
 
 def t_reuse_v2() -> None:
@@ -403,12 +490,12 @@ def t_ocr_complete() -> None:
         check("不产物的参数只收这六个（输出去哪、打印多勤、精度档位名、只多写 corr 字段、帧环大小、另写一份因果轨迹）",
               ocr_args.NON_PRODUCT == {"out", "progress_every", "quality", "record_corr", "refine_ring", "timeline", "trace"},
               sorted(ocr_args.NON_PRODUCT))
-        # owner 2026-09-16：三个提速旋钮进默认（docs/architecture/defaults.md §4.0）。上面那几条臂因此改用 --rec-bucket 16
+        # owner 2026-09-16：三个提速旋钮进默认（docs/architecture/defaults-log.md §4.0）。上面那几条臂因此改用 --rec-bucket 16
         dflt = ocr_args.config_of([vid, "--out", "x"])
         # ⚠ `--workers` **2026-09-19 被 owner 改回 1**："默认 worker 改到 1，不容易出问题；
         #    确认显存时可传 3；等做完 worker 间的资源共享可以重新放宽要求。"
         #    3 个 worker 各开一套模型、显存按份数线性涨，而跑它的机器往往同时是日常用机（开发机 8 GB 配额）。
-        #    它**改产物**（切点之后差几行闪烁的 UI，defaults.md §4.0.2），所以在复用判据里，
+        #    它**改产物**（切点之后差几行闪烁的 UI，defaults-log.md §4.0.2），所以在复用判据里，
         #    翻默认 = **磁盘上所有现成 obs 的 config 都对不上、驱动会一律重建**。
         check("默认 rec_bucket 16 / det_batch auto / **workers 1**（rec_bucket owner 09-21 从 32 降到 16；workers 09-19 改回 1；det_batch 10-04 改按设备：GPU 4、CPU 1）",
               (dflt["rec_bucket"], dflt["det_batch"], dflt["workers"]) == (16, "auto", 1), dflt)
@@ -842,6 +929,85 @@ def t_audit_perf0925() -> None:
     check("ort_server.Admit：单个超上限的照放；在算的加上新来的超上限就等，放掉之后再进；`as` 拿到这次等了多久（秒）",
           _got[0] == 30 and _blocked and not _t.is_alive() and _got[-1] == 6
           and _waits[0] < 0.1 and _waits[-1] >= 0.25, (_got, _blocked, _waits))
+    # 先来后到（2026-12-06）：在算 6、大请求 6 在等时，装得下的小请求 2（6 + 2 ≤ 10）也排在它后面；
+    # 放掉之后大请求进、而且它还在算的时候小请求就能跟进——靠的是放行后那一下唤醒：
+    # 包一层 cv.wait 把次序钉死（大请求被唤醒后，等小请求复查完、回去等着了才出队），小请求只能被那一下叫醒，不靠线程调度碰运气。
+    _th = __import__("threading")
+    _ad = _ns_ad["Admit"](10)
+    _big_in, _big_go, _small_in = _th.Event(), _th.Event(), _th.Event()
+    _orig_wait, _n_small_waits = _ad.cv.wait, [0]
+
+    def _wait(timeout=None):
+        _who = _th.current_thread().name
+        if _who == "small":
+            _n_small_waits[0] += 1
+            return _orig_wait(timeout)
+        _r = _orig_wait(timeout)
+        if _who == "big":
+            _t0 = __import__("time").perf_counter()       # 小请求第 1 次等是在释放之前；第 2 次 = 复查完回去等了（谁先醒都一样）
+            while _n_small_waits[0] < 2 and __import__("time").perf_counter() - _t0 < 2:
+                _orig_wait(0.01)                        # 放开锁，让小请求复查（队首还是大请求）、回去等
+        return _r
+    _ad.cv.wait = _wait
+
+    def _big_fn():
+        with _ad(6):
+            _big_in.set()
+            _big_go.wait(2)
+
+    def _small_fn():
+        with _ad(2):
+            _small_in.set()
+    with _ad(6):
+        _big = _th.Thread(target=_big_fn, name="big", daemon=True)
+        _big.start()
+        for _ in range(200):                            # 等大请求进了等待队（旧代码没有队：等满 1 s 照样往下走，在插队那一步失败）
+            if getattr(_ad, "q", None):
+                break
+            __import__("time").sleep(0.005)
+        _small = _th.Thread(target=_small_fn, name="small", daemon=True)
+        _small.start()
+        _jumped = _small_in.wait(0.3)                   # 在算 6 + 2 ≤ 10，只看"装得下"就会插队
+    _big_entered = _big_in.wait(3)
+    _followed = _small_in.wait(1) and not _big_go.is_set()   # 大请求还占着 6 时小请求跟进
+    _big_go.set()
+    _big.join(2)
+    _small.join(2)
+    check("ort_server.Admit 先来后到：有人在等时装得下的新来者也排队、不插到前面；队首放行后唤醒下一个装得下的（大请求还在算时小请求就跟进）；队清空",
+          not _jumped and _big_entered and _followed and not getattr(_ad, "q", None) and _ad.used == 0,
+          (_jumped, _big_entered, _followed, getattr(_ad, "q", None), _ad.used))
+    # 等的时候被打断（异常）：出队并唤醒，后面装得下的不会永远等一个不会来的队首
+    _ad = _ns_ad["Admit"](10)
+    _orig_wait = _ad.cv.wait
+
+    def _wait(timeout=None):
+        if _th.current_thread().name == "victim":
+            raise RuntimeError("打断")
+        return _orig_wait(timeout)
+    _ad.cv.wait = _wait
+    _victim_err, _next_in = [], _th.Event()
+
+    def _victim_fn():
+        try:
+            with _ad(6):
+                pass
+        except RuntimeError as e:
+            _victim_err.append(e)
+
+    def _next_fn():
+        with _ad(2):
+            _next_in.set()
+    with _ad(6):
+        _v = _th.Thread(target=_victim_fn, name="victim", daemon=True)
+        _v.start()
+        _v.join(2)
+        _n = _th.Thread(target=_next_fn, daemon=True)
+        _n.start()
+        _next_ok = _next_in.wait(1)                     # 在算 6 + 2 ≤ 10、队里没人：立刻进
+    _n.join(2)
+    check("ort_server.Admit：等的时候被打断的请求出队，异常照抛；后面装得下的照常放行，队清空、令牌归零",
+          len(_victim_err) == 1 and _next_ok and not getattr(_ad, "q", None) and _ad.used == 0,
+          (_victim_err, _next_ok, getattr(_ad, "q", None), _ad.used))
     _infer = _src_srv[_src_srv.index("    def infer("):_src_srv.index("    if a.warm and a.per_shape:")]
     _warm = _src_srv[_src_srv.index("    def warm("):_src_srv.index("    def infer(")]
     check("ort_server：推理和预热都过准入（admits[name]）；推理把这次准入等了多久回给客户端（`admit_ms`）",
@@ -1423,8 +1589,8 @@ def t_edge_proc() -> None:
     check("--decode-shards：默认组合按请求生效；撞上 --workers > 1 / 回抠开着却没 --edge-proc **安静让路**（不进 why、原因记 decode_shards_off）",
           c1.decode_shards == 3 and u1 == [] and c2.decode_shards == 0 and u2 == [] and c3.decode_shards == 0
           and "--workers" in c2.decode_shards_off and "edge-proc" in c3.decode_shards_off, (u1, u2, u3))
-    check("--decode-shards 默认 2（2026-09-24：先 3，字节预算之后复测 2 路同读数、少一个上下文，defaults.md §1.18）",
-          oa.parse_args(["v.mp4", "--out", "a"]).decode_shards == 2)
+    check("--decode-shards 默认 1 = 不分片（2026-09-24 起默认 2 路，2026-12-10 owner 改回默认关，defaults-log.md §1.18）",
+          oa.parse_args(["v.mp4", "--out", "a"]).decode_shards == 1)
     _hw = [oa.config_of(["v.mp4", "--out", "a", "--decode-shards", n, "--decode-block", b]) for n, b in (("2", "10"), ("3", "20"))]
     check("decode_shards / decode_block 在 SCHEDULING：路数 / 块长不触发重建（全硬解逐字节相同）",
           {"decode_shards", "decode_block"} <= oa.SCHEDULING and oa.config_differs(*_hw) == [], oa.config_differs(*_hw))
@@ -1432,7 +1598,7 @@ def t_edge_proc() -> None:
     with contextlib.redirect_stdout(_io.StringIO()):
         _child = oa.parse_args(["v.mp4", "--out", "a", "--workers", "3", *opx.CHILD_ARGS])
         oa.resolve_split(_child)
-    check("--workers 的子进程显式关掉解码分片（子进程只看得见 --workers 1、会按默认再开 3 路；2026-09-24 审计）",
+    check("--workers 的子进程显式关掉解码分片（子进程只看得见 --workers 1，父进程显式给的 --decode-shards N 会原样传下去；2026-09-24 审计）",
           _child.workers == 1 and _child.decode_shards == 0
           and "*ocr_parallel.CHILD_ARGS]" in (ROOT / "src/flowocr/extract/run_ocr2.py").read_text(encoding="utf-8"))
     _pe = (ROOT / "src/flowocr/extract/run_ocr2.py").read_text(encoding="utf-8")
@@ -1467,7 +1633,7 @@ def t_edge_proc() -> None:
     try:
         dp.start({"video": "no-such-video.mp4", "lanes": ["hw", "hw"], "block_sec": 20.0, "H": 4, "W": 4, "slots": 2,
                   "aux": None, "source_kw": {"stream": fake_stream(duration=10.0), "window": window2(0, 20), "width": 4, "height": 4,
-                                             "pix": "nv12", "hwaccel": None}})
+                                             "pix": "nv12", "hwaccel": None, "hw_threads": None}})
         for _ in dp:
             pass
     except RuntimeError as exc:
@@ -1877,11 +2043,19 @@ def t_regions_cuts() -> None:
     import contextlib
     import io as _io
     with contextlib.redirect_stdout(_io.StringIO()):
-        _hw_default = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a"]))
+        _hw_default = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", *RGp.group_rest([], True)]))
         _hw_off = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", "--decode-shards", "0"]))
-        _hw_noep = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", "--no-edge-proc"]))
+        _hw_one = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a"]))
+        _hw_noep = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", "--no-edge-proc", *RGp.group_rest([], True)]))
     check("run_groups.hub_wanted：看 resolve_split 之后的值——不分片 / 分片被别的组合关掉时不起广播解码（各组根本不会去接，它会等满订阅数挂到超时）",
-          _hw_default == "" and _hw_off and "edge-proc" in _hw_noep, (_hw_default, _hw_off, _hw_noep))
+          _hw_default == "" and _hw_off and _hw_one and "edge-proc" in _hw_noep, (_hw_default, _hw_off, _hw_one, _hw_noep))
+    check("run_groups.group_rest：共用解码且没给 --decode-shards 时补 GROUP_DECODE_SHARDS 路（单组默认 2026-12-10 改成不分片，多组的广播解码仍分片）；"
+          "给了（含 = 写法）或 --no-share-decode 时原样",
+          RGp.group_rest(["--x"], True) == ["--x", "--decode-shards", str(RGp.GROUP_DECODE_SHARDS)] and RGp.GROUP_DECODE_SHARDS > 1
+          and RGp.group_rest(["--decode-shards", "1"], True) == ["--decode-shards", "1"]
+          and RGp.group_rest(["--decode-shards=3"], True) == ["--decode-shards=3"]
+          and RGp.group_rest(["--x"], False) == ["--x"]
+          and "rest = group_rest(rest, ns.share_decode)" in (ROOT / "src/flowocr/extract/run_groups.py").read_text(encoding="utf-8"))
     check("run_groups.check_rest：拒掉 --workers（组数 × 段数个进程）/ --out / --regions / --region-group",
           all(raises(lambda a=a: RGp.check_rest(a), SystemExit)
               for a in (["--workers", "3"], ["--workers=2"], ["--out", "x"], ["--region-group", "g"]))
@@ -1935,9 +2109,10 @@ def t_regions_cuts() -> None:
         clipped = k < 8
         items.append(UG.Item((100, 740, 260, 780), k * 5 * S, k * 5 * S + (S // 2 if clipped else 3 * S),
                              ["エマ", "ノア"][k % 2], key=("n", k), w=6, clipped=clipped))
-    got_np = {it.key for it in UG.pick_nameplates(items, win_us=120 * S, step_us=S // 2)}
+    main = {("b", k) for k in range(12)}
+    got_np = {it.key for it in UG.pick_nameplates(items, win_us=120 * S, step_us=S // 2, body=main)}
     stripped = [UG.Item(it.box, it.t0, it.t1, it.text, key=it.key, w=it.w) for it in items]   # 同样的时长、不带截断标记
-    got_old = {it.key for it in UG.pick_nameplates(stripped, win_us=120 * S, step_us=S // 2)}
+    got_old = {it.key for it in UG.pick_nameplates(stripped, win_us=120 * S, step_us=S // 2, body=main)}
     check("名牌判据：被配置截短的 run 不拿去比时长（截短 8 条时，不折算就漏掉整个名牌框位、折算后挑中）",
           {("n", k) for k in range(12)} <= got_np and not any(k[0] == "n" for k in got_old)
           and not any(k[0] == "b" for k in got_np), (sorted(got_np), sorted(got_old)))
@@ -2121,6 +2296,7 @@ def t_rec_settle_ready() -> None:
 
     lp = Loop.__new__(Loop)
     lp.pool, lp.v2, lp.n, lp.fh, lp.settle_lag = Pool({0, 1, 2, 4}), V2(), N(), None, {}
+    lp.held_probes = []
     lp.win = [{"seq": k, "idx": k} for k in range(4)]
     lp.win_ids = [[(0, 0)], [(1, 0), (2, 1)], [(3, 0)], [(4, 0)]]      # 第 2 帧（请求 3）还没回来
     lp.settle_ready()
@@ -2129,6 +2305,58 @@ def t_rec_settle_ready() -> None:
     check("不阻塞结算不标优先、不阻塞（每次 collect 都是 block=False, prio=False）",
           all(not b and not p for _, b, p in lp.pool.calls), lp.pool.calls)
     check("逐帧结算延迟记进 settle_lag（结算时它后面已判决几帧）", lp.settle_lag == {4: 1, 3: 1}, lp.settle_lag)
+
+    # 链文本还在途的补读先不发（`held_probes`），链的在途读结算完、文本定了再按 `probe_wanted` 决定：
+    # 够 3 个字的发出去、记进补读那一帧的请求（那一帧结算时等它），不够的丢掉；链的读还没结算的接着等
+    from flowocr.extract.reuse_v2 import Chain
+
+    class SubPool(Pool):
+        def __init__(self, done):
+            super().__init__(done)
+            self.nid, self.sent = 100, []
+
+        def new_ids(self, n):
+            self.nid += n
+            return list(range(self.nid - n, self.nid))
+
+        def submit(self, items):
+            self.sent += [r for r, _ in items]
+
+    class V2b(V2):
+        def __init__(self, chains):
+            super().__init__()
+            self.chains, self.stats = chains, {"probe_dropped": 0}
+
+        def commit_stage2(self, st, texts, fh):
+            for c, txt in self.chains.get(st["seq"], ()):          # 这一帧结算时这些链的在途读回来
+                c.text, c.inflight = txt, c.inflight - 1
+            return super().commit_stage2(st, texts, fh)
+
+    long_c, short_c, late_c = (Chain([0, 0, 10, 10], "", 0.0, 0) for _ in range(3))
+    long_c.inflight = short_c.inflight = late_c.inflight = 1
+    late_c.last_seq = 1
+    long_c.inflight += 1     # 补读之后链被跨空档接回、在补读帧之后又真读：这次读等不得，照样按第 0 帧结算后的文本定
+
+    class N2:
+        frames, lost, rec, settled, probe = 3, 0, 0, 0, 0
+
+    lp = Loop.__new__(Loop)
+    lp.pool, lp.n, lp.fh, lp.settle_lag = SubPool({0, 1, 2}), N2(), None, {}
+    lp.v2 = V2b({0: [(long_c, "Ammo 30"), (short_c, "A")], 1: [(late_c, "Return")]})
+    lp.win = [{"seq": k, "idx": k} for k in range(3)]
+    lp.win_ids = [[(0, 0)], [(1, 0)], [(2, 0)]]
+    e2 = lp.win_ids[2]
+    lp.held_probes = [(e2, 7, long_c, "crop-l", 0), (e2, 8, short_c, "crop-s", 0), (e2, 9, late_c, "crop-x", 1)]
+    lp.settle_one(block=False)                                  # 第 0 帧结算：long_c、short_c 在补读前的读定了
+    check("补读延后：结算推进过链当时的 last_seq 就定——够 3 个字的发出去并记进补读帧的请求（链后来又加了在途读也不等），"
+          "1 个字的丢掉，last_seq 还没结算的接着等",
+          lp.pool.sent == [100] and e2 == [(2, 0), (100, 7)] and lp.v2.stats["probe_dropped"] == 1
+          and [h[1] for h in lp.held_probes] == [9] and lp.n.probe == 1 and lp.n.rec == 1,
+          (lp.pool.sent, e2, lp.v2.stats, lp.held_probes))
+    lp.pool.done.add(101)
+    lp.settle_one(block=False)                                  # 第 1 帧结算：late_c 定了（6 个字）
+    check("补读延后：后一帧结算时定下来的照样发，补读帧结算时等这两个请求",
+          lp.pool.sent == [100, 101] and e2 == [(2, 0), (100, 7), (101, 9)] and not lp.held_probes, (lp.pool.sent, e2))
 
     base = ["v.mp4", "--out", "x.jsonl"]
     cur = OA.config_of(base)
@@ -3122,6 +3350,107 @@ def t_frame_grid() -> None:
           and _pk.loads(_pk.dumps(_kw)) != dict(_kw, window=window2(0, 21)))
 
 
+def t_hw_probe_verdict() -> None:
+    """硬解试解的结论（2026-12-09，硬解建不起解码器那条后续）：两路都要正常结束才比 pts；NVDEC 解码面超限只减线程重试一次。
+    用替身顶掉 `FfmpegSource`，不起 ffmpeg、不碰 GPU。"""
+    print("硬解试解的结论")
+    from flowocr.extract import framesource as fs
+    from flowocr.extract import ocr_parallel as _op
+    from flowocr.extract.framegrid import Axis
+
+    # ffmpeg 8.0 在 z-shuigong 切片上的原话（地址每次不同）
+    _lines = ["[h264 @ 000001a66d54c580] decoder->cvdl->cuvidCreateDecoder(&decoder->decoder, params) failed -> "
+              "CUDA_ERROR_INVALID_VALUE: invalid argument",
+              "[h264 @ 000001a66d54c580] Using more than 32 (33) decode surfaces might cause nvdec to fail.",
+              "[h264 @ 000001a66d54c580] Try lowering the amount of threads. Using 16 right now.",
+              "[h264 @ 000001a66d54c580] Failed setup for format cuda: hwaccel initialisation returned error."]
+    _s = fs.FfmpegSource.__new__(fs.FfmpegSource)
+    _s.stderr_tail, _s.first_error, _s.surfaces = [], "", None
+    # 输入头和缩进的元数据行里碰巧有 error 之类的字（路径、标题），不能抢先占住首个错误
+    _head = ["Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'C:/clips/error-cases/a.mp4':", "  Metadata:",
+             "    title           : Invalid Ending"]
+    for _ln in _head + _lines + [f"收尾的连锁报错 {i}" for i in range(10)]:
+        _s._note_stderr(_ln)
+    check("stderr：首个错误行留下（去掉每次不同的地址、有长度上限），面数和线程数拆出来；最后 8 行照旧只留 8 行",
+          _s.first_error.startswith("[h264] decoder->cvdl->cuvidCreateDecoder") and _s.surfaces == (33, 16)
+          and len(_s.stderr_tail) == 8 and len(_s.first_error) <= fs.FIRST_ERROR_MAX, (_s.first_error, _s.surfaces))
+    check("超限重试的线程数：减掉超出的张数正好卡在上限（33 张 / 16 线程 -> 15）；没超、减完不到 1、没报面数都不重试",
+          fs.surface_retry_threads(33, 16) == 15 and fs.surface_retry_threads(40, 16) == 8
+          and fs.surface_retry_threads(32, 16) is None and fs.surface_retry_threads(48, 16) is None
+          and fs.surface_retry_threads(None, None) is None and fs.surface_retry_threads(33, None) is None)
+    _hw = fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=Axis((1, 60)), hwaccel="cuda", hw_threads=15)
+    check("重试选中的线程数是输入端选项（`-threads:v N` 在 `-i` 前）；不给就一个字都不写（健康素材的命令不变）",
+          _hw[_hw.index("-threads:v") + 1] == "15" and _hw.index("-threads:v") < _hw.index("-i")
+          and "-threads:v" not in fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=Axis((1, 60)), hwaccel="cuda"))
+    check("hw_threads 只配硬解",
+          raises(lambda: fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=Axis((1, 60)), hw_threads=8), ValueError))
+
+    class Fake:
+        """按 `(hwaccel, hw_threads)` 查剧本：交哪些 pts、是否正常结束、报没报解码面超限。"""
+        script: dict = {}
+        calls: list = []
+
+        def __init__(self, video, *, hwaccel=None, hw_threads=None, **_kw) -> None:
+            Fake.calls.append((hwaccel, hw_threads))
+            keys, ok, surf = Fake.script[(hwaccel, hw_threads)]
+            self._keys, self.stopped_early, self.surfaces = keys, not ok, surf
+            self.exit_code, self.first_error, self.preroll_ticks = (0 if ok else 4294967256), ("" if ok else "x failed"), 0
+
+        def __iter__(self):
+            for k in self._keys:
+                yield fs.Frame(k, k / 1e6, None, 0, 0)
+
+        def close(self) -> None:
+            pass
+
+    def verdict(script: dict) -> fs.HwVerdict:
+        Fake.script, Fake.calls = script, []
+        real, fs.FfmpegSource = fs.FfmpegSource, Fake
+        try:
+            return fs.hwaccel_blocker("v.mp4", stream=fake_stream(duration=10.0), window=window2(0, 20), width=4, height=4,
+                                      hwaccel="cuda")
+        finally:
+            fs.FfmpegSource = real
+
+    ok4 = ([0, 500_000, 1_000_000, 1_500_000], True, None)
+    v = verdict({("cuda", None): ([], False, None), (None, None): ([], False, None)})
+    check("① 两路都异常退出、都交 0 帧（pts 列表碰巧相同）：不放行", bool(v.blocked) and v.threads is None, v)
+    v = verdict({("cuda", None): ([], False, None), (None, None): ok4})
+    check("硬解异常退出、没报解码面超限：不重试，原因带退出码（有符号）和首个错误",
+          "退出码 -40" in v.blocked and "x failed" in v.blocked and Fake.calls == [("cuda", None)], (v, Fake.calls))
+    v = verdict({("cuda", None): ok4, (None, None): ([0, 500_000], False, None)})
+    check("软解试解没正常结束：没有对照，不放行硬解", "软解试解没正常结束" in v.blocked, v)
+    v = verdict({("cuda", None): ([], False, (33, 16)), ("cuda", 15): ok4, (None, None): ok4})
+    check("② 解码面超限：减到 15 线程重试一次，过了就用它、第一次的原因记下来",
+          not v.blocked and v.threads == 15 and "33 张解码面" in v.retry
+          and Fake.calls == [("cuda", None), ("cuda", 15), (None, None)], (v, Fake.calls))
+    v = verdict({("cuda", None): ([], False, (33, 16)), ("cuda", 15): ([], False, (33, 16)), (None, None): ok4})
+    check("② 重试也没过：只重试一次，整段改软解、原因里两次都有",
+          "重试" in v.blocked and v.threads is None and Fake.calls == [("cuda", None), ("cuda", 15)], (v, Fake.calls))
+    v = verdict({("cuda", None): ([], False, (33, 16)), ("cuda", 15): (ok4[0][:3], True, None), (None, None): ok4})
+    check("② 重试跑通了但 pts 和软解对不上：照样不放行", "对不上" in v.blocked and "重试之后" in v.blocked, v)
+    check("健康素材：一次硬解、一次软解，结论是什么都不改", verdict({("cuda", None): ok4, (None, None): ok4}) == fs.HwVerdict()
+          and Fake.calls == [("cuda", None), (None, None)])
+
+    _ro = (ROOT / "src/flowocr/extract/run_ocr2.py").read_text(encoding="utf-8")
+    _ds = (ROOT / "src/flowocr/extract/decode_shards.py").read_text(encoding="utf-8")
+    _dp = (ROOT / "src/flowocr/extract/decode_proc.py").read_text(encoding="utf-8")
+    check("选中的线程数传给一路解码、分片和广播解码（同一份 source_kw）；分片只给硬解那几路",
+          "hw_threads=args.hw_threads" in _ro and 'hw_threads=kw["hw_threads"]' in _dp
+          and 'hw_threads=self.hw_threads if kind == "hw" else None' in _ds)
+    check("试解回退记 `_meta.hwaccel_blocked`、超限重试记 `_meta.hwaccel_retry`",
+          'meta["hwaccel_blocked"] = v.blocked' in _ro and 'meta["hwaccel_retry"]' in _ro)
+    _ms = [{"hwaccel_blocked": "甲"}, {}, {"hwaccel_retry": {"threads": 15, "why": "乙"}}]
+    for _x in _ms:
+        _x.update(advanced_us=10, requested_us=10, complete=True, start_sec=0, end_sec=1, cell_first=0, cell_last=1)
+    _m = _op.merge_metas(_ms, {}, wall=1.0, cuts_sec=[0.3, 0.6])
+    _same = [dict(x, hwaccel_retry={"threads": 15, "why": "乙"}) for x in _ms[1:]]
+    check("`--workers` 拼接：试解回退 / 超限重试按段列（没有的段记 None），各段都一样时记一份，都没有就不写",
+          _m.get("hwaccel_blocked") == ["甲", None, None] and _m.get("hwaccel_retry") == [None, None, {"threads": 15, "why": "乙"}]
+          and _op.merge_metas(_same, {}, wall=1.0, cuts_sec=[0.3]).get("hwaccel_retry") == {"threads": 15, "why": "乙"}
+          and "hwaccel_fallback" not in _m, (_m.get("hwaccel_blocked"), _m.get("hwaccel_retry")))
+
+
 def t_select_contracts() -> None:
     """**要 ffmpeg 的选帧契约**（frame-pts 计划的契约测试）：合成小视频在这里现造（64×48、几十帧，整组几秒）。
 
@@ -3280,6 +3609,52 @@ def t_select_contracts() -> None:
                   got == sim and bool(got) and k1 not in got and sc.cell(lead, ax) == sc.cell(k1, ax), (got, sim))
 
 
+def t_window_seek_mpegts() -> None:
+    """`--start` 窗口在 seek 不准的容器上（`framesource.window_seek`）：mpegts 上 seek 会落到窗口起点之后的下一个关键帧，
+    起点在最后一个关键帧之后时一帧都解不出；往前退之后，一路解码和解码分片交出的采样帧（t_us、桶号、画面上的帧号）
+    和起点为 0 的 mp4、start_time 2 s 的 mkv 逐帧相同。"""
+    print("取帧：mpegts 上的 --start 窗口")
+    from unittest.mock import patch
+
+    from flowocr.extract import decode_shards as dsh
+    from flowocr.extract import framesource as fs
+    from flowocr.extract.framegrid import SampleClock, Window
+
+    def run(v, win, shard):
+        st = fs.probe_stream(v)
+        if shard:
+            src = dsh.ShardedSource(v, lanes=["sw", "sw"], blocks=dsh.plan_blocks(v, win, st.axis, 1.0, t1=st.duration, lanes=2),
+                                    stream=st, window=win, width=st.width, height=st.height, pix="bgr24")
+        else:
+            src = fs.FfmpegSource(v, stream=st, window=win, width=st.width, height=st.height, pix="bgr24")
+        try:
+            return [(f.key, f.cell, frame_no(f.image)) for f in src]
+        except RuntimeError as e:
+            return str(e)[:80]
+        finally:
+            src.close()
+
+    with tempfile.TemporaryDirectory() as td:
+        src = offset_sources(Path(td))
+        sc = SampleClock(2)
+        wins = [Window.of(sc, 1.5, 0), Window.of(sc, 0.5, 3.0), Window.of(sc, 3.5, 0)]   # 1.5、0.5：关键帧之间；3.5：最后一个关键帧（3 s）之后
+        bad = {}
+        for win in wins:
+            for shard in (False, True):
+                ref = run(src["mp4"], win, shard)
+                for k in ("mkv", "ts"):
+                    if (x := run(src[k], win, shard)) != ref:
+                        bad[win.start_sec, shard, k] = (x, ref)
+        check("mpegts、mkv 上窗口跑（一路 / 两路分片）交出的采样帧和起点为 0 的 mp4 逐帧相同（t_us、桶号、画面帧号 = t_us × 30）",
+              not bad, bad)
+        refs = [run(src["mp4"], w, False) for w in wins]
+        check("前提：mp4 上每个窗口都交出了帧、画面帧号对得上 t_us", all(r and all(n == round(k * 30 / 1e6) for k, _, n in r) for r in refs), refs)
+        with patch.object(fs, "window_seek", lambda v, w, st: w.seek_sec()):
+            late = [run(src["ts"], w, False) for w in wins]
+        check("守卫会响：不往前退时 mpegts 上 1.5 s 起的窗口交错了帧（1.5 s 那一格空掉）、3.5 s 起的窗口一帧都没有",
+              late[0] != refs[0] and late[2] == [], late)
+
+
 def t_accel_defaults() -> None:
     """加速开关翻默认之后的三条不变量（2026-09-20，acceleration-rollout 计划步 1）。
 
@@ -3413,7 +3788,7 @@ def t_model_paths() -> None:
           and _oa_m.config_differs(_mc, {**_mc, "det_onnx": "mine.onnx"}) == ["det_onnx"]
           and "rec_onnx" not in _oa_m.NOISE_EQUIV and "det_onnx" not in _oa_m.NOISE_EQUIV
           and not _oa_m.same_arm(["v.mp4", "--out", "a"], ["v.mp4", "--out", "b", "--rec-onnx", "x.onnx"]))
-    # --det-precision（defaults.md 1.58）：默认 fp16、只在 GPU 上换；CPU / 设备不明取 fp32；给了 --det-onnx 默认取 fp32、显式 fp16 才报错；噪音级互相复用
+    # --det-precision（defaults-log.md 1.58）：默认 fp16、只在 GPU 上换；CPU / 设备不明取 fp32；给了 --det-onnx 默认取 fp32、显式 fp16 才报错；噪音级互相复用
     from flowocr.extract import run_ocr2 as _r2m
     _dp = _oa_m.resolve(_oa_m.build_parser().parse_args(["v.mp4", "--out", "o", "--det-precision", "fp16"]))
     _fp16_called = []

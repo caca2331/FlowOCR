@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# yuka input{N} 的整片头对头：flowocr 主轨（全自动） vs 望言+人手框+老算法。
+# yuka input{N} 的整片头对头：flowocr 主轨（全自动） vs 基线字幕（人手框选字幕区 + OCR + 老算法）。
 #
 # 存在的理由（methodology-audit 报告建议 3）：旗舰结论"整片上赢基线"此前只有
-# input5 一部（n=1），而 input1-4 的 OCR 与望言基线其实早就齐了。一部片子给不出
+# input5 一部（n=1），而 input1-4 的 OCR 与基线字幕其实早就齐了。一部片子给不出
 # **素材间的波动范围**，而波动范围才决定那 +0.5 个点算不算数。
 #
 # 口径（和 script-corpus 报告的 input5 那节逐字一致，改了就不可比）：
@@ -34,16 +34,9 @@ FAILED=0
 FORCE=${FORCE:-0}
 SUFFIX=${SUFFIX:-}          # A/B 用：产物目录 / 匹配 tag / 日志前缀都带上它
 BUILD_ARGS=${BUILD_ARGS:-}  # A/B 用：额外传给 build_tracks 的旋钮
-# A/B 用：额外传给 merge_nameplate 的旋钮（要 MERGE_NAMEPLATE=1）。
-# ⚠ **`--np-source` 显式写死在这里**（2026-09-20 复审第 2 条）：名牌来源 09-20 换成了
-#   `build_tracks` 打标投影的那条名牌轨（判据 flowocr.analyze.uigate），而**这条臂的用途 2 头对头
-#   还没跑**。臂的行为要写在驱动里、不跟默认值漂——"默认一翻，空参数就塌成另一条臂"
-#   这个坑这个项目吃过（ocr_ab.sh 那次）。要跑旧来源：`MERGE_ARGS="--np-source geom"`。
+# A/B 用：额外传给 merge_nameplate 的旋钮（要 MERGE_NAMEPLATE=1）。名牌只有一个来源：
+#   `build_tracks` 打标投影的那条名牌轨（判据 flowocr.analyze.uigate）。
 MERGE_ARGS=${MERGE_ARGS:-}
-# ⚠ **单独一个变量、永远拼进命令**（2026-09-20 复审第 2 条）：写成 `MERGE_ARGS` 的默认值时，
-#   使用者为了别的旋钮传一个 `MERGE_ARGS="--paste"`，`--np-source` 就不见了、
-#   名牌来源又跟着工具默认值漂。这样写 provenance 的 argv 里也永远看得到它。
-NP_SOURCE=${NP_SOURCE:-track}
 
 # 产物在、没要求强制重建；代码变没变由 same_build_args 按指纹判（build_tracks.cache_stale）
 have_build() {   # $1 = 产物
@@ -106,7 +99,7 @@ mkdir -p tmp/h2h
 # 三处文档里引的数从产物里数不回来。所以 SUFFIX 为空时，把当前默认值的指纹
 # 打进日志、并留一份 tmp/h2h/defaults.txt——至少"默认换了"是可见的。
 # 要留旧默认做对照，就把它冻成一条**命名臂**，别指望"默认"还是上次那个：
-#   FORCE=1 SUFFIX=-band0 BUILD_ARGS="--main-band 0" bash dev_tools/head2head.sh 1 2 3 4 5
+#   FORCE=1 SUFFIX=-<旧默认的臂名> BUILD_ARGS="<回到旧默认的参数>" bash dev_tools/head2head.sh 1 2 3 4 5
 if [ -z "$SUFFIX" ]; then
   echo "默认臂（SUFFIX 为空）——报数时写明是**哪两条臂**算的，不要写「默认 vs X」"
   "$PY" -m flowocr.analyze.build_tracks --print-defaults | tee tmp/h2h/defaults.txt
@@ -155,27 +148,32 @@ for N in "$@"; do
   "$PY" -m flowocr.artifacts.tracksio "$OUTDIR/f${N}-tracks.json" > "${LOG}-prov.json" || true
   grep -E '常驻 UI 剔除' "${LOG}-build.log" || true
   tail -n +1 "${LOG}-build.log" | grep -E 'obs ->|←主轨'
-  # **主轨文件名从 provenance 读，不 glob 猜。**（methodology-audit-2 报告 §3.4）
-  # 上一版是 `ls "$OUTDIR/f4-region01-"*.srt | head -1`：label 一改就会留下同 index
+  # **主轨从这一份 tracks.json 导出（文件名恒为 `<tag>-main.srt`），不 glob 猜。**（methodology-audit-2 报告 §3.4）
+  # 更早一版是 `ls "$OUTDIR/f4-region01-"*.srt | head -1`：label 一改就会留下同 index
   # 的旧文件，而字典序 `static-overlay` < `subtitle`，于是**整部 input4 的基线
   # 是拿一份隔夜的坏产物（17,748 条，gap_frames 修好之前的）量的，一行报错都没有**。
-  SRT="$OUTDIR/$("$PY" -m flowocr.artifacts.tracksio "$OUTDIR/f${N}-tracks.json" main_srt)"
-  [ -f "$SRT" ] || { echo "[fail] input${N} 主轨 SRT 找不到（provenance 里的 main_srt=$SRT）";
-                     FAILED=$((FAILED+1)); continue; }
+  # 建轨不写 SRT：tracks.json 比导出的主轨新（或还没导）就重导，下面"主轨比匹配结果新才重跑匹配器"才不会次次触发
+  # （判"导过没有"用 -f 不用 -s：每条 cue 都剔空的主轨导出来是 0 字节，-s 会让它次次重导）。
+  # ⚠ 只看 tracks.json 新不新：`export.py` 不在建轨的代码指纹里，改了导出的投影要 FORCE=1 或删掉 f*-main.srt。
+  SRT="$OUTDIR/f${N}-main.srt"
+  if [ ! -f "$SRT" ] || [ "$OUTDIR/f${N}-tracks.json" -nt "$SRT" ]; then
+    "$PY" -m flowocr.output.export "$OUTDIR/f${N}-tracks.json" --main > /dev/null \
+      || { echo "[fail] input${N} 导不出主轨（上面的报错；没有主轨时也是这样）"; FAILED=$((FAILED+1)); continue; }
+  fi
   echo "主轨: $SRT  $(grep -c -- '-->' "$SRT") 条"
   if [ -n "$FEED" ]; then
     "$PY" "$CODE/dev_tools/feed_srt.py" "$OUTDIR/f${N}-tracks.json" --feed "$FEED" --out "$OUTDIR/f${N}-$FEED.srt" \
       | tee "${LOG}-feed.log" || { echo "[fail] feed_srt input${N}"; FAILED=$((FAILED+1)); continue; }
     SRT="$OUTDIR/f${N}-$FEED.srt"
   fi
-  # MERGE_NAMEPLATE=1：把几何判据挑出来的名牌区域并进主轨再送匹配器
+  # MERGE_NAMEPLATE=1：把名牌轨（和同带碎片）并进主轨再送匹配器
   # （methodology-audit-2 报告 §3.5；owner 说的"上下文 momentum"那条路）
   if [ "${MERGE_NAMEPLATE:-0}" = 1 ]; then
-    # **这一步的输出要落盘。** 它决定了送进匹配器的是什么（挑中哪几个区域、
-    # 有没有打出"没挑中任何名牌区域"），以前只在终端上闪过，
+    # **这一步的输出要落盘。** 它决定了送进匹配器的是什么（名牌轨几条、
+    # 并了哪几个同带碎片），以前只在终端上闪过，
     # `tmp/h2h/` 里一个字都不留（methodology-audit-3 报告 §5）。
     "$PY" -m flowocr.analyze.merge_nameplate "$OUTDIR/f${N}-tracks.json" \
-      --np-source "$NP_SOURCE" $MERGE_ARGS \
+      $MERGE_ARGS \
       --out "$OUTDIR/f${N}-merged.srt" 2>&1 | tee "${LOG}-merge.log" \
       || { echo "[fail] merge_nameplate input${N}"; FAILED=$((FAILED+1)); continue; }
     cp -f "$OUTDIR/f${N}-nameplate.json" "${LOG}-nameplate.json" 2>/dev/null || true

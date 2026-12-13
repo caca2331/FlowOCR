@@ -3,13 +3,13 @@
 #
 #   bash dev_tools/gametext_eval.sh                       # 有文本库的 9 段，默认臂
 #   bash dev_tools/gametext_eval.sh gi1 gi2               # 只跑这几段
-#   SUFFIX=-band0 BUILD_ARGS="--main-band 0" bash dev_tools/gametext_eval.sh gi-s2 gi1
+#   SUFFIX=-band2 BUILD_ARGS="--main-band 2" bash dev_tools/gametext_eval.sh gi-s2 gi1
 #   python dev_tools/gametext_report.py                   # 汇总表（按臂分组）
 #
 # 规矩照搬 head2head.sh：
 # * **给了 BUILD_ARGS 就必须给 SUFFIX**——两臂写进同一个目录是静默错误；
 # * 轨的缓存按 build_tracks.py 的 mtime + provenance 里的 argv 失效（FORCE=1 强制重建）；
-# * 主轨从 provenance 的 main_srt 取，**不 glob 猜**（game_align 直接吃 tracks.json）；
+# * 主轨按 provenance 的 main_track 取，**不 glob 猜**（game_align 直接吃 tracks.json）；
 # * 有 SUFFIX 时顺手和默认臂比命中集合差（`${LOG}-vs.log`）。
 # 剧本只依赖 obs、gamescript.py 与文本库，各臂共用一份（这是分母各臂一致的前提），
 # 三者任一比剧本新就重建（FORCE_REF=1 强制重建）。
@@ -62,16 +62,20 @@ if why:
     "$1" "$2"
 }
 
-# 剧本的缓存也要看**参数与 schema**，不只看 mtime（audit-6 §2.4）：手工跑过一次 `--qmin 6` 之后，
+# 剧本的缓存看**参数、schema、代码指纹**，不看代码的 mtime（audit-6 §2.4）：手工跑过一次 `--qmin 6` 之后，
 # 光比 mtime 会静默复用那份。驱动从来不给 gamescript 额外参数，所以 argv 必须恰好是 obs --out ref。
 same_ref() {   # $1 = 剧本 JSON，$2 = obs
   "$PY" -c "
 import json, sys
-from flowocr.analyze import gamescript as GS
+from flowocr.analyze import build_tracks as bt, gamescript as GS
 try:
     d = json.load(open(sys.argv[1], encoding='utf-8'))
 except Exception as exc:
     print(f'  [rebuild-ref] 读不到剧本（{exc}）'); sys.exit(1)
+# 产剧本的代码按指纹比（只改注释不重跑；gtdbundle / paths 改了也认得出），不看 gamescript.py 的文件时间
+have, now = d.get('provenance', {}).get('code_fp'), bt.code_fp(GS.CODE_FP_FILES)
+if have != now:
+    print(f'  [rebuild-ref] 剧本的代码指纹是 {have}，现在是 {now}'); sys.exit(1)
 if d.get('schema') != GS.SCHEMA:
     print(f'  [rebuild-ref] 剧本的 schema 是 {d.get(\"schema\")!r}，当前是 {GS.SCHEMA}'); sys.exit(1)
 got, want = d['provenance'].get('argv'), [sys.argv[2], '--out', sys.argv[1]]
@@ -97,8 +101,7 @@ for tag in $TAGS; do
   echo "================ $tag$SUFFIX  $(date '+%H:%M:%S') ================"
 
   # 剧本还依赖文本包：换了语料（指纹不同）也要重建，见 same_ref
-  if [ "$FORCE_REF" = 1 ] || [ ! -s "$ref" ] || [ "$CODE/src/flowocr/analyze/gamescript.py" -nt "$ref" ] \
-     || [ "$obs" -nt "$ref" ] \
+  if [ "$FORCE_REF" = 1 ] || [ ! -s "$ref" ] || [ "$obs" -nt "$ref" ] \
      || ! same_ref "$ref" "$obs"; then
     "$PY" -m flowocr.analyze.gamescript "$obs" --out "$ref" > "tmp/gametext/$tag-ref.log" 2>&1 \
       || { echo "[fail] gamescript $tag（看 tmp/gametext/$tag-ref.log）"; FAILED=$((FAILED+1)); continue; }
