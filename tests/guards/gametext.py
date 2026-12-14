@@ -2533,20 +2533,20 @@ def t_naninovel() -> None:
               NV.norm("{\\c&H0000ff&}え、な……<b>ぁ</b>！？ＡＢ\\N") == NV.norm("えなあAB"))
         # 两个二元组各撞两行、倒排表交错（あい -> 0, 2；いう -> 1, 3）、共有数全是 1：按集合顺序取的话，
         # 不管哪个二元组先数，前 3 个都不是 [0, 1, 2]（[0, 2, 1] 或 [1, 3, 0]），改回去必红
-        fl = [NV.Line(key=f"u_N{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+        fl = [NV.Line(key=f"u_N{i}", kind="Narrative", jp=t, cn=None, unit="u", speaker=None, speaker_cn=None)
               for i, t in enumerate(["ここは牢獄だ。", "！？", "静かにしてくれないか？", "……", "エマは鉄格子に縋りついて叫んだ。"])]
         fl_res = NV.Matcher(fl, ["ここは牢獄だ。", "!?", "静かにしてくれないか？", "!", "エマは鉄格子に縋りついて叫んだ。"]).run()
         check("纯标点的 cue 按上下文认（owner 2026-12-04）：前后两条认的是隔一行的两行、中间是纯标点行、标点类相容就认（via flank）；"
               "`!` 不认 `……`",
               [r[0] for r in fl_res] == [0, 1, 2, -1, 4] and fl_res[1][3] == "flank",
               [(r[0], r[3]) for r in fl_res])
-        dl = [NV.Line(key=f"u_D{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+        dl = [NV.Line(key=f"u_D{i}", kind="Narrative", jp=t, cn=None, unit="u", speaker=None, speaker_cn=None)
               for i, t in enumerate(["ここは牢獄だ。", "――！", "静かにしてくれないか？", "エマは鉄格子に縋りついて叫んだ。"])]
         # 后一句只读出半截（打字机中途），主循环给 `ーー！` 的分不够、轮到按上下文认
         dl_res = NV.Matcher(dl, ["ここは牢獄だ。", "ーー！", "静かに", "エマは鉄格子に縋りついて叫んだ。"]).run()
         check("按上下文认纯标点：当横线用的 `ー`（正则里算字）读成的 `ーー！` 也认 `――！`（不先按归一文本非空挡掉）",
               [r[0] for r in dl_res] == [0, 1, 2, 3] and dl_res[1][3] == "flank", [(r[0], r[3]) for r in dl_res])
-        fk_lines = [NV.Line(key=f"u_N{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+        fk_lines = [NV.Line(key=f"u_N{i}", kind="Narrative", jp=t, cn=None, unit="u", speaker=None, speaker_cn=None)
                     for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "あっ……。", "……あれ？"])]
 
         def fk(fork_text, t0=5_500_000, t1=7_017_000, edge="tail", host="ぐっ……。", lines=fk_lines):
@@ -2564,7 +2564,7 @@ def t_naninovel() -> None:
         # 两条都认得上相邻那一行，原来的"分叉占满整条才不切"判不出，会切出零时长的一段
         cs_z, _, _, rs_z, _, _ = fk("あっ……。", 2_500_000, 6_000_000, "tail")
         cs_zh, _, _, rs_zh, _, _ = fk("ぐっ……。", 4_000_000, 7_500_000, "head", host="あっ……。")
-        dk_lines = [NV.Line(key=f"u_K{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+        dk_lines = [NV.Line(key=f"u_K{i}", kind="Narrative", jp=t, cn=None, unit="u", speaker=None, speaker_cn=None)
                     for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "――！", "……あれ？"])]
         cs_d, _, _, rs_d, _, _ = fk("ーー！", lines=dk_lines)
         check("分叉由匹配器裁（owner 2026-12-04）：`ぐっ……。` 那条 cue 尾上的分叉 `あっ……。` 正是剧本里夹在它和下一条认领之间、没人认的那一行，"
@@ -2580,7 +2580,7 @@ def t_naninovel() -> None:
         check("分叉读成 `ーー！`、相邻那一行是纯标点 `――！`：照样认、照样切（不先按归一文本非空挡掉）",
               [r[0] for r in rs_d] == [0, 1, 2, 3] and rs_d[2][3] == "fork", ([(c.start, c.end) for c in cs_d], [r[0] for r in rs_d]))
         _, _, _, rs_dq, _, _ = fk("ーー？", lines=dk_lines)
-        tk_lines = [NV.Line(key=f"u_T{i}", kind="Narrative", jp=t, cn=None, unit="u", band=True, speaker=None, speaker_cn=None)
+        tk_lines = [NV.Line(key=f"u_T{i}", kind="Narrative", jp=t, cn=None, unit="u", speaker=None, speaker_cn=None)
                     for i, t in enumerate(["ここは牢獄だ。", "ぐっ……。", "っ", "……あれ？"])]
         _, _, _, rs_t, _, _ = fk("っ", lines=tk_lines)
         check("分叉·认得出类的纯标点行只按标点类认：`ーー？` 不认 `――！`；认不出类的 `っ` 按相似度认 `っ`",
@@ -2845,6 +2845,158 @@ def t_naninovel() -> None:
         check("检测器·naninovel 的没喂原因：主轨是几块区域并成的聚合轨时，在主轨 cue 里的按 cue 报（hide 等），不在的才是主轨以外",
               [nf.why_not_fed({"id": i, "text": "x", "flags": []}) for i in (0, 2)]
               == ["cue 里藏起的行（hide：打字机半截 / 杂行）", "主轨以外的区域（naninovel 只喂主轨）"])
+
+
+NANI_T = """# T01_Ema001
+; > Ema: |#T01_Ema001|
+; ナノカちゃんの体には傷がなかったよね。
+奈叶香的身体上没有伤吧。
+
+# T01_Coco001
+; > @printDebate pos:30,50 roll:-4 |#T01_Coco001|
+; ……ナノカの体には<br>傷が残るだろ！<br>無傷だったじゃん！
+……奈叶香的身体<br>
+也会留下伤痕吧！<br>
+明明是完好无损的！
+
+# T01_Coco002
+; > @printDebate pos:30,50 roll:-4 |#T01_Coco002|
+; ち、違う！<br>そんなことしてないし！
+不、不对！<br>
+我才没做那种事！
+
+# T01_Choice003
+; > @choice |#T01_Choice003|
+; ち、違う！
+不、不对！
+
+# T01_Choice001
+; > @choice |#T01_Choice001|
+; 魔法を使った
+使用了魔法
+
+# T01_Choice002
+; > @choice |#T01_Choice002|
+; 桜羽エマ
+樱羽艾玛
+
+# Common_Return
+; > @choice |#Common_Return| button:ChoiceButtons/Trial/Cancel handler:Trial
+; 戻る
+返回
+
+# T01_Ema002
+; > Ema: |#T01_Ema002|
+; それは違うよ、ココちゃん！
+不对哦，可可！
+"""
+NANI_U = """# U01_Coco001
+; > @printDebate pos:30,50 roll:0 |#U01_Coco001|
+; 無傷だったじゃん！<br>ほら見ろ！
+明明完好无损！<br>
+你看！
+"""
+
+
+def t_naninovel_offband() -> None:
+    """naninovel 的带外条目与主轨外的名牌（2026-12-13）：辩论屏的发言、选项（含 `Common_Return`）、Toast 由 `offband_items` 认，
+    名牌由 `plate_events` 认；阶段 3 按剧本里的换行切开多行的带外译文。
+
+    存在的理由：这一作的辩论屏、选项和名牌都不在主轨里，原来整场一块都不画（f5 整场名牌层 6 块、带外 0 块）；
+    认法里每道门挡的都是整场里真出现过的错——辩论屏里别的发言共用的词组碎片、没播到的单元里同字的发言、
+    图鉴「人物」页上的角色名（关图鉴那一帧和下一句台词碰在一起）。"""
+    print("naninovel 带外条目与名牌")
+    from flowocr import extensions as X
+    from flowocr.analyze.matchers import naninovel as NV
+    from flowocr.artifacts import matchedio, tracksio
+    from flowocr.output import script as SC
+
+    S = 1_000_000
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "Scripts" / "Act").mkdir(parents=True)
+        (d / "Scripts" / "Act" / "T01.bytes").write_text(NANI_T, encoding="utf-8")
+        (d / "Scripts" / "Act" / "U01.bytes").write_text(NANI_U, encoding="utf-8")
+        (d / "CharacterNames.bytes").write_text(NANI_NAMES, encoding="utf-8")
+        lines = NV.load_script(d / "Scripts", NV.load_names(d / "CharacterNames.bytes"))
+        by = {ln.key: ln for ln in lines}
+        check("剧本：带外命令归组（@printDebate → debate、@choice → choice），band 由它推出",
+              (by["T01_Coco001"].off, by["Common_Return"].off, by["T01_Ema001"].off) == ("debate", "choice", None)
+              and not by["T01_Coco001"].band and by["T01_Ema001"].band)
+        evs: list[dict] = []
+
+        def ev(a, b, text, box, region):
+            evs.append({"id": len(evs), "region": region, "t_start": int(a * S), "t_end": int(b * S), "text": text, "flags": [], "box": box})
+            return len(evs) - 1
+        plate = [262, 602, 553, 723]
+        main = [(0, 5, "ナノカちゃんの体には傷がなかったよね。"), (10, 14, "それは違うよ、ココちゃん！"), (20, 24, "それは違うよ、ココちゃん！")]
+        cues = [{"id": f"c{k}", "t_start": int(a * S), "t_end": int(b * S), "events": [ev(a, b, t, [360, 745, 1200, 785], 0)]}
+                for k, (a, b, t) in enumerate(main)]
+        p_ok = ev(0, 5, "桜羽エマ", plate, 2)                      # 逐字是名字、下面正是她在说
+        p_wrong = ev(10, 14, "沢渡ココ", plate, 2)                 # 名字对，可下面说话的是エマ（图鉴页那种）：不认
+        p_fuzzy = ev(20, 24, "桜羽工マ", plate, 2)                 # 读错一个字、只像一个名字
+        rows = [ev(6, 9, "ナノカの体には", [200, 290, 760, 400], 1), ev(6, 9, "傷が残るだろ！", [200, 400, 700, 520], 1),
+                ev(6.2, 9, "無傷だったじゃん！", [200, 520, 750, 610], 1)]   # 行首的「……」没读到
+        frag = ev(15, 16, "ナノカの体", [200, 290, 600, 400], 1)          # 只读到别处也有的词组：字数不够，不算这句上屏
+        lone = ev(30, 31, "ほら見ろ！", [200, 400, 700, 520], 1)          # 没播到的单元里的发言：不认
+        short = [ev(32, 34, "ち、違う！", [190, 417, 536, 526], 1), ev(32, 34, "そんなことしてないし！", [170, 520, 940, 659], 1)]
+        # ↑ 多行发言开头单独一行的短句（≤3 个内容字）：等于剧本切开的那一行就认，和下一行并成一条（同字的选项 T01_Choice003 投票输给同屏的下一行）
+        ch_alone = ev(36, 37, "ち、違う！", [860, 390, 1040, 422], 3)    # 单独出现的同字按钮：整句就是它的选项赢过辩论发言的一行
+        ch = [ev(6, 9, "魔法を使った", [860, 390, 1040, 422], 3), ev(6, 9, "戻る", [1025, 615, 1091, 656], 4),
+              ev(0, 5, "桜羽エマ", [860, 450, 1040, 482], 3), ev(0, 5, "魔法を使った", [860, 500, 1040, 532], 3)]
+        # ↑ 选项按钮上的字就是角色名、她正在说、和别的选项一起在屏：归选项，不归名牌；
+        #   同屏、逐字同字、挂在台词上的 p_ok 照样是名牌（选项出来时正文框和名牌常还在）
+        doc = with_main({"meta": {}, "frame_us": 500_000, "size": [1920, 1080], "provenance": {"main_track": "r00"},
+                         "regions": [{"index": i, "align": "left", "align_how": {"by": "none"}} for i in range(5)], "events": evs,
+                         "tracks": [{"id": "r00", "kind": "region", "region": 0, "label": "subtitle", "srt": "o.srt", "cues": cues}]})
+        tp = d / "o-tracks.json"
+        doc = tracksio.dump(tp, doc)
+        out = X.load("naninovel", "matcher").match(doc, {"script": str(d / "Scripts"), "tracks_path": str(tp)}, {})
+        matchedio.validate(out, need_overlay=True)
+        items = out["overlay"]["items"]
+        off = sorted((it["group"], it["layer"], it["key"], it["events"]) for it in items if it["layer"] in ("choice", "offmain"))
+        check("带外：按行拆开读、缺行首标点的辩论发言认成一条（三行框）；开头单独一行的短句按剧本的那一行认；选项（含字是角色名的）和 Common_Return 逐字认；碎片和没播到的单元不认",
+              off == [("choice", "choice", "Common_Return", [ch[1]]), ("choice", "choice", "T01_Choice001", [ch[0]]),
+                      ("choice", "choice", "T01_Choice001", [ch[3]]), ("choice", "choice", "T01_Choice002", [ch[2]]),
+                      ("choice", "choice", "T01_Choice003", [ch_alone]),
+                      ("debate", "offmain", "T01_Coco001", rows), ("debate", "offmain", "T01_Coco002", short)]
+              and next(len(it["rows"]) for it in items if it.get("key") == "T01_Coco001") == 3
+              and not {frag, lone} & {i for it in items for i in it["events"]}, off)
+        names = sorted((it["events"][0], it["cn"], it["name_src"], it["group"]) for it in items if it["layer"] == "name")
+        check("名牌：主轨外逐字是名字的、只差一个字的都认（挂在台词上归 name）；名字对、下面说话的不是这个人的不认",
+              names == [(p_ok, "樱羽艾玛", "speakers", "name"), (p_fuzzy, "樱羽艾玛", "fuzzy", "name")]
+              and p_wrong not in {i for it in items for i in it["events"]}, names)
+        built = SC.build_items(out, {"lang": "cn", "tracks": str(tp)}, align=False)[0]
+        deb = next(it for it in built if it.key == "T01_Coco001")
+        check("阶段 3：多行的带外译文按剧本换行切开（原来整句一行、换行写成 /N）",
+              deb.lines == ["……奈叶香的身体", "也会留下伤痕吧！", "明明是完好无损的！"], deb.lines)
+
+        # 倾斜（`@printDebate` 的 `roll`）：行框摆正、按剧本补上 OCR 漏读的行首「……」，阶段 3 写 \org + \frz，阶段 4 的正文和底板一起转，阶段 5 抹转过的外接框
+        it = next(it for it in items if it.get("key") == "T01_Coco001")
+        ocr = [evs[i]["box"] for i in rows]
+        cw0 = (ocr[0][2] - ocr[0][0]) / len("ナノカの体には")
+        check("倾斜：剧本的 roll 带进条目；行框摆正后比 OCR 的外接框矮；第一行按剧本补上漏读的「……」（两个字宽）",
+              by["T01_Coco001"].roll == -4.0 and it.get("roll") == -4.0
+              and all(r[3] - r[1] < o[3] - o[1] for r, o in zip(it["rows"], ocr))
+              and abs((ocr[0][0] - it["rows"][0][0]) - 2 * cw0) < 0.2 * cw0 + 2
+              and NV.widen_rows([[0, 0, 70, 10]], ["かきく"], "あいかきくけ") == [[-46.7, 0, 93.3, 10]], (it.get("roll"), it["rows"], ocr))
+        from flowocr.typeset import core as TC
+        sp = SC.render_script(out, d, {"lang": "cn", "tracks": str(tp)})
+        sp = sp[0] if isinstance(sp, (list, tuple)) else sp
+        src_line = next(ln for ln in Path(sp).read_text(encoding="utf-8-sig").splitlines() if "key=T01_Coco001" in ln)
+        fx, _ = TC.typeset_file(Path(sp), d / "o-fx.ass", quiet=True)
+        gen = [ln for ln in fx.read_text(encoding="utf-8-sig").splitlines() if ln.startswith(("Dialogue:", "Comment:"))
+               and ",fo-fx" in ln and "0:00:06.00" in ln and "frz" in ln]
+        turn = src_line.split("\\org", 1)[1].split("}", 1)[0] if "\\org" in src_line else ""
+        check("倾斜：阶段 3 的源行写 \\org(整块中心)\\frz-4；阶段 4 这一行生成的正文和底板都带同一个 \\org / \\frz",
+              turn.endswith("\\frz-4") and any(",fo-fx|plate," in ln for ln in gen) and any(",fo-fx," in ln for ln in gen)
+              and all("\\org" + turn in ln for ln in gen), (src_line[-160:], gen[:2]))
+        check("倾斜：转轴没写就取原文框并集的中心；角度 0 不转；阶段 5 抹的是转过之后的四边形",
+              TC.turn_of("4", None, [[0, 0, 100, 10], [0, 20, 80, 30]], None) == "\\org(50,15)\\frz4"
+              and TC.turn_of("0", "1,2", [], None) == "" and TC.turn_of(None, None, [], None) == ""
+              and [tuple(round(v, 6) for v in p) for p in TC.turned_corners((0, 0, 100, 10), *TC.turn_params("{\\pos(0,0)\\org(50,5)\\frz90\\p1}"))]
+              == [(45, 55), (45, -45), (55, -45), (55, 55)]
+              and TC.turn_params("{\\pos(0,0)\\p1}") is None)
 
 
 def t_echo() -> None:

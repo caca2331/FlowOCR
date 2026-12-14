@@ -399,7 +399,7 @@ def t_finedet_fill() -> None:
     fd3 = _fine(runner=run3)
     frames = [types.SimpleNamespace(key=i, t=i * 0.5, image=_scene()) for i in range(4)]
     out = list(det_stream(Src(frames, lambda t: True), fd3, 4, False, 1))
-    check("整批关闭的批：不调 det（粗检、细检都不调），交出空框", run3.calls == [] and all(o[3] == [] for o in out)
+    check("整批关闭的批：不调 det（粗检、细检都不调），交出空框", run3.calls == [] and all(o[3] == ([], []) for o in out)
           and fd3.stats["samples"] == 0)
 
 
@@ -418,7 +418,8 @@ def _seq_frames(n: int = 7):
 
 def _canon(items):
     from flowocr.extract import finedet as F
-    return [(it[0], [(isinstance(p, F.FinePoly), [list(map(int, q)) for q in p]) for p in it[3]]) for it in items]
+    return [(it[0], [(isinstance(p, F.FinePoly), [list(map(int, q)) for q in p]) for p in it[3][0]], [float(s) for s in it[3][1]])
+            for it in items]
 
 
 def t_finedet_lookahead() -> None:
@@ -589,11 +590,11 @@ def t_regions_split_keeps_fine() -> None:
     box = [20, 10, 160, 30]
     fine = F.rect_poly(box)
     plain = [[20, 10], [160, 10], [160, 30], [20, 30]]
-    p, bxs, _ = RG.split_polys([fine, plain], m)
+    p, _, bxs, _ = RG.split_polys([fine, plain], [0.8, 0.8], m)
     split = [(type(q).__name__, b) for q, b in zip(p, bxs) if b != box]
     m2 = np.ones((100, 200), bool)
     m2[:, 80:120] = False                                   # 负矩形把框从中间切开
-    p2, b2, _ = RG.split_polys([fine], m2)
+    p2, _, b2, _ = RG.split_polys([fine], [0.8], m2)
     check("--regions：细检框被从中间一拆二，两个子框都带来源",
           len(p2) == 2 and all(isinstance(q, F.FinePoly) for q in p2), (b2, [type(q).__name__ for q in p2]))
     check("--regions 按范围拆框：细检来的框（FinePoly）拆出的子框照样带来源，普通框拆出的还是普通框",

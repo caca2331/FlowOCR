@@ -87,7 +87,7 @@ python dev_tools\pyrun.py -m flowocr.output.render <tracks.json> --burn inpaint 
 完整工具清单见 [`dev_tools/README.md`](https://github.com/caca2331/FlowOCR/blob/main/dev_tools/README.md)。日常最常跑的命令：
 
 ```bash
-python dev_tools/pyrun.py tests/test_guards.py                    # 共享层守卫，改完代码先跑（秒级）；直接用系统 python 会带出依赖版本的假报错
+python dev_tools/pyrun.py -m pytest                               # 共享层守卫，改完代码先跑（默认并行，本机约 70 s）；直接用系统 python 会带出依赖版本的假报错
 python dev_tools/check_docs.py && python dev_tools/check_docs.py --public  # 文档链接、锚点与公开可见性检查
 python dev_tools/publish.py check                                 # 公开树剥离核对（不写文件）
 python dev_tools/track_health.py <x-tracks.json> --hours <h>      # 改完 build_tracks 先跑的主轨体检
@@ -98,12 +98,12 @@ python dev_tools/evalset.py run <清单.json> --arm <臂> --out <x.jsonl> && pyt
 python dev_tools/preview.py <tracks|matched.json> --preset dev [--opt lang=cn] [--start <秒>] --out <mp4>
 ```
 
-**守卫组织**：入口为 `tests/test_guards.py`，按领域分在 `tests/guards/`（`extract` / `analyze` / `gametext` / `output` / `infra`，共用辅助在 `_common.py`）；新增 `t_*` 函数自动收集，无需登记。
+**守卫组织**：pytest 收集，按领域分在 `tests/guards/`（`extract` / `smalltext` / `analyze` / `gametext` / `output` / `burn` / `infra`，评测工具的尺在 `fxeval`，共用辅助在 `_common.py`）；新增 `t_*` 函数自动收集，无需登记。 守卫里用 `check()` 记检查，一处挂了接着往下查；`tests/conftest.py` 在每个守卫跑完后把新增的失败判成这个用例失败，抛异常只挂自己。 按名挑用 `-k <名>`，调试加 `-n0`（默认 `-n auto`，上限在 conftest 的 `MAX_WORKERS`，那里记着各档的墙钟与内存，默认约 4.5 GB；有别的 flowocr 任务在跑时设环境变量 `PYTEST_XDIST_AUTO_NUM_WORKERS=2` 或加 `-n0`，免得两者合起来超出内存预算；本机上整套以低于正常的 CPU 优先级跑（`flowocr.priority.lower()`，worker 和 ffmpeg 子进程继承），只在 CPU 被争用时让路，设了 `CI` 的环境不降）；看耗时加 `--durations=10`。 守卫之间不共享状态：一个守卫用到的结果自己算，别靠同一进程里先跑的守卫往模块里攒（并行时它们在别的 worker 上）；并行墙钟的下限是最长的那个守卫，单个超过约 20 s 的，把互相独立的场景拆成几个 `t_*`。
 `tests/_oracle_dbpost.npz`（40 张概率图、71 个框）和 `tests/_oracle_detspec.json`（7 种 det yml 写法）是 PaddleX 3.7.2 的冻结输出（2026-10-02，cv2 4.10.0、numpy 2.3.5），输入与输出一并冻结（cv2 升级会改输入，只存种子会让输入和期望一起失效）；重冻须在一次性 PaddleX 环境中进行，生成脚本在拦截 paddle import 时必须非零退出。
 
 ### CI 与发版
 
-- **CI**（`.github/workflows/ci.yml`）：Windows + CPU 与 Linux + CPU 两个 job（Linux 用 BtbN ffmpeg 8.1 静态构建，不打包、不查文档）。除守卫与文档检查外，依次跑 `dev_tools/ci_smoke.py`、`uv build` + `twine check`、`dev_tools/ci_extensions.py`（全新非 editable venv 加载 `examples/` 扩展；本地复现可 `uv build --wheel` 之后 `--no-deps` 装进临时 venv）。
+- **CI**（`.github/workflows/ci.yml`）：Windows + CPU 与 Linux + CPU 两个 job（Linux 用 BtbN ffmpeg 8.1 静态构建，不打包、不查文档）。除守卫与文档检查外，依次跑 `dev_tools/ci_smoke.py`、`uv build` + `twine check`、`dev_tools/ci_extensions.py`（全新非 editable venv 加载 `examples/` 扩展；本地复现可 `uv build --wheel` 之后 `--no-deps` 装进临时 venv）。另有一个 `docs-site` job 只做文档站的严格构建（`mkdocs build --strict`，命令同 `docs.yml`、不部署）：它在发布闸门里，死链、坏锚点在推 `main` 之前就拦住。
 - **发版**（`.github/workflows/release.yml`，手动派发）：从 `main` 或 tag 构建并在全新 venv 跑离线冒烟（含一段 inpainting）；`target=release` 时建 GitHub Release 并传 PyPI。
 
 ---

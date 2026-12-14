@@ -1,18 +1,16 @@
-# 构建并部署 MkDocs Material 文档站到 GitHub Pages。
-# 当前仅保留 workflow_dispatch（手动触发），避免公开仓库尚未开启 GitHub Pages 时推 main 导致部署失败。
-# 准备正式托管时：
-#   1. 在仓库 Settings -> Pages -> Build and deployment -> Source 选择 "GitHub Actions"
-#   2. 取消下方 push 触发块的注释
+# 构建并部署 MkDocs Material 文档站到 GitHub Pages（https://caca2331.github.io/FlowOCR/）。
+# 公开仓库的 Pages 来源是 "GitHub Actions"；推 main 时文档有改动就重新部署，也可以手动触发。
+# 构建命令和 ci.yml 的 docs-site job 相同（那边在发布闸门里先严格构建一遍），改一处要改两处。
 name: Docs
 
 on:
   workflow_dispatch:
-  # push:
-  #   branches: [main]
-  #   paths:
-  #     - "mkdocs.yml"
-  #     - "docs/**"
-  #     - ".github/workflows/docs.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mkdocs.yml"
+      - "docs/**"
+      - ".github/workflows/docs.yml"
 
 permissions:
   contents: read
@@ -21,7 +19,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:

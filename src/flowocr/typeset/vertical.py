@@ -682,7 +682,7 @@ class Plate:
 def plates(mode: str, src: list[list[float]], trs: list[list[float]], pad: float, per_col: bool, moved: bool,
            lines: list[list[float]] = ()) -> list[Plate]:
     """`col` 行的底板。`src` 是原文的列，`trs` 是译文占的矩形（竖排每列一块，`per_col`；横排一块），`lines` 是横排块逐行的矩形（`block`）。
-    * `src`：每列原文一块，外扩边距、不劈开（阶段 5 擦的就是它）；
+    * `src`：每列原文一块，外扩边距、不劈开（阶段 5 的擦除标记就是它）；`srcbox`：原文各列一整块；`none`：不画；
     * `text`：只盖译文（竖排每列一块，左右交叠的从中线劈开；横排逐行一块、拼成不重叠的几块，同普通行的 `text`；没给 `lines` 时整块一块）；
     * `textbox`：只盖译文，一整块（竖排几列、横排几行连成一块）；
     * `box`：一整块 = 原文各列 ∪ 译文；
@@ -690,6 +690,10 @@ def plates(mode: str, src: list[list[float]], trs: list[list[float]], pad: float
     * 横排的 `rows`（`block_rows`）：外扩过的原列和逐行外扩过的译文拼成不重叠的几块（`layout.pieces`），正好盖住它们的并、不是一整个大矩形。
     `moved`（人挪过位置）：盖原文和盖译文的分开算——原文那部分（`rows` 拼条、`box` 一块）留在原地，译文那部分另拼、跟着字走（调用方平移）。"""
     n, k = len(trs), len(src)
+    if mode == "none":
+        return []
+    if mode == "srcbox":
+        return [Plate(layout.padded(layout.union(src), pad), frozenset(range(n, n + k)))] if src else []
     srcs = [Plate(layout.padded(s, pad), frozenset({n + i})) for i, s in enumerate(src)]
     if mode == "src":
         return srcs

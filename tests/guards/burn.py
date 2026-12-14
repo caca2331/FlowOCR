@@ -1,6 +1,7 @@
 """阶段 5（烧进视频）的守卫。"""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -198,6 +199,11 @@ def plate_line(start: str, end: str, pos: str, w: int, h: int, extra: str = "", 
             f"m 0 0 l {w} 0 {w} {h} 0 {h}{{\\p0}}")
 
 
+def erase_line(start: str, end: str, pos: str, w: int, h: int) -> str:
+    """阶段 4 `plate_src=erase` 写的擦除标记：几何同底板，`Comment:`、Effect `fo-fx|erase`。"""
+    return "Comment:" + plate_line(start, end, pos, w, h, effect="fo-fx|erase")[len("Dialogue:"):]
+
+
 def t_burn_plates() -> None:
     """inpainting 读底板：按开始时间滑动筛出的和逐个扫的相同（集合和行序，含提前量的边界、\\move、打字机的 \\clip）；PlayRes 换像素；旧稿、取过色的稿报错。"""
     print("阶段 5：inpainting 读底板")
@@ -214,7 +220,7 @@ def t_burn_plates() -> None:
 
     def brute(t):
         on = [ev for ev in pl.evs if ev.start - PL.LEAD <= t < ev.end + PL.LEAD]
-        return ([pl.px(ev.rect_at(t)) for ev in on],
+        return ([pl.px(r) for r in (PL.region_at(ev, t, False) for ev in on) if r is not None],
                 [pl.px(r) for r in (PL.shown_at(ev, t) for ev in on) if r is not None])
     edges = {b + d for ev in pl.evs for b in (ev.start - PL.LEAD, ev.end + PL.LEAD) for d in (-1e-9, 0.0, 1e-9)}
     ts = sorted({n / 30 for n in range(106)} | {t for t in edges if t >= 0})
@@ -229,11 +235,67 @@ def t_burn_plates() -> None:
           at(1.4)[1][0] == at(1.4)[0][0] == (0, 0, 40, 20) and at(2.0)[1][0] == at(2.0)[0][0] == (50, 0, 90, 20), (at(1.4), at(2.0)))
     check("PlayRes 和视频尺寸不同：按比例换成像素", at(1.25, (640, 360))[0] == [(0, 0, 80, 40), (20, 200, 120, 260), (20, 20, 420, 60)],
           at(1.25, (640, 360)))
+    tilt = lambda a: PL.load(ASS_HEAD + plate_line("0:00:00.00", "0:00:01.00", "\\pos(0,50)", 100, 10, "\\org(0,55)\\frz%d" % a) + "\n",  # noqa: E731
+                             (320, 180))[0].at(0.5)
+    check("转过的底板（\\org\\frz，逆时针为正）：在屏范围（修补的掩码按它建）和要抹的部分都是转过的四边形，不是外接框；+30° 右端往上走、−30° 往下走",
+          tilt(30)[0] == tilt(30)[1] == [PL.Poly(((-2, 51), (84, 1), (89, 9), (2, 59)))] and tilt(30)[0][0].box == (-2, 1, 90, 60)
+          and tilt(-30)[0] == [PL.Poly(((2, 51), (89, 101), (84, 109), (-2, 59)))], (tilt(30), tilt(-30)))
     old = text.replace("fo-fx|plate", "fo-fx")
     check("旧稿（没有标、有绘图）报错；没有绘图的稿不报错、什么都不抹",
           raises(lambda: PL.load(old, (320, 180)), ValueError) and not PL.load(ASS_HEAD, (320, 180))[0].evs)
     cells = text.replace("m 0 0 l 50 0 50 30 0 30{\\p0}", "m 0 0 l 50 0 50 30 0 30")
     check("取过色的稿（底板换成了小格）报错，提示关掉取色重出", raises(lambda: PL.load(cells, (320, 180)), ValueError))
+
+    # 新路（FlowOCR Typeset 带裸词 erase）：只抹擦除标记，底板留在要烧的行里；按头判、不按有没有标记判
+    head = ASS_HEAD.replace("PlayResY: 180\n", "PlayResY: 180\nFlowOCR Typeset: plate=text alpha=0xB3 typewriter=on erase\n")
+    mark, drawn = erase_line("0:00:01.00", "0:00:02.00", "\\pos(10,100)", 50, 30), plate_line("0:00:01.00", "0:00:02.00", "\\pos(10,140)", 80, 20)
+    pl, rest = PL.load(head + mark + "\n" + drawn + "\n", (320, 180))
+    check("新路：抹的是擦除标记（Comment 行）；译文底板（fo-fx|plate）留在要烧的行里，标记不留",
+          pl.erase and len(pl.evs) == 1 and pl.at(1.5)[1] == [(10, 100, 60, 130)] and drawn in rest and mark not in rest, (pl.at(1.5), rest[-2:]))
+    pl, rest = PL.load(head + drawn + "\n", (320, 180))
+    check("新路：头里写了 erase 但一条标记都没有（每行都删了 ;plate）时不退回旧路，不把译文底板当成要抹的",
+          pl.erase and not pl.evs and drawn in rest)
+    erased = head.replace(" erase\n", " erased tidy\n")
+    check("裸词精确匹配：erased 不算 erase（走旧路，抹底板）；typeset_words 按空格切开",
+          not PL.load(erased + drawn + "\n", (320, 180))[0].erase and "tidy" in PL.typeset_words(erased)
+          and "erase" not in PL.typeset_words(erased))
+
+
+def t_burn_plates_turn() -> None:
+    """转过的行（倾斜块底板计划第 3、4 项）：阶段 5 读 `\\fscx` 链 + 转角 + 静态 `\\clip` 出的多边形；`\\fscx0` 不抹；没转的照旧是矩形。"""
+    print("阶段 5：转过的行按多边形抹")
+    from flowocr.burn import plates as PL
+    turn = "\\org(50,55)\\frz10"
+    grow = "\\fscx0\\t(100,101,\\fscx25.5)\\t(101,600,\\fscx100)\\t(800,801,\\fscx0)"
+    head = ASS_HEAD.replace("PlayResY: 180\n", "PlayResY: 180\nFlowOCR Typeset: plate=text alpha=0xB3 typewriter=on erase\n")
+    mark = "Comment:" + plate_line("0:00:00.00", "0:00:01.00", "\\pos(0,50)", 100, 10, turn + grow + "\\clip(0,40,80,80)",
+                                   effect="fo-fx|erase")[len("Dialogue:"):]
+    pl, _ = PL.load(head + mark + "\n", (320, 180))
+    ev = pl.evs[0]
+    check("\\fscx 链按时刻插值（小数照读）：0.1 s 前 0、0.1 s 跳到 25.5%、0.35 s 线性到一半、0.6–0.8 s 100%、0.8 s 收回 0",
+          [round(PL.scale_at(ev.text, ms), 4) for ms in (50, 100, 101, 350.5, 700, 800, 801)] == [0, 0, 0.255, 0.6275, 1, 1, 0],
+          [PL.scale_at(ev.text, ms) for ms in (50, 100, 101, 350.5, 700, 800, 801)])
+    check("\\fscx 是 0（段开始前、跳变的起点、段结束后）：这一刻不抹，在屏的整块照旧在（分组、推理按它）",
+          all(pl.at(t)[1] == [] and len(pl.at(t)[0]) == 1 for t in (0.05, 0.1)) and PL.load(head + mark + "\n", (320, 180))[0].at(0.9)[1] == [],
+          [pl.at(t) for t in (0.05, 0.1)])
+    whole, shown = PL.load(head + mark + "\n", (320, 180))[0].at(0.7)
+    full = PL.Poly(tuple((round(x), round(y)) for x, y in PL.cut(PL.core.turned_corners((0, 50, 100, 60), 50, 55, 10), (0, 40, 80, 80))))
+    check("满宽时：要抹的 = 在屏的整块 = 转过的矩形 ∩ 静态 \\clip（右端伸出 x = 80 的部分不抹）",
+          whole == shown == [full] and max(x for x, _ in full.pts) == 80, (whole, shown, full))
+    half = PL.load(head + mark + "\n", (320, 180))[0].at(0.3505)
+    k = PL.scale_at(ev.text, 350.5)
+    want = PL.Poly(tuple((round(x), round(y)) for x, y in PL.cut(PL.core.turned_corners((0, 50, 100 * k, 60), 50, 55, 10), (0, 40, 80, 80))))
+    check("拉到一半时：要抹的是从左沿长出的那一截（宽按这一刻的 \\fscx）转过去，在屏的整块仍是满宽",
+          half == ([full], [want]) and 0.6 < k < 0.65, (half, want, k))
+    drawn = plate_line("0:00:00.00", "0:00:01.00", "\\pos(0,50)", 100, 10, turn)
+    old_whole, old_shown = PL.load(ASS_HEAD + drawn + "\n", (320, 180))[0].at(0.5)
+    check("旧路（画出来的底板当擦除范围）：转过的底板没有 \\clip、没有 \\fscx，抹整个转过的矩形",
+          old_whole == old_shown and len(old_whole[0].pts) == 4, (old_whole, old_shown))
+    empty = mark.replace("\\clip(0,40,80,80)", "\\clip(200,0,300,10)")
+    check("转过的矩形 ∩ 空的 \\clip：不抹，在屏的整块也没有", PL.load(head + empty + "\n", (320, 180))[0].at(0.7) == ([], []))
+    check("PlayRes 和视频尺寸不同：多边形的顶点按比例换成像素",
+          PL.load(head + mark + "\n", (640, 360))[0].at(0.7)[0][0].pts == tuple((round(x * 2), round(y * 2)) for x, y in
+                                                                             PL.cut(PL.core.turned_corners((0, 50, 100, 60), 50, 55, 10), (0, 40, 80, 80))))
 
 
 def t_burn_inpaint() -> None:
@@ -325,7 +387,18 @@ def t_burn_inpaint() -> None:
               "稿里没有底板（没有要抹的）；行上另写了样式时按实际画的几种（plates_used）提示",
               notes[0] == [] and len(notes[1]) == 1 and "plate=rows" in notes[1][0] and len(notes[2]) == 1 and "没有要抹" in notes[2][0]
               and len(notes[3]) == 1 and "plate=textbox" in notes[3][0] and "原文可能没抹干净" in notes[3][0] and "实际盖着" in notes[3][0]
-              and len(notes[4]) == 1 and "plate=textbox" in notes[4][0] and ";plate=src" in notes[4][0], notes)
+              and len(notes[4]) == 1 and "plate=textbox" in notes[4][0] and "plate_src=erase" in notes[4][0], notes)
+        new = d / "erase.ass"                                    # 新路：抹擦除标记、译文底板照画
+        new.write_text(ASS_HEAD.replace("PlayResY: 180\n", "PlayResY: 180\nFlowOCR Typeset: plate=text alpha=0xB3 erase\n")
+                       + erase_line("0:00:01.00", "0:00:02.00", "\\pos(100,60)", 120, 60) + "\n"
+                       + plate_line("0:00:01.00", "0:00:02.00", "\\pos(100,60)", 120, 60) + "\n", encoding="utf-8")
+        nomark = d / "nomark.ass"
+        nomark.write_text("\n".join(ln for ln in new.read_text(encoding="utf-8").splitlines() if "fo-fx|erase" not in ln) + "\n",
+                          encoding="utf-8")
+        nn = [P.plan(x, video, out, inp, None, None, None, None, "libx264", "10", 95.0).notes
+              for x, inp in ((new, True), (new, False), (nomark, True))]
+        check("新路的提示：抹原文出的稿加 --inpaint 不提示；不加 --inpaint 提示原文不会被抹；头里写了抹原文但没有擦除标记时提示没有要抹的",
+              nn[0] == [] and len(nn[1]) == 1 and "--inpaint" in nn[1][0] and len(nn[2]) == 1 and "擦除标记" in nn[2][0], nn)
 
     tall = []
     for preset, rect in (("default", (200, 100, 1700, 900)), ("hq", (200, 300, 1700, 800))):
@@ -373,15 +446,14 @@ def t_burn_inpaint() -> None:
         check("lama 的引擎缓存（.engine、.lock）flowocr-trt remove 认得、会删", T.ours(eng))
 
 
-def t_burn_offset() -> None:
-    """起点不为 0 的源上阶段 5 的时间：整段烧、烧一段，底板路线和 inpainting 路线，每个源帧上字幕在不在屏、底板抹没抹——
-    ①mkv（start_time 2 s）、mpegts（约 1.4 s）和起点为 0 的 mp4 逐帧相同；②带音轨、画面比音轨晚起步的 mp4 和 mpegts，
-    和另有一路没映射的视频先起步的 mpegts 上，直接按源帧的 pts − 容器 start_time 判对错（ASS 的时间是这把尺，阶段 1 的 t_us
-    同一把），成品里音画的相对位置和源比（整段、从片头烧一段、从中间烧一段）。mpegts 上 seek 落到起点之后的关键帧、
-    或起点在最后一个关键帧之后一帧都解不出时，解码起点往前退，烧出来的还是那一段。推理换成全零输出的假会话（抹过的地方是黑的）。"""
-    print("阶段 5：起点不为 0 的源")
+@contextlib.contextmanager
+def _offset_rig():
+    """`t_burn_offset*` 共用的搭建：起点不为 0 的合成源（`offset_sources`）和四个带音轨的源、两段字幕加底板的 ASS、
+    `seen`（烧一次、逐帧读回 (源帧号, 白框在不在, 底板抹黑了没有)）与 `covered`。推理换成全零输出的假会话（抹过的地方是黑的）。
+    四个守卫各搭一份（合成源只读，成品写进各自的临时目录），好让 xdist 分给不同的 worker。"""
+    import types
+
     import numpy as np
-    from flowocr import timeaxis as TA
     from flowocr.burn import inpaint as I, pipeline as P
 
     class Zero:
@@ -416,6 +488,26 @@ def t_burn_offset() -> None:
             a = np.frombuffer(raw, np.uint8).reshape(-1, 180, 320).astype(float)
             return [(frame_no(f),bool(f[5:55, 5:75].mean() > 200), bool(f[110:170, 210:310].mean() < 10))
                     for f in a]
+        def covered(got, off, start, end):
+            """成品的源帧号连续，头尾和这段范围里应有的源帧（off + N / 30 落在 [start, end) 里）各最多差一帧。"""
+            ns = [x[0] for x in got]
+            want = [n for n in range(120) if (start or 0.0) <= off + n / 30 < (end or 99.0)]
+            return ns == list(range(ns[0], ns[-1] + 1)) and abs(ns[0] - want[0]) <= 1 and abs(ns[-1] - want[-1]) <= 1
+
+        yield types.SimpleNamespace(d=d, src=src, av=av, spans=spans, ass=ass, outs=outs, seen=seen, covered=covered)
+
+
+def t_burn_offset() -> None:
+    """起点不为 0 的源上阶段 5 的时间：整段烧、烧一段，底板路线和 inpainting 路线，每个源帧上字幕在不在屏、底板抹没抹——
+    ①mkv（start_time 2 s）、mpegts（约 1.4 s）和起点为 0 的 mp4 逐帧相同；②带音轨、画面比音轨晚起步的 mp4 和 mpegts，
+    和另有一路没映射的视频先起步的 mpegts 上，直接按源帧的 pts − 容器 start_time 判对错（ASS 的时间是这把尺，阶段 1 的 t_us
+    同一把），成品里音画的相对位置和源比（整段、从片头烧一段、从中间烧一段）。mpegts 上 seek 落到起点之后的关键帧、
+    或起点在最后一个关键帧之后一帧都解不出时，解码起点往前退，烧出来的还是那一段。搭建在 `_offset_rig`；本守卫管①和 mpegts 往前退，带音轨的源在 `t_burn_offset_av`（mp4、mpegts）和 `t_burn_offset_av_shifted`（early、late），其余反例在 `t_burn_offset_av_guards`。"""
+    print("阶段 5：起点不为 0 的源")
+    from flowocr import timeaxis as TA
+    from flowocr.burn import pipeline as P
+    with _offset_rig() as r:
+        d, src, ass, seen = r.d, r.src, r.ass, r.seen
         ranges = ((None, None), (1.4, 3.0), (3.4, 4.0))
         refs = {}
         for inpaint in (False, True):
@@ -426,6 +518,29 @@ def t_burn_offset() -> None:
                 check(f"{what}：mkv、mpegts 上每个源帧的字幕上下屏、底板抹没抹和起点为 0 的 mp4 逐帧相同",
                       not bad and any(r[1] for r in ref) and (not inpaint or any(r[2] for r in ref)),
                       {k: [(i, x, r) for i, (x, r) in enumerate(zip(v, ref)) if x != r][:3] for k, v in bad.items()})
+        rng = {(k, s): P.seek_args(P.plan(ass, src[k], d / "r.mp4", False, s, e, None, None, "libx264", "10", 95.0, "cpu"))
+               for k in ("ts", "mp4") for s, e in ranges[1:]}
+        check("mpegts 烧一段：-ss 1.4 落到 2 s 的关键帧、-ss 3.4 一帧都解不出，解码起点都往前退；mp4 不退",
+              rng["ts", 1.4].back and rng["ts", 1.4].p < 1.4 and rng["ts", 3.4].back and rng["ts", 3.4].p < 3.0
+              and not rng["mp4", 1.4].back and not rng["mp4", 3.4].back, rng)
+        with patch.object(TA, "seek_from", lambda v, s, tol, digits=3: s):
+            late = seen(src["ts"], True, 1.4, 3.0)
+            try:
+                tail = seen(src["ts"], False, 3.4, 4.0) != refs[False, 3.4]
+            except (RuntimeError, ValueError, subprocess.CalledProcessError):
+                tail = True
+        check("守卫会响：mpegts 上不往前退（照 -ss 1.4 直接解），烧出来的从 2 s 起、底板抹的时刻也错开；片尾 3.4 s 起那段一帧都烧不出",
+              late != refs[True, 1.4] and tail, (late[:2], tail))
+
+
+
+
+def _burn_offset_av(keys: tuple[str, ...]) -> None:
+    """`t_burn_offset` 的②：`keys` 里的带音轨的源，两条路线整段烧、烧一段，直接按源帧的 pts − 容器 start_time 判字幕上下屏，
+    成品音画相对位置和源比。四个源分两个守卫跑（`t_burn_offset_av`、`t_burn_offset_av_shifted`），好让 xdist 分给不同的 worker。"""
+    from flowocr.burn import pipeline as P
+    with _offset_rig() as r:
+        av, spans, outs, seen, covered = r.av, r.spans, r.outs, r.seen, r.covered
         # 带音轨、画面晚起步的源（early：另有一路没映射的视频先起步，容器起点不是音视频任何一路的起点）：字幕上下屏直接按
         # 源帧的 pts − S 判；inpainting 修补认的时刻（抹哪块底板按它定，抹的范围前后另有余量，不按字幕的起止判）逐帧核成
         # off + N / 30；成品里音画的相对位置按音轨里的两响对回源（`av_drift`），差不过一帧（画面时间戳落到 1/30 的格上，差半帧以内）。
@@ -434,13 +549,8 @@ def t_burn_offset() -> None:
         real = P.decoded
         avr = ((None, None), (0.0, 1.5), (1.4, 3.0))
 
-        def covered(got, off, start, end):
-            """成品的源帧号连续，头尾和这段范围里应有的源帧（off + N / 30 落在 [start, end) 里）各最多差一帧。"""
-            ns = [x[0] for x in got]
-            want = [n for n in range(120) if (start or 0.0) <= off + n / 30 < (end or 99.0)]
-            return ns == list(range(ns[0], ns[-1] + 1)) and abs(ns[0] - want[0]) <= 1 and abs(ns[-1] - want[-1]) <= 1
-
-        for k, v in av.items():
+        for k in keys:
+            v = av[k]
             off = video_origin(v)
             on = lambda n, off=off: any(a <= off + n / 30 < b for a, b in spans)   # noqa: E731
             for inpaint in (False, True):
@@ -461,6 +571,28 @@ def t_burn_offset() -> None:
                           not wrong and any(x[1] for x in got) and (not inpaint or len(clock) == len(got)) and covered(got, off, start, end)
                           and drift is not None and drift <= 1 / 30,
                           (wrong[:3], len(clock), len(got), got[0][0], got[-1][0], drift))
+
+
+def t_burn_offset_av() -> None:
+    """带音轨、画面比音轨晚起步的 mp4 和 mpegts（`_burn_offset_av`）。"""
+    print("阶段 5：起点不为 0、带音轨的源（mp4、mpegts）")
+    _burn_offset_av(("mp4", "ts"))
+
+
+def t_burn_offset_av_shifted() -> None:
+    """另有一路没映射的视频先起步的 mpegts（early）、音轨比画面晚起步的 mp4（late）（`_burn_offset_av`）。"""
+    print("阶段 5：起点不为 0、带音轨的源（early、late）")
+    _burn_offset_av(("early", "late"))
+
+
+def t_burn_offset_av_guards() -> None:
+    """`t_burn_offset_av` 的反例（守卫会响）与底板路线降帧率、视频晚于音轨起步时的 `--end`。"""
+    print("阶段 5：起点不为 0 的源，反例与降帧率")
+    import numpy as np
+    from flowocr import timeaxis as TA
+    from flowocr.burn import pipeline as P
+    with _offset_rig() as r:
+        d, av, spans, ass, outs, seen, covered = r.d, r.av, r.spans, r.ass, r.outs, r.seen, r.covered
         with patch.object(P, "first_frame", lambda *a, **k: 0.0):
             lost = seen(av["ts"], True)
         on = lambda n: any(a <= video_origin(av["ts"]) + n / 30 < b for a, b in spans)   # noqa: E731
@@ -501,22 +633,9 @@ def t_burn_offset() -> None:
                   "和带 -copyts 减 S 之后再降帧的对照逐帧相同；成品音画相对位置和源差不过一个输出帧",
                   got == want and any(x[1] for x in got) and drift is not None and drift <= 1 / f,
                   ([(i, x, y) for i, (x, y) in enumerate(zip(got, want)) if x != y][:3], len(got), len(want), drift))
-        rng = {(k, s): P.seek_args(P.plan(ass, src[k], d / "r.mp4", False, s, e, None, None, "libx264", "10", 95.0, "cpu"))
-               for k in ("ts", "mp4") for s, e in ranges[1:]}
-        check("mpegts 烧一段：-ss 1.4 落到 2 s 的关键帧、-ss 3.4 一帧都解不出，解码起点都往前退；mp4 不退",
-              rng["ts", 1.4].back and rng["ts", 1.4].p < 1.4 and rng["ts", 3.4].back and rng["ts", 3.4].p < 3.0
-              and not rng["mp4", 1.4].back and not rng["mp4", 3.4].back, rng)
         job = P.plan(ass, av["mp4"], d / "r.mp4", False, None, 4.0, None, None, "libx264", "10", 95.0, "cpu")
         check("视频晚于音轨起步、给 --end 4.0（视频在相对时间轴上 4.05 s 结束）：是烧一段，不当成整段烧到 4.05 s",
               bool(P.seek_args(job)) and abs(TA.duration(av["mp4"]) - 4.05) < 1e-3, P.seek_args(job))
-        with patch.object(TA, "seek_from", lambda v, s, tol, digits=3: s):
-            late = seen(src["ts"], True, 1.4, 3.0)
-            try:
-                tail = seen(src["ts"], False, 3.4, 4.0) != refs[False, 3.4]
-            except (RuntimeError, ValueError, subprocess.CalledProcessError):
-                tail = True
-        check("守卫会响：mpegts 上不往前退（照 -ss 1.4 直接解），烧出来的从 2 s 起、底板抹的时刻也错开；片尾 3.4 s 起那段一帧都烧不出",
-              late != refs[True, 1.4] and tail, (late[:2], tail))
 
 
 def t_burn_gap() -> None:
@@ -588,6 +707,45 @@ def t_burn_gap() -> None:
             _, hit, _ = seen(True)
         check("守卫会响：不保住缺口时底板路线断点之后的字幕整段错开（源帧上下屏判错）、inpainting 断点之后的那一响提前 15 s",
               any(n >= 60 for n in plate) and len(hit) == 2 and abs(hit[1] - 66) > 1, (plate[:3], hit))
+
+
+def t_inpaint_poly() -> None:
+    """修补器收多边形（倾斜块底板计划第 3 项）：掩码按多边形填、只贴它里面的像素；和同一范围的矩形逐像素相同；非 1080p 换算顶点。"""
+    print("阶段 5：修补器按多边形抹")
+    import numpy as np
+    from flowocr.burn import inpaint as I
+    from flowocr.burn.plates import Poly
+
+    class Zero:
+        def run(self, _, feed):
+            return [np.zeros_like(feed["image"])]
+
+    def go(img, rects, shown=None):
+        return I.Inpainter(I.PRESETS["default"], Zero(), 60.0, "cpu")(img, rects, rects if shown is None else shown)
+    white = np.full((1080, 1920, 3), 255, np.uint8)
+    tri = Poly(((300, 800), (900, 700), (920, 760), (320, 860)))      # 转过约 −9° 的一条
+    out = go(white, [tri])
+    inside, corner = out[790, 610], out[705, 320]                   # 四边形里的一点；外接矩形里、四边形外的一角
+    check("多边形：里面抹掉（假会话的补丁是黑的），外接矩形里多边形外的角不动",
+          inside.max() == 0 and corner.min() == 255, (inside, corner))
+    rect = (300, 700, 921, 861)
+    as_poly = Poly(((300, 700), (920, 700), (920, 860), (300, 860)))
+    check("轴对齐的四边形和同一范围的矩形逐像素相同（矩形路径不受影响）",
+          np.array_equal(go(white, [rect]), go(white, [as_poly])))
+    half = Poly(((300, 800), (600, 750), (620, 810), (320, 860)))
+    out = go(white, [tri], [half])
+    check("打字机：在屏的整块按满宽的多边形推理，只贴这一刻要抹的那一截",
+          out[800, 450].max() == 0 and out[760, 800].min() == 255, (out[800, 450], out[760, 800]))
+    inp = I.Inpainter(I.PRESETS["default"], Zero(), 60.0, "cpu")
+    tri2 = Poly(((300, 760), (900, 700), (920, 800), (320, 860)))       # 外接矩形同 tri、顶点不同
+    inp(white, [tri], [tri])
+    inp(white, [tri2], [tri2])
+    check("修补器按多边形比这一帧的底板：外接矩形相同、顶点不同也算变了（缓存重来）", inp.keeps[0] == [tri2] and tri.box == tri2.box, inp.keeps[0])
+    small = np.full((540, 960, 3), 255, np.uint8)
+    q = Poly(((150, 400), (450, 350), (460, 380), (160, 430)))
+    out = go(small, [q])
+    check("非 1080p：顶点换到等效 1080p 修补、换回来只贴多边形里的像素",
+          out[395, 305].max() == 0 and out[352, 160].min() == 255, (out[395, 305], out[352, 160]))
 
 
 def t_inpaint_still() -> None:
@@ -965,7 +1123,7 @@ def t_inpaint_carry() -> None:
     check("排除的是源头那一帧和这一帧的底板：源头那一帧有字、后来不是底板的地方不算变化，一串接着用到底", (frames(inp), inp.stats["carried"]) == ([0, 3], 1),
           (frames(inp), inp.stats))
     inp, _ = go(chain, 7, frame=text, cls=mutant(("""        for q in par.orects:
-            if (o := overlap(q, r)) is not None:
+            if (o := overlap(box_of(q), r)) is not None:
                 part(valid, r, o)[:] = False
 """, """        part(valid, r, par.box)[:] &= ~par.rmask
 """), name="outside_same"))
@@ -1023,8 +1181,10 @@ def t_burn_chain() -> None:
               and "plate=src" not in (d / "a" / "tracks-default.ass").read_text(encoding="utf-8-sig"), made)
         rc = R.main([str(tp), "--outdir", str(d / "b"), "--burn", "inpaint"])
         final = (d / "b" / "tracks-default.ass").read_text(encoding="utf-8-sig")
-        check("--burn inpaint：没给 plate 时带上 plate=src，出 .inpaint.mp4",
-              rc == 0 and "plate=src" in final and (d / "b" / "tracks-default.inpaint.mp4").is_file(), sorted(p.name for p in (d / "b").iterdir()))
+        info = next(ln for ln in final.splitlines() if ln.startswith("FlowOCR Typeset:")).split()
+        check("--burn inpaint：没给 plate / plate_src 时带上 plate_src=erase（不画底板、写擦除标记），出 .inpaint.mp4",
+              rc == 0 and "erase" in info and "plate=none" in info and "\nComment:" in final and "fo-fx|erase" in final
+              and "fo-fx|plate" not in final and (d / "b" / "tracks-default.inpaint.mp4").is_file(), sorted(p.name for p in (d / "b").iterdir()))
         check("--burn 配非叠加预设、inpainting 配 plate_color=on：报错，一个文件都不写",
               raises(lambda: R.main([str(tp), "--outdir", str(d / "c"), "--preset", "script", "--burn", "plate"]), SystemExit)
               and raises(lambda: R.main([str(tp), "--outdir", str(d / "c"), "--burn", "hq", "--opt", "plate_color=on"]), SystemExit)

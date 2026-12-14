@@ -22,11 +22,14 @@
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+import numpy as np
 
 from flowocr import extensions, placeholders, provenance, richtext
 from flowocr.output import export, layout
@@ -36,7 +39,9 @@ from flowocr.typeset import assfile, grow, platecolor, ruby, vertical
 EFFECT_SRC, EFFECT_FX = "fo-src|", "fo-fx"
 """处理过的源行 Effect 的前缀（后面是原来的 Effect，`restore` 去掉它）；生成行的 Effect。"""
 EFFECT_PLATE = EFFECT_FX + "|plate"
-"""底板行的 Effect（底板取色的小格也是）：阶段 5 的 inpainting 只认它，抹掉它盖住的区域；扩展效果画的绘图仍是 `fo-fx`，不抹。"""
+"""画出来的底板行的 Effect（底板取色的小格也是）；扩展效果画的绘图仍是 `fo-fx`。阶段 5 的旧路（稿不是按抹原文出的）把它当擦除范围。"""
+EFFECT_ERASE = EFFECT_FX + "|erase"
+"""擦除标记的 Effect（`plate_src=erase`）：和 `src` 画法的底板同样的几何，写成 `Comment:` 行、不渲染，阶段 5 的 `--inpaint` 按它抹原文。"""
 FX_STYLE_SUFFIX = ".fo-fx"
 """派生样式名的后缀。`restore` 按它删派生样式，所以要一个用户不会自己起的名字（`.fx` 会撞上手起的 `Sign.fx`）。"""
 INFO_KEY = "FlowOCR Typeset"
@@ -44,7 +49,16 @@ VIDEO_KEY = "FlowOCR Video"
 """`[Script Info]` 里源视频的路径（阶段 3 照产物的 provenance 写，`provenance.portable` 的写法）：底板取色要读它。"""
 
 OVERLAY_COLOR = "101010"
-"""底板颜色（ASS 的 BBGGRR）：近黑。透明度另给（`plate_alpha`）。"""
+"""底板颜色的默认值（ASS 的 BBGGRR）：近黑。用户用 `plate_fill` 改（写 RRGGBB），不透明度另给（`plate_opacity`）。"""
+PLATE_SRC = ("cover", "keep", "erase")
+"""`plate_src`：原文用底板遮住 / 不管 / 抹掉（阶段 4 写擦除标记，阶段 5 `--inpaint` 抹）。"""
+PLATE_SHAPES = ("rows", "tidy", "block")
+"""`plate_shape`：画出来的底板逐行 / 修整齐（`layout.tidy`）/ 每条字幕一整块。"""
+LEGACY_PLATE = {"rows": ("cover", "on", "rows"), "box": ("cover", "on", "block"), "text": ("keep", "on", "rows"),
+                "textbox": ("keep", "on", "block"), "src": ("cover", "off", "rows")}
+"""旧的 `plate=` 值 → (`plate_src`, `plate_tr`, `plate_shape`)：照旧能用，不写进手册（owner 2026-12-12）。"""
+ERASE_OPACITY = 30
+"""`plate_src=erase` 且没给不透明度时译文底板的不透明度（%）：抹过的地方不用遮，薄薄一层衬字（owner 2026-12-12）。"""
 OFFMAIN_COLOR = "FFD773"
 """`dev` 里非主轨聚类的字色（BBGGRR）：#73d7ff 浅蓝（owner 2026-09-25：原来的淡红和白字区别不够明显）。"""
 UI_COLOR = "33E0FF"
@@ -63,7 +77,7 @@ TYPEWRITER_MODES = ("off", "on", "dim")
 FONT_PROBE = "Hamburgefonstiv 0123"
 MISSING_FONT = "FlowOCR No Such Font"
 """核 `latin_font` 找不找得到：`FONT_PROBE` 在它和一个不存在的字体名（libass 换的替身）下量出来的宽、留白、高都一样，就打提示。"""
-FO_PARAMS = {"ev", "key", "box", "va", "pitch", "em", "bw", "le", "syn", "fit", "rows", "cap", "plate", "path", "scroll", "tw", "grow", "rowt", "wrap",
+FO_PARAMS = {"ev", "key", "box", "va", "pitch", "em", "bw", "le", "syn", "fit", "rows", "cap", "plate", "plate_tr", "plate_shape", "path", "scroll", "tw", "grow", "rowt", "wrap",
              "off", "grp", "why", "was", "spk", "col", "flow"}
 """内置认得的 `fo` 参数；扩展效果的名字另加。不认识的当场报错（`unknown=ignore` 才跳过）。"""
 ACTOR_REGION = r"(?:[^/]*/)?r(\d+)"
@@ -71,6 +85,9 @@ ACTOR_REGION = r"(?:[^/]*/)?r(\d+)"
 KIND_OF_STYLE = {"Panel": "block", "Choice": "choice", "Offmain": "offmain", **dict.fromkeys(draft.NAME_STYLES, "name")}
 GROW_LEAD = 1.0
 """底板跟着原文长时，原文的右沿往前领先这么多个行高（约一个字宽）：原文实际比匀速快时不露出一截。"""
+TURN_PAD = 2
+"""转过的行（`turn`）的底板和擦除标记比 `layout.plate_pad` 再多扩这么多像素：摆正的框转过去比外接正框紧，多扩 2 px 漏字就和外接正框一样
+（倾斜块底板计划的读数，1080p 上量的；别的分辨率 PlayRes 等于视频尺寸，相对量跟着变）。"""
 
 
 @dataclass(frozen=True)
@@ -81,6 +98,7 @@ class Look:
     别的字体文件不在系统字体目录里时设 `FLOWOCR_FONTS`）。"""
     alpha: int
     plate: str
+    """画出来的底板的画法（`layout.INNER_MODES`）：由 `plate_src` / `plate_tr` / `plate_shape` 推出来（`inner_plate`）。"""
     typewriter: str
     fade: str
     label: bool
@@ -88,11 +106,20 @@ class Look:
     plate_color: str = "off"
     flow: str = "auto"
     latin_font: str = export.FONT_LATIN
+    erase: bool = False
+    """`plate_src=erase`：另写擦除标记（`EFFECT_ERASE`），阶段 5 按它抹原文。"""
+    tidy: bool = False
+    """`plate_shape=tidy`：画出来的逐行底板修整齐（`layout.tidy`）。"""
+    block: bool = False
+    """`plate_shape=block`。整份的画法里一般看得出（`layout.whole`），只有不画（`none`）时看不出，行上 `plate_tr=on` 要靠它画成一整块。"""
+    fill: str = OVERLAY_COLOR
+    """底板颜色（BBGGRR）。"""
 
 
 LOOKS = {
     # owner 2026-10-31：底板默认不取色、只用近黑底（取色留作 --opt plate_color=on）
-    "default": Look(0x20, "rows", "on", "on", False, False),
+    # owner 2026-12-12：不透明度 94%（原来 α 0x20 ≈ 87%，白字透出原文字形；看 100–85% 的阶梯定的）
+    "default": Look(0x0F, "rows", "on", "on", False, False),
     # owner 2026-09-24：开发看——底板 50%、UI 黄字、非主轨浅蓝、底板内侧右上角红字区域号（颜色与编号位置 09-25 改）；
     # 底板不取色：半透明的近黑底板看得见底下的原文
     "dev": Look(0x80, "rows", "on", "on", True, True),
@@ -244,6 +271,82 @@ def body_params(p: dict) -> dict:
         raise ValueError(f"va 只能是 {' / '.join(layout.VALIGNS)}：{va!r}")
     syn = {int(v) for v in str(p["syn"]).split()} if p.get("syn") not in (None, True) else set()
     return {"va": va, "pitch": num("pitch"), "em": num("em"), "bw": num("bw"), "le": num("le"), "synth": syn}
+
+
+def turn_of(frz: str | None, org: str | None, box: list, pos: str | None) -> str:
+    """源行行首块的 `\\frz`（整行转角）落成每个生成行都带的 `\\org(…)\\frz…`：正文、底板、编号绕同一个点一起转。
+    转轴取人 / 阶段 3 写的 `\\org`；没写就取原文框并集的中心，再没有取 `\\pos`。角度是 0 或没有转轴是空串（不转）。
+    阶段 3 给倾斜的整块（`analyze.tilt`）写这两个 tag，`box` 是摆正时的行框，所以排版照常（竖排列逐字摆好）、最后整块转。"""
+    a = float(frz) if frz else 0.0
+    if not a:
+        return ""
+    if org:
+        c = assfile.numbers(org)[:2]
+    elif box:
+        c = [(min(r[0] for r in box) + max(r[2] for r in box)) / 2, (min(r[1] for r in box) + max(r[3] for r in box)) / 2]
+    elif pos:
+        c = assfile.numbers(pos)[:2]
+    else:
+        return ""
+    return "\\org(%.0f,%.0f)\\frz%g" % (c[0], c[1], a)
+
+
+TURN = re.compile(r"\\org\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)\\frz?(-?[\d.]+)")
+"""`turn_of` 写出去的转轴和转角（阶段 5 读擦除范围也用它）。"""
+
+
+def turn_params(text: str) -> tuple[float, float, float] | None:
+    """一行里的 `\\org(x,y)\\frz<角度>` → (x, y, 角度)；没有或角度是 0 是 None。"""
+    m = TURN.search(text)
+    return (float(m[1]), float(m[2]), float(m[3])) if m and float(m[3]) else None
+
+
+def turned_corners(rect, ox: float, oy: float, deg: float) -> list[tuple[float, float]]:
+    """矩形 `[x0, y0, x1, y1]` 绕 (ox, oy) 逆时针转 `deg` 度（同 `\\frz`，画面 y 朝下）之后的四个角：左上、右上、右下、左下。"""
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return [((x - ox) * c + (y - oy) * s + ox, -(x - ox) * s + (y - oy) * c + oy)
+            for x, y in ((rect[0], rect[1]), (rect[2], rect[1]), (rect[2], rect[3]), (rect[0], rect[3]))]
+
+
+def turn_limit(rect, pad: float, turn: str, rows=()) -> str:
+    """转过的行的擦除标记的静态 `\\clip`（倾斜块底板计划第 3 项，owner 提的交集）：这块擦除矩形 `rect` 盖着的原文框（`rows` 里和它相交的）
+    各自绕写出去的转轴转过去，取外接正框，再外扩不含 `TURN_PAD` 的边距；坐标往外取整（阶段 5 的 `\\clip` 只认整数）。
+    阶段 5 抹"转过的擦除矩形 ∩ 它"：转过去伸出外接正框的四个角不抹。按原文框算、不从 `rect` 反减边距：上下挨着的两行外扩后会在中间劈开
+    （`layout.plate_rects`），劈开的那一边减去整个边距会切进原文。`rows` 里没有相交的（不该发生）按 `rect` 去掉边距算。"""
+    tp = turn_params(turn)
+    if tp is None:
+        return ""
+    cores = [r for r in rows if min(r[2], rect[2]) > max(r[0], rect[0]) and min(r[3], rect[3]) > max(r[1], rect[1])] \
+        or [[rect[0] + pad, rect[1] + pad, rect[2] - pad, rect[3] - pad]]
+    pts = [p for r in cores for p in turned_corners(r, *tp)]
+    m = pad - TURN_PAD
+    return "\\clip(%d,%d,%d,%d)" % (math.floor(min(p[0] for p in pts) - m), math.floor(min(p[1] for p in pts) - m),
+                                    math.ceil(max(p[0] for p in pts) + m), math.ceil(max(p[1] for p in pts) + m))
+
+
+def plate_pad_of(x: dict, size: float) -> float:
+    """这一行底板的边距：`layout.plate_pad`，转过的行（`turn`）再加 `TURN_PAD`。"""
+    return layout.plate_pad(size) + (TURN_PAD if x["turn"] else 0)
+
+
+OWN_FRZ = re.compile(r"\\frz(-?[\d.]+)")
+PAIR = re.compile(r"\((-?[\d.]+),(-?[\d.]+)")
+
+
+def own_turn(turn: str, where: str, tail: str) -> tuple[str, str, str] | None:
+    """整行要转（`turn` 是 `turn_of` 的 `\\org(…)\\frz…`）、这个元素自己又带 `\\frz` 的（竖排里侧躺的字，`vertical` 的 `\\frz-90`，绕自己的 `\\pos` 转）：
+    后写的 `\\frz` 会盖掉整行的，`\\org` 又会把它的转轴挪到整块中心。两次转合成一次——锚点绕整块中心转过去、角度相加、不写 `\\org`（转轴回到自己的锚点）。
+    返回新的 `(turn, where, tail)`；锚点不是 `\\pos` 的（`\\move`）返回 None，照原样写。"""
+    org, pos = PAIR.search(turn[turn.index("\\org"):]), PAIR.match(where[len("\\pos"):]) if where.startswith("\\pos(") else None
+    if org is None or pos is None:
+        return None
+    c, a = (float(org[1]), float(org[2])), float(turn.rsplit("\\frz", 1)[1])
+    px, py = float(pos[1]), float(pos[2])
+    r = math.radians(a)
+    dx, dy = px - c[0], py - c[1]
+    x, y = c[0] + dx * math.cos(r) + dy * math.sin(r), c[1] - dx * math.sin(r) + dy * math.cos(r)
+    return "", "\\pos(%.1f,%.1f)" % (x, y), OWN_FRZ.sub(lambda m: "\\frz%g" % round(float(m[1]) + a, 3), tail)
 
 
 def text_rows(text: str) -> tuple[list[list[tuple]], list[str], str, int | None]:
@@ -398,13 +501,16 @@ def derive_style(r: assfile.Row, name: str) -> str:
     return str(d)
 
 
-def plate_el(rect: list[float], back: str, clip: str = "") -> Element:
+def plate_el(rect: list[float], back: str, clip: str = "", erase: bool = False) -> Element:
     """一块底板：矩形 `[x0, y0, x1, y1]` 画成一条绘图（左上角锚点），`back` 是颜色和透明度；跟着源行淡入淡出。
-    `clip`：跟着字长的底板的 `\\clip` 和它的 `\\t`（`grow`），静态的是空。"""
+    `clip`：跟着字长的底板的 `\\clip` 和它的 `\\t`（`grow`），静态的是空。
+    `erase`：擦除标记（kind `erase`、Effect `EFFECT_ERASE`，`emit` 写成 `Comment:` 行）：取色、区域号都不把它当底板。"""
     x0, y0, x1, y1 = (round(v) for v in rect)     # 四条边各自取整再算宽高：位置和宽高分开取整，上下相邻的两块之间会空一像素的缝
     w, h = x1 - x0, y1 - y0
     return Element(0, x0, y0, "\\an7", "\\p1\\bord0\\shad0" + back + clip,
-                   "m 0 0 l %.0f 0 %.0f %.0f 0 %.0f{\\p0}" % (w, w, h, h), "plate", fade=True, effect=EFFECT_PLATE)
+                   "m 0 0 l %.0f 0 %.0f %.0f 0 %.0f{\\p0}" % (w, w, h, h), "erase" if erase else "plate", fade=True,
+                   effect=EFFECT_ERASE if erase else EFFECT_PLATE)
+
 
 
 def carry_rows(rows: list[list[tuple]]) -> list[list[tuple]]:
@@ -661,16 +767,40 @@ class Typesetter:
         self.H = 1080                           # 画面高（run 时从 PlayResY 读）：扩出行时别扩出画面
         self.notes: list[tuple[int, str]] = []
         self.plates_used: set[str] = set()      # 实际画了底板的样式（行上写的 `plate=…` 会和整份的不同），记进 `FlowOCR Typeset` 给阶段 5 提示
+        self.white: set[str] = set()            # 主色是默认白的样式（`run` 填）：浅色底色时只给它们改深色字（`fill_tag`）
+        lab = platecolor.bgr_to_lab(np.array([[int(look.fill[i:i + 2], 16) for i in (0, 2, 4)]], np.uint8))[0]
+        # 浅色、不透明度 ≥ 50% 的底色；取色时底板换成画面色、正文色由 `platecolor.recolor_text` 定，底色不起作用
+        self.light = bool(look.plate_color != "on" and lab[0] > platecolor.DARK_L and look.alpha <= alpha_of(50))
         self.counts: dict[str, int] = {}
         self.fills: dict[tuple[str, str], int] = {}  # （占位, 换成的值）-> 处数
 
-    def plate_mode_of(self, src, p: dict) -> str:
-        """这一行的底板样式：行上写了 `plate=…` 用它，否则用整份的；写的不认识就打提示、用整份的。"""
+    def plate_mode_of(self, src, p: dict) -> tuple[str, bool]:
+        """这一行画出来的底板的（画法, 修不修整齐）。只管画出来的底板，擦除标记总按整份的 `plate_src`。
+        - 默认用整份的；
+        - 行上写了 `plate=<旧值>`（字符串；阶段 3 普通行写的是不带值的 `;plate`，读出来是 True）：先按它展开成原文 / 译文 / 形状；
+        - 行上的 `plate_tr=on|off`、`plate_shape=rows|tidy|block` 再逐项覆盖；原文一项照整份（抹原文时译文垫底就是 `text`），写了旧值的照旧值。
+        只写了旧值、没写这两项的，画法就是旧值、不修整齐（几何同以前）。写的不认识就打提示、那一项按整份的。"""
+        look = self.look
+        src_, tr, shape = ("erase" if look.erase else "cover" if look.plate in ("rows", "box", "src", "srcbox") else "keep",
+                           "on" if look.plate in ("rows", "box", "text", "textbox") else "off",
+                           "block" if layout.whole(look.plate) or look.block else "tidy" if look.tidy else "rows")
         v = p.get("plate")
-        mode = v if isinstance(v, str) and v in layout.PLATE_MODES else self.look.plate
-        if isinstance(v, str) and v not in layout.PLATE_MODES:
-            self.notes.append((src.no, f"plate 只能取 {list(layout.PLATE_MODES)}，这一行写的是 {v!r}：按整份的 {self.look.plate} 画"))
-        return mode
+        legacy = isinstance(v, str) and v in layout.PLATE_MODES
+        if isinstance(v, str) and not legacy:
+            self.notes.append((src.no, f"plate 只能取 {list(layout.PLATE_MODES)}，这一行写的是 {v!r}：按整份的画"))
+        own_tr, own_shape = p.get("plate_tr"), p.get("plate_shape")
+        if own_tr is not None and own_tr not in ("on", "off"):
+            self.notes.append((src.no, f"plate_tr 只能是 on / off，这一行写的是 {own_tr!r}：按整份的画"))
+            own_tr = None
+        if own_shape is not None and own_shape not in PLATE_SHAPES:
+            self.notes.append((src.no, f"plate_shape 只能取 {list(PLATE_SHAPES)}，这一行写的是 {own_shape!r}：按整份的画"))
+            own_shape = None
+        if legacy and own_tr is None and own_shape is None:
+            return v, False
+        if legacy:                                   # 行上的旧值连原文一项一起定（plate=rows 在抹原文的稿里也照样盖原文）
+            src_, tr, shape = LEGACY_PLATE[v]
+        tr, shape = own_tr or tr, own_shape or shape
+        return inner_plate(src_, tr, shape), shape == "tidy"
 
     def used(self, mode: str, plate_els: list) -> None:
         """记下这一行实际生成了底板事件的样式（阶段 5 按它提示抹的范围，`FlowOCR Typeset` 的 `plates_used`）：一条底板事件都没生成的不记。
@@ -722,6 +852,8 @@ class Typesetter:
         used = sorted({s.style for s in srcs.values()})
         fallback = styles.get("Default") or next(iter(styles.values()), None)
         base_style = {s: styles.get(s) or fallback for s in used}
+        self.white = {s for s, r in base_style.items()
+                      if r is not None and s in draft.STYLES and r.get("PrimaryColour").strip().upper() == draft.STYLE_FILL}
         for s in used:
             if s not in styles:
                 self.notes.append((0, f"样式 {s!r} 不存在，派生样式照 {fallback.get('Name').strip() if fallback else '（无）'} 生成"))
@@ -806,6 +938,7 @@ class Typesetter:
         if info is not None:
             lk = self.look
             val = f"plate={lk.plate} alpha=0x{lk.alpha:02X} typewriter={lk.typewriter} fade={lk.fade} flow={lk.flow}" \
+                  f"{' erase' if lk.erase else ''}{' tidy' if lk.tidy else ''}{f' fill={rgb_of(lk.fill)}' if lk.fill != OVERLAY_COLOR else ''}" \
                   f"{' label' if lk.label else ''}{' colors' if lk.colors else ''}" \
                   f"{f' plate_color={platecolor.VERSION}' if lk.plate_color == 'on' else ''}" \
                   f"{f' latin_font={lk.latin_font}' if hz or lk.latin_font != export.FONT_LATIN else ''}" \
@@ -853,6 +986,7 @@ class Typesetter:
         was = parse_was(p.get("was"))
         pos, move, an, fad = (assfile.first_tag(text, k) for k in ("pos", "move", "an", "fad"))
         fs = assfile.first_tag(text, "fs", lead_only=True)      # 整行的字号；行内的 A{\fs80}B 只管后面几个字，不算
+        frz, org = (assfile.first_tag(text, k, lead_only=True) for k in ("frz", "org"))   # 整行的转角、转轴（`turn_of`）
 
         def same(tag_args, recorded):                  # tag 的参数用逗号，fo 里记的用空格
             return tag_args is not None and assfile.numbers(tag_args) == assfile.numbers(recorded)
@@ -921,6 +1055,10 @@ class Typesetter:
              "translated": fit == "tr", "path": path_of(p["path"]) if p.get("path") and not moved else None,
              "scroll": box4(p["scroll"]) if p.get("scroll") not in (None, True) and p.get("path") and not moved else None,
              "region": int(m[1]) if m else -1, "start_us": s0, "end_us": e0}
+        x["turn"] = turn_of(frz, org, box, pos)
+        if x["turn"] and x["path"]:
+            self.notes.append((src.no, "按轨迹走的行不转（\\frz 不用）"))
+            x["turn"] = ""
         if p.get("col"):
             x["src_rowt"] = rowt_given             # 原文各列的首字时刻：人写了 \k 也照它（底板、src 擦除），见 `vertical.col_timing`
             return self.col_lay_out(x)
@@ -1022,14 +1160,16 @@ class Typesetter:
     def generate(self, x: dict, widths: dict, W: int) -> list[tuple[str, str]]:
         """第 2 步（元素）按种类摆好，其余（编号、扩展挂点、第 3 步运动、第 4 步时间效果）面板和普通条目走同一条路。"""
         src, look, p = x["src"], self.look, x["src"].fo
-        back = "\\1c&H%s&\\1a&H%02X&" % (OVERLAY_COLOR, look.alpha)
+        back = "\\1c&H%s&\\1a&H%02X&" % (look.fill, look.alpha)
+        erase = look.erase and bool(p.get("plate"))         # 行上删了 `;plate` 的既不画也不抹（同旧的 plate=src）
+        x["erase_rects"] = []
         fad = assfile.numbers(x["fad"]) if x["fad"] and look.fade == "on" else []
         x["fad_ms"] = (int(fad[0]), int(fad[1])) if len(fad) == 2 else (0, 0)
         if any(x["fad_ms"]):
             self.count("fade")
         actor, style = src.actor, src.style
         s_us, e_us, size = x["start_us"], x["end_us"], x["size"]
-        x["pad"] = pad = layout.plate_pad(size)
+        x["pad"] = pad = plate_pad_of(x, size)
         user_where = "\\move(%s)" % x["move"] if x["move"] else "\\pos(%s)" % x["pos"] if x["pos"] else ""
         segs, base = [(s_us, e_us, None, None)], (0, 0)
         els: list[Element] = []
@@ -1041,11 +1181,19 @@ class Typesetter:
             base = x["base"]
         elif x["kind"] == "block":
             box = [x["box"][0]] if x["box"] else []
-            plates = layout.plate_rects(box, [], None, "box", pad) if p.get("plate") and box else []
+            # 面板按整份的画法门控，不读行上的 `plate`（阶段 3 给每个面板都写了 `plate=box`，不是人写的覆盖）
+            if p.get("plate_tr") is not None or p.get("plate_shape") is not None:
+                self.notes.append((src.no, "面板的底板按整份画，行上的 plate_tr / plate_shape 不起作用"))
+            frame = layout.plate_rects(box, [], None, "box", pad) if p.get("plate") and box else []
+            plates = frame if look.plate != "none" else []
             els += [plate_el(pl, back) for pl in plates]
+            if erase:
+                x["erase_rects"] = frame
+                els += [plate_el(pl, back, turn_limit(pl, pad, x["turn"], box), erase=True) for pl in frame]
             body = "\\N".join(x["wrapped"])
-            if box and not x["moved"]:
-                els.append(Element(1, box[0][0], box[0][1], "\\an7", "\\fs%d" % size, body, "text", tail2=x["lead"], fade=True))
+            if box and not x["moved"]:                         # 正文整块落在面板的底板里：浅色底时改深色字
+                dark = self.fill_tag(style, "box", False) if plates else ""
+                els.append(Element(1, box[0][0], box[0][1], "\\an7", "\\fs%d%s" % (size, dark), body, "text", tail2=x["lead"], fade=True))
             else:                                              # 人挪过（\pos / \move）或改过锚点：照人给的画
                 els.append(Element(1, 0, 0, "\\an%d" % x["an"] if x["moved"] else "\\an7", "\\fs%d" % size, body, "text",
                                    where=user_where, tail2=x["lead"], fade=True))
@@ -1065,7 +1213,8 @@ class Typesetter:
             tw = [tokens_width(t, sz, x["font"], widths) for t, sz in zip(tok, sizes)]
             line_ws = [[sum(widths.get((x["font"], s), 0.0) * (z or sz) for s, z in ln) if ln else None for ln in drawn_runs(t)]
                        for t, sz in zip(tok, sizes)]                  # 画出来的每行的宽（读音按它定中心、缩字号；空行 None）
-            plate_mode = self.plate_mode_of(src, p)
+            plate_mode, tidy = self.plate_mode_of(src, p)
+            dark = self.fill_tag(style, plate_mode, x["moved"])   # 浅色底时的深色字：等底板真画出来了才加（下面两处）
             if x["scroll"]:
                 # D3：按原文的进度比例滚。译文自不必说；原文重画也走它——叠加的字体和原文的字宽不同，一整句几千像素差几个百分点，
                 # 只按前沿对齐的话尾巴出屏时错开几百像素。轨迹、排字框、平移基准一起换（同一个换算，排出来的位置和轨迹一致）
@@ -1085,30 +1234,25 @@ class Typesetter:
                 ys = [(r[1] + r[3]) / 2 - export.ink_dy(x["font"]) * sz for r, sz in zip(box, sizes)]
                 x["rubies"] = [ruby.place(m, a, y, "middle", align, sz, lw, x["font"], widths, W)
                                for m, a, y, sz, lw in zip(marks, ink, ys, sizes, line_ws)]
-                # 译文行数和原文整块不同（n ≠ k）：底板盖住原文整块 ∪ 译文各行
-                spread = bool(x["reflow"]) and len(box) != len(x["src_box"])
-                if spread and plate_mode == "rows" and p.get("plate"):
-                    # 逐行配对盖不全原文、又会上下叠：译文各行、原文各行、读音拼成不重叠的横条，记下每条盖着谁（跟着字长时按它找这一条的几段）
-                    got = layout.row_bands(box, tw, ink, align, text_hs(x, size, tok), x["src_box"], pad,
-                                           [q.rect for rs in x["rubies"] for q in rs])
-                    bare = plates = [b for b, _ in got]
-                    x["bands"] = [c for _, c in got]
-                else:
-                    cover_w = [w if inked(t) else 0.0 for t, w in zip(tok, tw)] if plate_mode == "textbox" else tw   # textbox 不算没字的行
-                    bare = (layout.plate_rects(x["src_box"] if plate_mode == "src" else box, cover_w, ink, plate_mode, pad, align,
-                                               text_hs(x, size, tok), src_rows=x["src_box"] if spread else None) if p.get("plate") else [])
-                    plates = (bare if plate_mode == "src"            # 只盖原文：译文扩出的行、读音都不并进来
-                              else ruby.with_rubies(bare, [[q.rect for q in rs] for rs in x["rubies"]], plate_mode, pad))
                 clip = ""
                 if x["scroll"]:
                     # 横滚：底板不动、盖住原文滑过的那条带（时长同源行）；字跟着轨迹走、横向裁到条带里，比屏窄的 ticker 不画到条带外
                     band = x["scroll"]
-                    plates = [layout.padded(band, pad)] if p.get("plate") else []
+                    frame = [layout.padded(band, pad)] if p.get("plate") else []
+                    plates = frame if plate_mode != "none" else []
                     new = [replace(plate_el(pl, back), still=True) for pl in plates]
+                    if erase:
+                        x["erase_rects"] = frame
+                        new += [replace(plate_el(pl, back, erase=True), still=True) for pl in frame]
                     clip = "\\clip(%.0f,0,%.0f,%d)" % (band[0], band[2], self.H)
                 else:
-                    new = self.plate_els(x, plates, back, plate_mode, tok, tw, ink, align, widths)
-                self.used(plate_mode, new)
+                    plates, new = self.row_plates(x, plate_mode, back, tok, tw, ink, align, widths, tidy)
+                    if erase:
+                        x["erase_rects"], got = self.row_plates(x, "src", back, tok, tw, ink, align, widths, False, erase=True)
+                        new += got
+                self.used(plate_mode, [e for e in new if e.kind == "plate"])
+                if plates:
+                    ctag = dark + ctag
                 els += new
                 for i, (y, a, t, sz) in enumerate(zip(ys, axes, tok, sizes)):
                     first, full = x["rowt"][i] if x["rowt"] else (None, x["full_ms"])
@@ -1120,9 +1264,9 @@ class Typesetter:
                 base = x["base"]
             else:
                 # 整块画在 \pos 上：字号按原来一行的高度适配，一般不冲出原文框的并集，没接 text_h（近似，计划里记过）
-                pbox = x["src_box"] if plate_mode == "src" else box      # 单框扩行时 box 已往下扩，只盖原文就用原文框
+                pbox = x["src_box"] if layout.src_only(plate_mode) else box      # 单框扩行时 box 已往下扩，只盖原文就用原文框
                 # 各样式（含 text / textbox）的静态底板都按原框加边距；跟着字长时各行按 \pos 的锚点排（`free_lines`），clip 不出静态底板
-                frame = layout.plate_rects(pbox, [], None, "box", pad) if p.get("plate") and pbox else []
+                frame = layout.plate_rects(pbox, [], None, "box", pad) if p.get("plate") and pbox and plate_mode != "none" else []
                 axis = [a + ink_shift(tok[0], size, x["font"], widths, align) for a in assfile.numbers(x["pos"])[:1]] if x["pos"] else []
                 x["rubies"] = [[]]
                 if marks[0] and (x["move"] or not x["pos"]):
@@ -1131,9 +1275,14 @@ class Typesetter:
                     x["rubies"] = [ruby.place(marks[0], axis[0], assfile.numbers(x["pos"])[1], layout.valign_of(x["an"]), align, size, line_ws[0],
                                               x["font"], widths, W)]
                 # 人挪过位置的，底板还在原文框上、不跟着字走：读音也不并进去
-                plates = frame if x["moved"] or plate_mode == "src" else ruby.with_rubies(frame, [[q.rect for q in x["rubies"][0]]], "box", pad)
+                plates = frame if x["moved"] or layout.src_only(plate_mode) else ruby.with_rubies(frame, [[q.rect for q in x["rubies"][0]]], "box", pad)
                 new = self.plate_els(x, plates, back, plate_mode, tok, tw, axis, align, widths)
                 self.used(plate_mode, new)
+                if plates:
+                    ctag = dark + ctag
+                if erase and x["src_box"]:
+                    x["erase_rects"] = layout.plate_rects(x["src_box"], [], None, "box", pad)
+                    new += self.plate_els(x, x["erase_rects"], back, "src", tok, tw, axis, align, widths, erase=True)
                 els += new
                 els.append(Element(1, 0, 0, "\\an%d" % x["an"], "\\fs%d%s" % (size, ctag),
                                    body_of(tok[0], x["mode_tw"], x["full_ms"]), "text",
@@ -1141,14 +1290,17 @@ class Typesetter:
                 els += [self.ruby_el(x, q, ctag, x["full_ms"], None) for q in x["rubies"][0]]
             self.count("ruby", sum(len(rs) for rs in x["rubies"]))
         # 扩展效果拿到的是整条一个字号（逐行字号时取最大的那行）：按字号摆位置的扩展和小字行会差一点，已知限度
+        # 抹原文、译文不垫底时没有画出来的底板：扩展挂点和区域号退回擦除矩形（和旧 plate=src 下拿到的一样）
+        plates = plates or x["erase_rects"]
         line = Line(style, actor, p, s_us, e_us, x["region"], x["kind"], box, lines, size, align, plates, look)
         if look.label and x["region"] >= 0 and plates and x["kind"] != "block":
             # 按画出来的底板边（`plate_el` 四条边各自取整）：边距不是整数时，按没取整的算会差一像素
             px, py = max(round(q[2]) for q in plates) - LABEL_INSET, min(round(q[1]) for q in plates) + LABEL_INSET
+            pk = "plate" if any(e.kind == "plate" for e in els) else "erase"
             els.append(Element(2, px, py, "\\an9", "\\fs%d\\bord1\\1c&H%s&" % (max(LABEL_MIN, int(LABEL_SCALE * size)), LABEL_COLOR),
                                f"{x['region']}" + ("ui" if style == "UI" else ""), "label", still=bool(x["scroll"]),
                                # 竖排的列各自晚出现：区域号和最早出现的那块底板一起出现
-                               t0=min((e.t0 for e in els if e.kind == "plate"), default=0) if x["mode"] == "col" else 0))
+                               t0=min((e.t0 for e in els if e.kind == pk), default=0) if x["mode"] == "col" else 0))
         for name, mod in self.fx.items():
             if name in p and hasattr(mod, "elements"):
                 els += list(mod.elements(line, p[name]))
@@ -1156,20 +1308,74 @@ class Typesetter:
         self.count(x["kind"])
         return self.emit(x, els, segs, base)
 
+    def row_plates(self, x: dict, mode: str, back: str, tok: list[list[tuple]], tw: list[float], ink: list[float], align: str,
+                   widths: dict, tidy: bool, erase: bool = False) -> tuple[list[list[float]], list[Element]]:
+        """逐行摆的行（`rows` / `single`，不横滚）按画法 `mode` 出底板：返回（静态矩形, 元素）。画出来的底板和擦除标记（`src`）各调一次。
+        `tidy`：静态矩形修整齐（`layout.tidy`），打字机行全字出现时贴满修过的矩形（`plate_els` 的 `before`）；`erase`：出擦除标记。"""
+        p, box, pad, size = x["src"].fo, x["box"], x["pad"], x["size"]
+        x["bands"] = None
+        if not p.get("plate") or mode == "none":
+            return [], []
+        # 译文行数和原文整块不同（n ≠ k）：底板盖住原文整块 ∪ 译文各行
+        spread = bool(x["reflow"]) and len(box) != len(x["src_box"])
+        if spread and mode == "rows":
+            # 逐行配对盖不全原文、又会上下叠：译文各行、原文各行、读音拼成不重叠的横条，记下每条盖着谁（跟着字长时按它找这一条的几段）
+            got = layout.row_bands(box, tw, ink, align, text_hs(x, size, tok), x["src_box"], pad,
+                                   [q.rect for rs in x["rubies"] for q in rs])
+            plates = [b for b, _ in got]
+            x["bands"] = [c for _, c in got]
+        else:
+            cover_w = [w if inked(t) else 0.0 for t, w in zip(tok, tw)] if mode == "textbox" else tw   # textbox 不算没字的行
+            bare = layout.plate_rects(x["src_box"] if layout.src_only(mode) else box, cover_w, ink, mode, pad, align,
+                                      text_hs(x, size, tok), src_rows=x["src_box"] if spread else None)
+            plates = (bare if layout.src_only(mode)            # 只盖原文：译文扩出的行、读音都不并进来
+                      else ruby.with_rubies(bare, [[q.rect for q in rs] for rs in x["rubies"]], mode, pad))
+        if not tidy or layout.whole(mode):
+            return plates, self.plate_els(x, plates, back, mode, tok, tw, ink, align, widths, erase=erase)
+        static = layout.tidy(plates, max(x["sizes"]) if x["sizes"] else size)
+        return static, self.plate_els(x, static, back, mode, tok, tw, ink, align, widths, before=plates)
+
     def plate_els(self, x: dict, plates: list[list[float]], back: str, plate_mode: str, tok: list[list[tuple]],
-                  tw: list[float], axes: list[float], align: str, widths: dict) -> list[Element]:
+                  tw: list[float], axes: list[float], align: str, widths: dict, erase: bool = False,
+                  before: list[list[float]] | None = None) -> list[Element]:
         """底板元素。打字机行（逐字显出、不在动、人没挪过位置）跟着字长：只盖原文已出现的部分 ∪ 译文已显出的部分
         （`text` / `textbox` 方案只算译文，`src` 方案只算原文），见 `grow`；全字出现后是两者的并集（两段相连时就是静态底板）。其余照静态底板画。
+        转过的行（`turn`，倾斜的整块）：`\\clip` 是屏幕坐标、不随 `\\frz` 转，改用 `\\fscx` 把底板沿自己的方向拉长（`grow.scale_parts`），
+        一行不在两个左沿之间切块（`grow.row_edges` 的 `split`）；擦除标记另带静态的外接框上限（`turn_limit`）。
+        底板取色（`plate_color=on`，和抹原文互斥）不认 `\\fscx`，转过的行取色时照静态画。
         `plates` 已经并进了读音（`ruby.with_rubies`）；整块画在 \\pos 上的几行按锚点排（`free_lines`）；
-        读音在正文首字出现时整段出现，它那一段的右沿那时一下跳到读音的右沿。"""
-        if not plates or x["mode_tw"] == "off" or x["path"] or x["moved"] or not axes:
-            return [plate_el(pl, back) for pl in plates]
-        self.count("plate_grow")
+        读音在正文首字出现时整段出现，它那一段的右沿那时一下跳到读音的右沿。
+        `erase`：出擦除标记（`plate_el` 的 `erase`），不计数。`before`：修整齐之前的矩形（`row_plates`）：修过的那块在这一行全字出现时贴满。"""
+        turned = bool(x["turn"])
+
+        def mk(rect, tags="", static=None):
+            limit = turn_limit(static or rect, x["pad"], x["turn"], x["src_box"]) if erase and turned else ""
+            return plate_el(rect, back, tags + limit, erase)
+
+        def draw(static, edges: list[grow.Edges]) -> list[Element]:
+            """几块底板的四条边 → 元素：没转的画 `static` 加 `\\clip` 链，转过的按 `\\fscx` 分段画。"""
+            if turned:
+                return [mk(r, tags, static) for e in edges for r, tags in grow.scale_parts(e)]
+            return [mk(static, grow.clip_tags(*e)) for e in edges]
+        if (not plates or x["mode_tw"] == "off" or x["path"] or x["moved"] or not axes
+                or turned and self.look.plate_color == "on"):
+            return [mk(pl) for pl in plates]
+        if not erase:
+            self.count("plate_grow")
+
+        def fill(i: int, parties) -> float | None:
+            """修整齐改过第 i 块时，各段都长完的时刻（贴满修过的矩形）；没改过是 None。"""
+            if before is None or before[i] == plates[i]:
+                return None
+            return max((f[-1][0] for _, f in parties if f), default=None)
         pad, size, font = x["pad"], x["size"], x["font"]
         src = [] if plate_mode in ("text", "textbox") else self.source_lines(x)
         rubies = x["rubies"]
+        if plate_mode == "srcbox":                       # 只盖原文、一整块：已出现的原文各段的外接矩形
+            return draw(plates[0], [grow.bbox_edges(plates[0], [(r[0] - pad, r[1] - pad, r[3] + pad, f) for r, f in src])])
         if plate_mode == "src" and x["mode"] == "rows":   # 一个原文框一块（`plates` 按 `src_box` 算的），各自跟着这一行原文长
-            return [plate_el(static, back, c) for static, (r, f) in zip(plates, src) for c in grow.row_clips(static, [(r[0] - pad, f)])]
+            return [el for i, (static, (r, f)) in enumerate(zip(plates, src))
+                    for el in draw(static, grow.row_edges(static, [(r[0] - pad, f)], fill(i, [(r[0] - pad, f)]), not turned))]
 
         def ruby_front(q: ruby.Placed, dim_from: int | None) -> grow.Front:
             t = dim_from if dim_from is not None else q.ruby.t or 0
@@ -1187,8 +1393,9 @@ class Typesetter:
                 # 横条拼的底板（正文译文 n ≠ k 的 rows 方案）：每条按盖着它的那几段长——译文各行、原文各行、读音，下标同 `layout.row_bands` 的顺序
                 grows = ([(left - pad, f) for _, f, left, _ in rows] + [(sr[0] - pad, sf) for sr, sf in src]
                          + [(min(left, q.rect[0]) - pad, ruby_front(q, d)) for (_, _, left, d), rs in zip(rows, rubies) for q in rs])
-                return [plate_el(static, back, c) for static, cover in zip(plates, x["bands"])
-                        for c in grow.row_clips(static, [grows[j] for j in sorted(cover)])]
+                return [el for i, (static, cover) in enumerate(zip(plates, x["bands"]))
+                        for el in draw(static, grow.row_edges(static, [grows[j] for j in sorted(cover)],
+                                                              fill(i, [grows[j] for j in sorted(cover)]), not turned))]
             if plate_mode in ("box", "textbox"):
                 pieces = [(r[0] - pad, r[1] - pad, r[3] + pad, f) for r, f in src]
                 th = text_hs(x, size, tok)         # 译文的竖直范围和静态底板同一个算法（`layout.row_span`），全字后 clip 等于静态底板
@@ -1196,7 +1403,7 @@ class Typesetter:
                 pieces += [(left - pad, layout.row_span(r, h)[0] - pad, layout.row_span(r, h)[1] + pad, f) for (r, f, left, _), h, t in zip(rows, ths, tok)
                            if plate_mode == "box" or inked(t)]        # textbox 和静态底板一样不算没有字的行（空行、只有 \h 的行）
                 pieces += [(q.rect[0] - pad, q.rect[1] - pad, q.rect[3] + pad, ruby_front(q, row[3])) for row, rs in zip(rows, rubies) for q in rs]
-                return [plate_el(plates[0], back, grow.bbox_clip(plates[0], pieces))]
+                return draw(plates[0], [grow.bbox_edges(plates[0], pieces)])
             out = []
             for i, (static, (r, f, left, d)) in enumerate(zip(plates, rows)):
                 parties = [(left - pad, f)]
@@ -1205,20 +1412,27 @@ class Typesetter:
                     parties.append((sr[0] - pad, sf))
                 # 读音那一段从正文左沿（读音伸到左边外面时从读音左沿）长起：和正文同一个左沿就不多切一块
                 parties += [(min(left, q.rect[0]) - pad, ruby_front(q, d)) for q in rubies[i]]
-                out += [plate_el(static, back, c) for c in grow.row_clips(static, parties)]
+                out += draw(static, grow.row_edges(static, parties, fill(i, parties), not turned))
             return out
         # 整块画在 \pos 上（行数对不上的 free；人挪过的上面已经只画静态底板）：各行按锚点和 libass 的行距排（`free_lines`）
         static = plates[0]
         lines = cells_of(tok[0])
         dim_from = 0 if x["mode_tw"] == "dim" else None
         pieces = [(r[0] - pad, r[1] - pad, r[3] + pad, f) for r, f in src]
-        if plate_mode == "src":
-            return [plate_el(static, back, grow.bbox_clip(static, pieces))]
+        if layout.src_only(plate_mode):
+            return draw(static, [grow.bbox_edges(static, pieces)])
         y = assfile.numbers(x["pos"])[1]
         for j, left, w, ya, yb in free_lines(tok[0], axes[0], y, layout.valign_of(x["an"]), size, font, widths, align):
             pieces.append((left - pad, ya - pad, yb + pad, text_front(lines[j], left, w, size, pad, dim_from)))
         pieces += [(q.rect[0] - pad, q.rect[1] - pad, q.rect[3] + pad, ruby_front(q, dim_from)) for q in rubies[0]]
-        return [plate_el(static, back, grow.bbox_clip(static, pieces))]
+        return draw(static, [grow.bbox_edges(static, pieces)])
+
+    def fill_tag(self, style: str, mode: str, moved: bool) -> str:
+        """浅色底色（`light`）时正文改深色字、描边换成底色（同底板取色的 `platecolor.recolor_text`）：只给正文确实落在画出来的底板上的行——
+        画法不是只盖原文的（`src` / `srcbox` 的译文伸出原框）、不是不画、人没挪过位置；人改过主色的样式不动（`white`）。"""
+        if not self.light or moved or mode == "none" or layout.src_only(mode) or style not in self.white:
+            return ""
+        return "\\1c&H1A1A1A&\\3c&H%s&" % self.look.fill
 
     def color_tag(self, style: str, p: dict) -> str:
         """`dev` 的字色：UI 黄、非主轨浅蓝；别的不加。"""
@@ -1317,8 +1531,8 @@ class Typesetter:
             self.count("typewriter")
         n = len(trs)
         starts = tm.starts(glyphs, n)
-        x["pad"] = pad = layout.plate_pad(x["src_size"])
-        plate_mode = self.plate_mode_of(src, p)
+        x["pad"] = pad = plate_pad_of(x, x["src_size"])
+        plate_mode, _ = self.plate_mode_of(src, p)            # 竖排列不修整齐
         pl = vertical.plates(plate_mode, box, trs, pad, x["flow"] == "v", x["moved"], line_rects if x["flow"] == "h" else ()) \
             if p.get("plate") else []
         self.used(plate_mode, pl)
@@ -1333,7 +1547,15 @@ class Typesetter:
             el.t0, el.group = min((starts[c] for c in q.cover), default=0), groups[i]
             el.where = where(el.x, el.y, bool(q.cover) and all(c < n for c in q.cover))
             els.append(el)
-        ctag = self.color_tag(src.style, p)
+        if look.erase and p.get("plate"):          # 擦除标记：原文每列一块，从这一列的首字时刻起，人挪过时留在原列
+            er = vertical.plates("src", box, trs, pad, x["flow"] == "v", x["moved"])
+            x["erase_rects"] = [q.rect for q in er]
+            for q, col in zip(er, box):              # 每列一块、和原文列一一对应；转过的列另带静态的外接框上限（`turn_limit`，只按自己这一列）
+                el = plate_el(q.rect, back, turn_limit(q.rect, pad, x["turn"], [col]), erase=True)
+                el.t0 = min((starts[c] for c in q.cover), default=0)
+                el.where = where(el.x, el.y, bool(q.cover) and all(c < n for c in q.cover))
+                els.append(el)
+        ctag = (self.fill_tag(src.style, plate_mode, x["moved"]) if pl else "") + self.color_tag(src.style, p)
         for g in glyphs:
             els.append(Element(1, g.x, g.y, "\\an5", "\\fs%d%s%s" % (g.size, ctag, g.tail), body_of(g.tokens, tm.mode, g.full, g.first), "text",
                                where=where(g.x, g.y, True), tail2=x["lead"], fade=True, tokens=g.tokens,
@@ -1407,11 +1629,15 @@ class Typesetter:
             late = (export.ass_cs(seg[0]) - export.ass_cs(orig[0])) * 10_000 if orig else 0
             where = (e.where if e.where is not None else "\\pos(%.0f,%.0f)" % (e.x, e.y) if e.still
                      else layout.pos_tag(e.x, e.y, orig or seg, base, late))
-            text = "{%s%s%s%s%s}%s" % (e.head, where, e.tail, ftag if e.fade else "", e.tail2, e.body)
+            turn, tail = x.get("turn", ""), e.tail
+            if turn and OWN_FRZ.search(tail) and (got := own_turn(turn, where, tail)):
+                turn, where, tail = got
+            text = "{%s%s%s%s%s%s}%s" % (e.head, where, turn, tail, ftag if e.fade else "", e.tail2, e.body)
             if e.kind == "text":            # 行内回到样式色的 `\1c`（剧本样式的闭标签）回到这一行的字色（dev 的黄 / 浅蓝、人在行首写的颜色）
                 text = assfile.recolor_inline(text, assfile.head_color(text))
             kind = e.kind if e.group is None else f"{e.kind}#{e.group}"
-            return kind, dialogue(e.layer, seg[0], seg[1] if end is None else end, src.style, src.actor, text, e.effect)
+            row = dialogue(e.layer, seg[0], seg[1] if end is None else end, src.style, src.actor, text, e.effect)
+            return kind, ("Comment:" + row[len("Dialogue:"):] if e.kind == "erase" else row)
         out += [piece(el, (s_us, e_us, None, None), True) for el in els if el.still]
         for i, seg in enumerate(segs):
             end = export.ass_cs(segs[i + 1][0]) * 10_000 if i + 1 < len(segs) else None
@@ -1436,13 +1662,47 @@ class Typesetter:
         return str(r)
 
 
-LOOK_OPTIONS = ("plate", "plate_alpha", "plate_color", "typewriter", "fade", "flow", "latin_font", "unknown")
+LOOK_OPTIONS = ("plate_src", "plate_tr", "plate_shape", "plate_fill", "plate_opacity", "plate", "plate_alpha", "plate_color",
+                "typewriter", "fade", "flow", "latin_font", "unknown")
 """阶段 4 的 `--opt` 认的键（`look_of` 读的全部）。连跑的叠加预设、预览工具按它把选项分给阶段 4，别另抄一份（另抄的漏过 `latin_font`）。"""
 
 
-ERASES = {"src": "src", "text": "tr", "textbox": "tr", "rows": "both", "box": "both"}
+ERASES = {"src": "src", "srcbox": "src", "text": "tr", "textbox": "tr", "rows": "both", "box": "both", "none": "none"}
 """底板样式 → 阶段 5 照它抹时抹到哪（只有原文 / 只有译文底下 / 原文连译文伸出的部分）。实际画了的样式里有和整份的不同类的，
 `FlowOCR Typeset` 才另写 `plates_used`：同一类的不写，平常的产物不变。"""
+
+
+def inner_plate(src: str, tr: str, shape: str) -> str:
+    """(`plate_src`, `plate_tr`, `plate_shape`) → 画出来的底板的画法（`layout.INNER_MODES`）。`tidy` 用逐行的几何，另由 `Look.tidy` 修整齐。"""
+    block = shape == "block"
+    if tr == "on":
+        return ("box" if block else "rows") if src == "cover" else ("textbox" if block else "text")
+    return ("srcbox" if block else "src") if src == "cover" else "none"
+
+
+def alpha_of(opacity) -> int:
+    """不透明度（%，0–100）→ ASS 的 α（0 不透明、255 全透明）：⌊255 × (100 − 不透明度) / 100 + 0.5⌋，94 → 0x0F，30 → 0xB3。"""
+    try:
+        op = float(opacity)
+    except (TypeError, ValueError):
+        raise ValueError(f"plate_opacity 是 0–100 的百分数：{opacity!r}") from None
+    if not 0 <= op <= 100:
+        raise ValueError(f"plate_opacity 是 0–100 的百分数：{opacity!r}")
+    return int(255 * (100 - op) / 100 + 0.5 + 1e-9)
+
+
+def fill_of(rgb) -> str:
+    """`plate_fill` 的 RRGGBB（可带 `#`）→ ASS 的 BBGGRR。"""
+    v = str(rgb).strip().removeprefix("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", v):
+        raise ValueError(f"plate_fill 是 RRGGBB 六位十六进制（可带 #）：{rgb!r}")
+    v = v.upper()
+    return v[4:6] + v[2:4] + v[0:2]
+
+
+def rgb_of(bgr: str) -> str:
+    """ASS 的 BBGGRR → RRGGBB（`fill_of` 的反向）。"""
+    return bgr[4:6] + bgr[2:4] + bgr[0:2]
 
 
 def look_of(preset: str, options: dict | None) -> tuple[Look, str]:
@@ -1450,9 +1710,34 @@ def look_of(preset: str, options: dict | None) -> tuple[Look, str]:
     if preset not in LOOKS:
         raise ValueError(f"阶段 4 的预设只有 {list(LOOKS)}：{preset!r}")
     lk = LOOKS[preset]
-    alpha = o.get("plate_alpha", lk.alpha)
-    lk = replace(lk, plate=str(o.get("plate", lk.plate)), typewriter=str(o.get("typewriter", lk.typewriter)),
-                 fade=str(o.get("fade", lk.fade)), alpha=int(alpha, 0) if isinstance(alpha, str) else int(alpha),
+    src, tr, shape = LEGACY_PLATE[lk.plate]
+    if "plate" in o:                     # 旧写法：先展开，展开出的三项都算用户给的，新选项再逐项覆盖
+        if str(o["plate"]) not in LEGACY_PLATE:
+            raise ValueError(f"plate 只能取 {list(LEGACY_PLATE)}：{o['plate']!r}")
+        src, tr, shape = LEGACY_PLATE[str(o["plate"])]
+    src = str(o.get("plate_src", src))
+    if src not in PLATE_SRC:
+        raise ValueError(f"plate_src 只能取 {list(PLATE_SRC)}：{src!r}")
+    tr = str(o.get("plate_tr", "off" if src == "erase" and "plate" not in o else tr))
+    if tr not in ("on", "off"):
+        raise ValueError(f"plate_tr 只能是 on / off：{tr!r}")
+    shape = str(o.get("plate_shape", shape))
+    if shape not in PLATE_SHAPES:
+        raise ValueError(f"plate_shape 只能取 {list(PLATE_SHAPES)}：{shape!r}")
+    if "plate_alpha" in o and "plate_opacity" in o:
+        raise ValueError("plate_alpha 和 plate_opacity 是同一件事的两种写法，只给一个")
+    if "plate_opacity" in o:
+        alpha = alpha_of(o["plate_opacity"])
+    elif "plate_alpha" in o:
+        a = o["plate_alpha"]
+        alpha = int(a, 0) if isinstance(a, str) else int(a)
+        if not 0 <= alpha <= 255:
+            raise ValueError(f"plate_alpha 是 ASS 的 α，0–255（0x00–0xFF）：{a!r}")
+    else:
+        alpha = alpha_of(ERASE_OPACITY) if src == "erase" else lk.alpha
+    lk = replace(lk, plate=inner_plate(src, tr, shape), erase=src == "erase", tidy=shape == "tidy", block=shape == "block",
+                 fill=fill_of(o.get("plate_fill", rgb_of(lk.fill))), typewriter=str(o.get("typewriter", lk.typewriter)),
+                 fade=str(o.get("fade", lk.fade)), alpha=alpha,
                  plate_color=str(o.get("plate_color", lk.plate_color)), flow=str(o.get("flow", lk.flow)),
                  latin_font=str(o.get("latin_font", lk.latin_font)).strip())
     if any(c in lk.latin_font for c in ",{}\\"):
@@ -1461,8 +1746,8 @@ def look_of(preset: str, options: dict | None) -> tuple[Look, str]:
         raise ValueError(f"flow 只能取 {list(vertical.FLOWS)}：{lk.flow!r}")
     if lk.plate_color not in ("off", "on"):
         raise ValueError(f"plate_color 只能是 off / on：{lk.plate_color!r}")
-    if lk.plate not in layout.PLATE_MODES:
-        raise ValueError(f"plate 只能取 {list(layout.PLATE_MODES)}：{lk.plate!r}")
+    if lk.erase and lk.plate_color == "on":
+        raise ValueError("plate_src=erase 不能和 plate_color=on 一起用（底板取色暂不和抹原文同用）")
     if lk.typewriter not in TYPEWRITER_MODES:
         raise ValueError(f"typewriter 只能取 {list(TYPEWRITER_MODES)}：{lk.typewriter!r}")
     if lk.fade not in ("off", "on"):

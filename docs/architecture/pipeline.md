@@ -34,7 +34,9 @@
 - `_meta.complete` 要求推进时长 ≥ 请求时长 × 0.98（µs：`advanced_us` 是最后一个采样帧所在桶的结束 − 窗口起点，`requested_us` 是窗口长、`--end 0` 时到容器时长），且辅助流没断：pts 对不上、或辅助流没盖到采样流的最后一帧时 `ocr_complete.aux_shortfall` 一票否决（不用 `aux_stopped_early`：它读到半帧才置，单看它分不出谁先断）。
 - 驱动按 `complete` 决定跳过还是重跑。
 
-**观测行格式**：`t_us, box, poly, text, conf, reused?, edge?, det?`（`det: "fine"` 标小字补检，下游不读）；补读行为 `t_us, box, text, conf, probe: true, corr`（读 obs 作读数时一律跳过 `obsio.is_probe`）。
+**观测行格式**：`t_us, box, poly, text, conf, reused?, edge?, det?, det_score?`（`det: "fine"` 标小字补检，下游不读）；补读行为 `t_us, box, text, conf, probe: true, corr`（读 obs 作读数时一律跳过 `obsio.is_probe`）。
+
+`det_score` 是检测模型给这个框的分数（保留 4 位小数，2026-12 起写；更早的 obs 没有它，照样有效、照样复用）：DB 后处理（`detpost.box_score_fast`）在 det 输入分辨率上取框（扩边之前的最小外接矩形）里文字概率图的均值，低于 `box_thresh`（读 det 模型自带的 `inference.yml`，默认 det 是 0.45）的框当场丢掉，所以写出来的都不低于它。沿用上一帧读数的行写的也是这一帧这个框的分；按 `--regions` 拆出的子框沿用原框的分；细检来的框是细检那一遍的分，拼缝并成一个框时取各段的最大。只记录、下游都不读（阶段 2 读 obs 只取 `obsio.RUN_FIELDS`）。
 
 ---
 

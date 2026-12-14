@@ -27,7 +27,7 @@
 `--opt k=v` 原样交给预设的 `options`（值是字符串，预设自己解释）；预设要什么参数、默认多少，是它自己的事。
 
 `--burn plate|inpaint|hq` 在叠加预设之后接着跑阶段 5（`flowocr.burn`），把预设返回的最终 ASS 烧进源视频，编码参数全用阶段 5 的默认；
-只配内置的叠加预设。`inpaint` / `hq` 走 inpainting：没给 `plate` 时替用户带上 `plate=src`（底板只盖原文，抹的也只是原文）。
+只配内置的叠加预设。`inpaint` / `hq` 走 inpainting：没给 `plate_src` / `plate`（旧写法）时替用户带上 `plate_src=erase`（阶段 4 写擦除标记、只抹原文，译文默认不垫底）。
 """
 from __future__ import annotations
 
@@ -82,8 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--outdir", default="", help="默认写在产物旁边")
     ap.add_argument("--opt", action="append", default=[], metavar="K=V", help="给预设的选项，可多次")
     ap.add_argument("--burn", choices=tuple(BURN),
-                    help="叠加预设写完接着跑阶段 5，把最终 ASS 烧进源视频：plate 原样烧；inpaint / hq 先抹掉底板盖住的原文"
-                         "（没给 plate 时带上 plate=src）。编码参数用阶段 5 的默认，要改就对最终 ASS 另跑 flowocr-burn")
+                    help="叠加预设写完接着跑阶段 5，把最终 ASS 烧进源视频：plate 原样烧；inpaint / hq 先抹掉原文"
+                         "（没给 plate_src 时带上 plate_src=erase）。编码参数用阶段 5 的默认，要改就对最终 ASS 另跑 flowocr-burn")
     ap.add_argument("--force", action="store_true",
                     help="字幕稿（*.script.ass）已经在时也覆盖；不给时不覆盖、报错退出（它可能是改过的）")
     a = ap.parse_args(argv)
@@ -112,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         if spec not in _overlay.PRESETS:
             raise SystemExit(f"--burn 只配内置的叠加预设（{'、'.join(_overlay.PRESETS)}）：{spec}")
         if BURN[a.burn]:
-            opts.setdefault("plate", "src")
+            if "plate" not in opts and "plate_src" not in opts:
+                opts["plate_src"] = "erase"
             if opts.get("plate_color") == "on":
                 raise SystemExit("inpainting 读不出取过色的底板：--burn inpaint / hq 时去掉 --opt plate_color=on")
     preset = extensions.load(spec, "preset")

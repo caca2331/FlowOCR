@@ -223,6 +223,103 @@ def t_reuse_probe() -> None:
     check("文本还在途的链（窗口模式）照样补读", pending == [True] and len(targets(v, 1)) == 1, (pending, v.stats))
 
 
+def t_obs_det_score() -> None:
+    """obs 行的检测分数 `det_score`（可选字段，下游不读）：写 obs 的两处（`run_ocr2` 旧复用路径、`reuse_v2.commit_stage1`）都经
+    `reuse_v2.det_fields` 取框本身的字段，生产路径把这一帧的分数传进去；沿用上一帧读数的行写这一帧这个框的分；`det_stream` 把检测器给的
+    `(多边形, 分数)` 原样交下去。"""
+    print("obs 的 det_score")
+    import ast
+    import io
+    import time as _time
+    import types
+
+    import numpy as np
+
+    sys.modules.setdefault("cv2", types.ModuleType("cv2"))
+    from flowocr.extract import ocr_args
+    from flowocr.extract.reuse_v2 import ReuseV2, det_fields
+
+    class Fine(np.ndarray):         # 同 finedet.FinePoly（不 import finedet：它会把上面的 cv2 桩绑进 fast_det，后面的守卫就坏了）
+        DET = "fine"
+
+    def fine_poly(b):
+        x0, y0, x1, y1 = b
+        return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.int16).view(Fine)
+
+    check("det_fields：普通框只有 det_score（4 位小数）；细检框另带 det: fine；没有分数就不写",
+          det_fields([[0, 0]], 0.876543) == {"det_score": 0.8765}
+          and det_fields(fine_poly([0, 0, 9, 9]), np.float64(0.71)) == {"det": "fine", "det_score": 0.71}
+          and det_fields([[0, 0]], None) == {} and det_fields(fine_poly([0, 0, 9, 9]), None) == {"det": "fine"})
+
+    box = [10, 10, 110, 30]
+    poly = [[10, 10], [110, 10], [110, 30], [10, 30]]
+    args = ocr_args.parse_args(["dummy.mp4", "--out", "x.jsonl", "--no-refine-fused"])
+    v = ReuseV2(args, lambda a, b: 1.0, lambda a, b: (0, 0), lambda c: ("Return to Type", 0.99))
+    crop = lambda i: np.zeros((10, 10, 3), np.uint8)    # noqa: E731
+    dec, todo, assign = v.decide(0, np.zeros((40, 200), np.uint8), [box])
+    v.commit(0, 0, [box], [poly], dec + [(i, "Return to Type", .99, 0) for i in todo], set(todo), assign, crop, {}, False,
+             io.StringIO(), det_scores=[0.91234])
+    dec, todo, assign = v.decide(1, np.zeros((40, 200), np.uint8), [box])
+    st = v.commit_stage1(1, 500_000, [box], [fine_poly(box)], dec + [(i, "", 0.0, 0) for i in todo], set(todo),
+                         assign, crop, {}, False, det_scores=[0.65])
+    v.commit_stage2(st, {}, io.StringIO())
+    dec, todo, assign = v.decide(2, np.zeros((40, 200), np.uint8), [box])
+    v.commit(2, 1_000_000, [box], [poly], dec + [(i, "Return to Type", .99, 0) for i in todo], set(todo), assign, crop, {},
+             False, io.StringIO())
+    out = io.StringIO()
+    v.flush_all(out)
+    rows = [json.loads(x) for x in out.getvalue().splitlines()]
+    got = [(r["t_us"], bool(r.get("reused")), r.get("det"), r.get("det_score")) for r in rows]
+    check("reuse_v2：真读行和沿用行都写这一帧这个框的分（沿用的不抄上一帧的）、细检框带 det；不给分数的调用不写 det_score",
+          got == [(0, False, None, 0.9123), (500_000, True, "fine", 0.65), (1_000_000, True, None, None)], got)
+
+    src = (ROOT / "src/flowocr/extract/run_ocr2.py").read_text(encoding="utf-8")
+    rsrc = (ROOT / "src/flowocr/extract/reuse_v2.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    calls = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("commit", "commit_stage1") \
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "v2":
+            calls.setdefault(n.func.attr, []).append(
+                any(k.arg == "det_scores" and isinstance(k.value, ast.Name) and k.value.id == "scores" for k in n.keywords))
+    step = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "step")
+    step_src = ast.get_source_segment(src, step)
+    rtree = ast.parse(rsrc)
+    df = ast.get_source_segment(rsrc, next(n for n in rtree.body if isinstance(n, ast.FunctionDef) and n.name == "det_fields"))
+    stage1 = ast.get_source_segment(rsrc, next(n for n in ast.walk(rtree) if isinstance(n, ast.FunctionDef) and n.name == "commit_stage1"))
+    rest = rsrc.replace(df, "")
+    check("写 obs 的两处字段一致：run_ocr2 的旧路径和 reuse_v2.commit_stage1 都经 det_fields 写框本身的字段，别处不自己写 det / det_score",
+          "reuse_v2.det_fields(polys[i], scores[i])" in step_src and "det_fields(polys[i]," in stage1
+          and not any(k in t for k in ('"det"', '"det_score"') for t in (step_src, rest)) and '"det_score"' in df,
+          (step_src.count("det_fields"), stage1.count("det_fields")))
+    check("run_ocr2 调 v2.commit / v2.commit_stage1 都带 det_scores=scores（不带就静默没有 det_score）",
+          calls.get("commit") == [True] and calls.get("commit_stage1") == [True], calls)
+
+    def lift(name, ns):
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+        exec(compile(ast.Module([fn], []), f"run_ocr2.{name}", "exec"), ns)
+        return ns[name]
+
+    det_stream = lift("det_stream", {"itertools": __import__("itertools"), "time": _time, "stage": lambda k, t0: None})
+
+    class ScoredDet:
+        def infer_batch(self, imgs):
+            return list(imgs)
+
+        def post_batch(self, state):
+            return [([f"p{v}"], [v / 10]) for v in state]
+
+        def predict_batch(self, imgs):
+            return self.post_batch(self.infer_batch(imgs))
+
+        def predict(self, img):
+            return self.predict_batch([img])[0]
+
+    ok = all([item[3] for item in det_stream(iter([fake_frame(i, i, image=i) for i in range(5)]), ScoredDet(), b, False, look)]
+             == [([f"p{i}"], [i / 10]) for i in range(5)] for b, look in ((1, 0), (2, 0), (2, 1)))
+    check("det_stream 把检测器给的 (多边形, 分数) 原样交下去（批 1、批 2、批 2 带前瞻）", ok)
+
+
 def t_reuse_v2() -> None:
     """复用判据第二版（src/flowocr/extract/reuse_v2.py）的两条不变量，都是 2026-09-17 审计的最小复现：
 
@@ -1837,14 +1934,16 @@ def t_audit_0923() -> None:
     m[35:40, 10:40] = True
     m[15:25, 20:30] = True
     polys = [[[0, 0], [5, 0], [5, 5], [0, 5]], [[10, 10], [40, 10], [40, 40], [10, 40]]]
-    p, bxs, own = RG.split_polys(polys, m)
+    p, sc, bxs, own = RG.split_polys(polys, [0.9, 0.7], m)
     keep = [i for i in range(len(bxs)) if i != 0]
-    p2, b2, own2 = RG.take(p, bxs, own, keep)
+    p2, s2, b2, own2 = RG.take(p, sc, bxs, own, keep)
     frame = np.full((100, 100, 3), 7, np.uint8)
     ok = all(RG.masked_crop(frame, b2[j], own2.get(j)).shape[:2] == (b2[j][3] - b2[j][1], b2[j][2] - b2[j][0])
              for j in range(len(b2)))
     check("take：删掉前面的框后子框遮罩跟着重排，每个遮罩和自己的框同形状",
           ok and all(own2[j].shape == (b2[j][3] - b2[j][1], b2[j][2] - b2[j][0]) for j in own2), (b2, list(own2)))
+    check("split_polys / take：检测分数和框平行，拆出的子框沿用原框的分，按下标过滤时跟着走",
+          len(sc) == len(bxs) and sc[0] == 0.9 and set(sc[1:]) == {0.7} and len(s2) == len(b2) and set(s2) == {0.7}, (sc, s2))
 
 
 def t_regions() -> None:

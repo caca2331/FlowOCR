@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import subprocess
 from pathlib import Path
@@ -127,8 +128,14 @@ def code_bytes(path: Path) -> bytes:
     语法树的形状随 Python 小版本可能变：换了解释器，指纹会整体变一次。"""
     raw = path.read_bytes()
     if path.suffix == ".py":
-        return ast.dump(_strip_docstrings(ast.parse(raw, filename=str(path)))).encode("utf-8")
+        return _py_tree_bytes(raw, str(path))
     return raw.replace(b"\r\n", b"\n")
+
+
+@functools.lru_cache(maxsize=1024)
+def _py_tree_bytes(raw: bytes, filename: str) -> bytes:
+    """按源码字节记住语法树那份字节：一个进程里同一批文件常要算好几次指纹（每次 `config_of` 都算），解析占了大头。"""
+    return ast.dump(_strip_docstrings(ast.parse(raw, filename=filename))).encode("utf-8")
 
 
 def code_fp(files: tuple[str, ...], root: Path | None = None) -> str:

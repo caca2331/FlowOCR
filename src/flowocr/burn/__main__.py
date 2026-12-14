@@ -5,6 +5,7 @@ import argparse
 from fractions import Fraction
 from pathlib import Path
 
+from flowocr import priority
 from flowocr.burn import encode, pipeline
 
 
@@ -14,7 +15,7 @@ def size_of(s: str) -> tuple[int, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="flowocr-burn", description="阶段 5：把阶段 4 的叠加 ASS 烧进源视频（默认原样烧；--inpaint 先修补掉底板盖住的原文）")
+    ap = argparse.ArgumentParser(prog="flowocr-burn", description="阶段 5：把阶段 4 的叠加 ASS 烧进源视频（默认原样烧；--inpaint 先修补掉原文）")
     ap.add_argument("ass", help="阶段 4 的叠加 ASS")
     ap.add_argument("--video", default="", help="源视频（默认按 ASS 的 [Script Info] 里的 FlowOCR Video）")
     ap.add_argument("--inpaint", nargs="?", const="default", choices=("default", "hq"),
@@ -39,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
                             a.codec, a.quality, a.target, a.device)
     except ValueError as ex:
         ap.error(str(ex))
+    if pipeline.gpu_free(job, bool(a.inpaint)) and priority.lower():   # 软件编码、修补也在 CPU 上：整步能把 CPU 吃满（搜质量值的子进程在 encode 里单独降过）
+        print("[阶段 5] 整步不碰 GPU：本进程和之后起的 ffmpeg 降到低于正常的优先级（只在 CPU 被争用时让路）", flush=True)
     if job.probe:
         p = job.probe
         print(f"[阶段 5] 质量值 {p['q']}（VMAF {p['vmaf']:.2f}{'' if p['met'] else '，到下限仍不达标'}，"

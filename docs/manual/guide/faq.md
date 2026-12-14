@@ -82,7 +82,7 @@ TensorRT 没用上（常见原因：没装 TensorRT、升级 FlowOCR 后配对�
 ### 第 3 步报错：`… 已经在（可能是改过的字幕稿），不覆盖`
 为了防止不小心冲掉你在 Aegisub 里改过的字幕稿，第 3 步默认不覆盖已有 `.script.ass`。确认要重出请加 `--force`（改过的稿先另存），或用 `--outdir` 写到别的目录。
 
-### 第 4 步（取色时）或第 5 步报找不到源视频
+### 第 5 步报找不到源视频
 源视频移动或改名了，在命令里补上 `--video <新视频路径>` 即可。
 
 ### 第 5 步 `--inpaint` 报 `invalid choice`
@@ -92,4 +92,4 @@ flowocr-burn out\v\v-cn-main.ass --inpaint
 ```
 
 ### 第 5 步 `--inpaint` 报底板取过色，或找不到打了标的底板
-抹原文烧录要求第 4 步**不要开** `plate_color=on`，且推荐加 `--opt plate=src`。用当前版本重新跑一次 `flowocr-typeset <字幕稿> --opt plate=src` 再烧录即可。
+这份叠加 ASS 是旧写法出的（第 4 步开过底板取色，或是旧版第 4 步出的），第 5 步读不出要抹的范围。用当前版本重跑一次 `flowocr-typeset <字幕稿> --opt plate_src=erase` 再烧录即可。

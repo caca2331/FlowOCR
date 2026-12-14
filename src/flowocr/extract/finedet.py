@@ -86,7 +86,8 @@ def thresholds_hash() -> str:
 
 class FinePoly(np.ndarray):
     """细检来的框（轴对齐矩形的四角，`[4, 2]`）。只是 ndarray 加一个类属性 `DET`：写 obs 行的两处（`run_ocr2`、`reuse_v2`）
-    见到它就写 `"det": "fine"`（按属性取、不 import 本模块）；别的地方照普通多边形用（平移、取外接矩形都保留这个类型）。"""
+    经 `reuse_v2.det_fields` 见到它就写 `"det": "fine"`（按属性取、不 import 本模块）；别的地方照普通多边形用（平移、取外接矩形都保留这个类型）。
+    它的检测分数（obs 的 `det_score`）是细检那一遍的：拼缝并成一个框时取各段的最大，换掉粗检框时用细检框自己的（`_merge`）。"""
     DET = "fine"
 
 

@@ -37,6 +37,7 @@ from flowocr import provenance
 from flowocr import richtext
 from flowocr import textfold
 from flowocr.analyze import textbox as tbox     # 只用它的字对行（`align` / `ROW_IN_LINE`），和匹配器认整块的行同一把尺；analyze 不 import 阶段 3
+from flowocr.analyze import tilt                # 整块倾斜角与摆正的行框，和匹配器同一把尺
 from flowocr.analyze.offmain import GROUPS as OFFMAIN_GROUPS
 from flowocr.artifacts import matchedio, textdir, tracksio
 from flowocr.output import export, layout
@@ -135,6 +136,8 @@ class Item:
     block_leads: list[list[dict]] = field(default_factory=list)  # 同上：原文整块每行的早出现证据（`block_leads`）——只给底板的 `grow`，不进 `events`、不碰打字机
     offgroup: str = ""                         # tracks 的 `keep=all`：条目里事件的非主轨分组（`组` 或 `组+组`，写进 Name 的前缀，`offmain_names`）
     grp: str = ""                              # 同上：这些事件的分组标签（`group_why` 去重、`+` 连），写进 `fo` 的 `grp`
+    roll: float = 0.0                          # 整块倾斜的度数（逆时针为正；matched 条目的 `roll`，tracks 条目按事件的 `rbox`，`analyze.tilt`）：源行写 `\org` + `\frz`，`rows` 是摆正时的行框
+    org: tuple[float, float] | None = None     # 转的中心：None 就是行框并集的中心（`tilt.upright_groups` 摆正时用的就是它）；整块拆成逐行的条目时各行带着整块的
     le: float | None = None                    # matched 的正文 / 面板、输出英文时：一个拉丁字平均占几个原文一字宽（画像的 `latin_em`，没有就 `LATIN_EM_DEFAULT`）。
                                                # 按输出语种给、不看内容：字号按拉丁字换算、面板在空格处折都只看它（`fo` 的 `le`）
 
@@ -377,12 +380,13 @@ def tracks_items(doc: dict, keep: str, per_event: bool = False) -> list[Item]:
         band = scroll_band(e)
         near = [ld for ld in leads if ld is not e and tracksio.same_row(ld["box"], e["box"], ld["text"], e["text"])
                 and abs(e["t_start"] - ld["t_end"]) <= doc["frame_us"]]       # 同 `row_leads` 的挂法，只给半截读数证据、不动起止
-        return Item(e["t_start"], e["t_end"], [path_rect(e["boxes"], *doc["size"]) if moving else list(e["box"])], [e["text"]],
+        rows, roll = ([path_rect(e["boxes"], *doc["size"])], 0.0) if moving else tilt.tilt([list(e["box"])], [e])
+        return Item(e["t_start"], e["t_end"], rows, [e["text"]],
                     "name" if "nameplate" in (e.get("flags") or []) else "line",
                     events=[e], region=e["region"], main=tracksio.in_main(e) if has_main else True,
                     ui=ui, align="left" if band else "center" if moving else aligns.get(e["region"], "center"),
                     boxes=e["boxes"] if moving else None, band=band,
-                    cue=cue_id, spans=spans, half_leads=[near])
+                    cue=cue_id, spans=spans, half_leads=[near], roll=roll, org=pivot(rows) if roll else None)
 
     for tr in trs:
         ui_text = set(tr.get("ui_lines") or ())
@@ -445,7 +449,11 @@ def tracks_items(doc: dict, keep: str, per_event: bool = False) -> list[Item]:
                 e0 = max(e["t_end"] for e in group)
                 s0, e0 = max(s0, cue.get("t_start", s0)), min(e0, cue.get("t_end", e0))
                 region = rows[0]["events"][0]["region"]
-                out.append(Item(s0, max(s0, e0), [r["box"] for r in rows], [r["text"] for r in rows], "line",
+                boxes = [r["box"] for r in rows]
+                roll = tilt.roll_of(group, boxes)
+                if roll:
+                    boxes = tilt.upright_groups([(r["box"], r["events"]) for r in rows], roll)
+                out.append(Item(s0, max(s0, e0), boxes, [r["text"] for r in rows], "line", roll=roll, org=pivot(boxes) if roll else None,
                                 events=group, region=region, main=tracksio.in_main(group[0]) if has_main else True,
                                 align=aligns.get(region, "center"), cue=cue["id"],
                                 row_events=[r["events"] for r in rows], row_leads=row_leads, half_leads=row_leads))
@@ -645,7 +653,8 @@ def _project_one(it: dict, doc: dict, lang: str, has_main: bool, aligns, marks: 
                     textbox=prof or None, block_leads=early, **kw)
     # 没挂在台词上的名牌（打开了这一组时）另用 StrayName 样式；判过字色、和这款游戏的名牌色对不上的用 PlainName
     kind = "stray_name" if it.get("group") == matchedio.STRAY_NAME else "plain_name" if it.get("ink") is False else it["layer"]
-    return Item(it["start_us"], it["end_us"], it["rows"], [text], kind, **kw)   # choice / offmain / name / title：一块一行，不做打字机 / 淡入淡出
+    # choice / offmain / name / title：一块，不做打字机 / 淡入淡出；剧本里写死的换行照切（《魔裁》辩论屏的发言是三四行），不折行
+    return Item(it["start_us"], it["end_us"], it["rows"], wrap_lines(text, None, kw["styled"]), kind, roll=float(it.get("roll") or 0.0), **kw)
 
 
 PANEL_COVER = 0.8
@@ -987,10 +996,12 @@ def grow_times(it: Item, doc: dict, tw_us: int) -> list[tuple[int, int]] | None:
 
     def clamp(us: int) -> int:
         return min(tw, max(0, (us - s0) // 1000))
+    # 转过的整块：行框是摆正的、事件框是画面上的，按纵向重叠归行不成立，按条目记下的逐行事件归
+    row_of = {e["id"]: k for k, evs in enumerate(it.row_events) for e in evs} if it.roll and len(it.row_events) == n else {}
     for ev in effect_events(it.events, step):
         b = ev["box"]
         ov = [min(b[3], r[3]) - max(b[1], r[1]) for r in it.rows]
-        i = max(range(n), key=lambda k: (ov[k], -abs((b[1] + b[3]) - (it.rows[k][1] + it.rows[k][3]))))
+        i = row_of.get(ev.get("id"), max(range(n), key=lambda k: (ov[k], -abs((b[1] + b[3]) - (it.rows[k][1] + it.rows[k][3])))))
         how = (ev.get("t_full_how") or {}) if refined else {}
         st = clamp(ev["t_start"] - (0 if how.get("first", "none") != "none" else step))
         first[i] = st if first[i] is None else min(first[i], st)
@@ -1109,6 +1120,11 @@ def body_text(it: Item) -> bool:
     return it.translated and it.kind != "block" and not it.band and style_of(it) not in NOT_BODY_STYLES
 
 
+def pivot(rows: list[list[float]]) -> tuple[float, float]:
+    """行框并集的中心：倾斜的整块绕它转（`tilt.upright_groups` 摆正时取的不动点）。"""
+    return ((min(r[0] for r in rows) + max(r[2] for r in rows)) / 2, (min(r[1] for r in rows) + max(r[3] for r in rows)) / 2)
+
+
 def src_block(it: Item) -> list[list[float]]:
     """原文整块：匹配器给了就是它，否则是条目的行框。"""
     return it.block or it.rows
@@ -1181,7 +1197,9 @@ def draft_line(it: Item, size: int, W: int, H: int, widths: dict, tw_us: int, fi
                "tw": tw_us // 1000 or None, "grow": grow_param(grow), "rowt": grow_param(rowt),
                "off": not it.main, "grp": it.grp or None, "why": why, "was": f"{owned}|fs:{size}|an:{layout.ANCHOR[it.align]}"})
     fad = "\\fad(%d,%d)" % (fin // 1000, fout // 1000) if fin or fout else ""
-    head = "{\\an%d%s\\fs%d%s%s}" % (layout.ANCHOR[it.align], where, size, bord(size), fad)
+    # 倾斜的整块：绕整块中心（`Item.org`，没有就是行框并集的中心）转，阶段 4 照这两个 tag 把正文、底板一起转（人改了就照人的）
+    turn = "\\org(%.0f,%.0f)\\frz%g" % (*(it.org or pivot(rows)), it.roll) if it.roll and rows else ""
+    head = "{\\an%d%s\\fs%d%s%s%s}" % (layout.ANCHOR[it.align], where, size, bord(size), fad, turn)
     styled = styled_lines(it, it.lines)
     body = richtext.to_ass("\n".join(styled), export.ass_text) if styled else "\\N".join(export.ass_text(ln) for ln in it.lines)
     return f"Dialogue: 0,{t0},{t1},{style_of(it)},{actor},0,0,0,{assfile.encode_fo(fo)},{head}{body}"
@@ -1262,7 +1280,9 @@ def draft_col(it: Item, size: int, tw_us: int, fin: int, fout: int, why: str | N
           "path": path_param(it.boxes) if it.boxes else None, "tw": tw_us // 1000 or None, "rowt": grow_param(rowt),
           "off": not it.main, "grp": it.grp or None, "why": why, "was": f"{owned}|fs:{size}|an:5"}
     fad = "\\fad(%d,%d)" % (fin // 1000, fout // 1000) if fin or fout else ""
-    head = "{\\an5%s\\fs%d%s%s}" % (where, size, bord(size), fad)
+    # 倾斜的列：和横排一样绕整块中心转（拆成几块列的各块沿用整块的 `org`），阶段 4 逐字摆好后整组一起转
+    turn = "\\org(%.0f,%.0f)\\frz%g" % (*(it.org or pivot(it.rows)), it.roll) if it.roll and it.rows else ""
+    head = "{\\an5%s\\fs%d%s%s%s}" % (where, size, bord(size), fad, turn)
     body = "\\N".join(export.ass_text(ln.replace("\n", "")) for ln in it.lines)      # 一列一段：列里的换行不算分列
     return f"Dialogue: 0,{t0},{t1},{style_of(it)},{actor},0,0,0,{assfile.encode_fo(fo)},{head}{body}"
 

@@ -38,14 +38,11 @@
 # 默认成品样式，生成 v-default.ass
 flowocr-typeset out\v\v-default.script.ass
 
-# 如果下一步要用 --inpaint 抹掉原文烧录，这一步要加 plate=src
-flowocr-typeset out\v\v-default.script.ass --opt plate=src
+# 如果下一步要用 --inpaint 抹掉原文烧录，这一步要加 plate_src=erase
+flowocr-typeset out\v\v-default.script.ass --opt plate_src=erase
 
 # 换成 dev 的样子（区域编号、按轨分字色）；条目范围不变，要全部区域得在第 3 步用 --preset dev
 flowocr-typeset out\v\v-default.script.ass --preset dev
-
-# 源视频移动过位置时手动指定
-flowocr-typeset out\v\v-default.script.ass --video D:\clips\v.mp4
 
 # 手里只有最终特效 ASS、想还原回可编辑字幕稿（已有字幕稿时不覆盖，强制覆盖加 --force）
 flowocr-typeset out\v\v-default.ass --restore
@@ -57,23 +54,43 @@ flowocr-typeset out\v\v-default.ass --restore
 - **拖了位置或改了字号**：以你手改的为准，这一行不再按原文框自动摆位和缩放，运行时会打印一行提示。
 - **删行、注释行、外加特效行**：自己注释掉的行和别处生成的特效行都不会被破坏。第 4 步可以反复重跑，也可以直接跑在它自己生成的最终 ASS 上。
 
-### 底板样式与取色
+### 底板：原文、译文、形状、底色
 
-用 `--opt plate=<样式>` 控制底板怎么盖（想只改单行，就在那一行的 Effect 列 `fo:` 里追加 `;plate=…`）：
+第 4 步给字幕垫底板，由下面五个选项决定，整份加 `--opt 键=值`：
 
-| `plate` 取值 | 效果 | 什么时候用 |
-| --- | --- | --- |
-| `rows`（默认） | 逐行同时盖住原文和译文 | 直接压底板烧录、用 mpv 外挂观看 |
-| `box` | 画一整块大底板盖住原文和译文 | 希望底板边缘整齐成一块矩形 |
-| `text` | 逐行只盖译文 | 不想多遮背景（原文比译文长时会露出来） |
-| `textbox` | 一整块只盖译文 | 同上，但合并成一整块矩形 |
-| `src` | 只盖原文所在区域 | **准备用 `flowocr-burn --inpaint` 抹原文烧录时用它** |
+| 选项 | 取值 | 默认 | 管什么 |
+| --- | --- | --- | --- |
+| `plate_src` | `cover` / `keep` / `erase` | `cover` | 原文：用底板盖住 / 不管 / 记下范围，第 5 步加 `--inpaint` 时抹掉 |
+| `plate_tr` | `on` / `off` | `on`；`plate_src=erase` 时 `off` | 译文底下垫不垫底板 |
+| `plate_shape` | `rows` / `tidy` / `block` | `rows` | 底板形状：逐行 / 修整齐 / 每条字幕一整块 |
+| `plate_fill` | `RRGGBB`（可带 `#`） | `101010`（近黑） | 底板颜色 |
+| `plate_opacity` | 0–100 | `94`；`plate_src=erase` 时 `30` | 底板不透明度（%） |
 
-> 加了 `plate=src` 的稿如果直接原样烧录或用 mpv 预览，译文伸出原文框的部分不会有底板。
+- 原文和译文都垫时，两块并成一个形状画。
+- **形状**：`rows` 每行一块，各贴各的字宽；`tidy` 在逐行的基础上补上行间的缝、对齐相近的边——左右沿各自看，差不到一个字宽的往外扩齐，差得多的照旧留台阶（两行半的段落：前两行对齐，最后半行单独收窄）；`block` 每条字幕画成一整块矩形。形状只管画出来的底板，要抹的范围总是逐行贴着原文。
+- **浅色底**：底色偏亮（比如白色）且不透明度不低于 50% 时，正文自动换成深色字。
 
-**底板取背景色**：默认底板是近黑半透明。如果压在浅色对话框上显得太突兀，可以加 `--opt plate_color=on` 让第 4 步读取源视频背景色来给底板配色，正文也会按底板深浅自动切换黑字或白字（读视频约花视频时长的十分之一；视频移过位请加 `--video`）。
+```powershell
+# 底板边缘修整齐
+flowocr-typeset out\v\v-default.script.ass --opt plate_shape=tidy
 
-> **注意**：准备用 `--inpaint` 抹原文烧录的稿件**不要**开 `plate_color=on`，而是用 `--opt plate=src`（原因见[烧进视频](burn.md#2-先抹原文再烧录--inpaint)）。
+# 抹原文烧录：原文记下范围留给第 5 步 --inpaint 抹，译文不垫底
+flowocr-typeset out\v\v-default.script.ass --opt plate_src=erase
+
+# 抹原文后再给译文垫一层薄底（默认 30%）
+flowocr-typeset out\v\v-default.script.ass --opt plate_src=erase --opt plate_tr=on
+
+# 原文不盖、只给译文垫底
+flowocr-typeset out\v\v-default.script.ass --opt plate_src=keep
+```
+
+> **抹原文的稿预览时原文还在**：`plate_src=erase` 只把要抹的范围记成不显示的注释行，在 mpv、Aegisub 里看，原文和译文叠在一起；烧录时加 `flowocr-burn --inpaint` 才是成品的样子（见[先抹原文再烧录](burn.md#2-先抹原文再烧录--inpaint)），不加 `--inpaint` 烧出来原文也还在。
+
+**只改某一行**：在那一行 Effect 列 `fo:` 里的 `;plate` 后面追加 `;plate_tr=on|off` 或 `;plate_shape=rows|tidy|block`，只管这一行画出来的底板（原文怎么处理、要不要抹仍按整份；样式是 `Panel` 的行（阅读面板）按整份画，写了不起作用）。比如整份抹原文时，给看不清的一行加 `;plate_tr=on` 垫一层薄底。想让某一行既不垫底板也不抹，删掉 `;plate`。
+
+## 倾斜的文字
+
+原文是斜着的（斜排的 logo 和界面字、倾斜的竖排、《魔裁》辩论屏的发言），第 3 步按检测到的角度在那一行行首写 `\org(x,y)\frz<角度>`（逆时针为正）：第 4 步把这一行的译文和底板一起绕 `\org` 转，竖排的几列整组转，打字机行的底板照样随字变长，烧录抹原文也只抹转过的那一条范围（不是外接的正框）。转出的高差（行首到行尾高了多少）不到 6 px 或不到行高的五分之一的不写：这多半不是真斜，而是大小不一的字（大号首字、大写字母、下伸的 g、y）把检测框带斜了。觉得不该转就删掉这两个 tag，要改角度就改 `\frz` 的数；台词字幕带一般不转。
 
 ## 竖排文字（日文综艺 / 竖排说明字）
 
@@ -88,7 +105,7 @@ flowocr-typeset out\v\v-default.ass --restore
 ### 竖排常用选项
 
 - **强制方向**：整份加 `--opt flow=v`（强制竖排）或 `--opt flow=h`（强制横排），默认 `auto`；单行可在 Effect 列 `fo:` 里加 `;flow=v` 或 `;flow=h`。
-- **底板与抹原文**：竖排、横排两种摆法都能配底板和[先抹原文](burn.md#2-先抹原文再烧录--inpaint)，开关和别的行一样（`--opt plate=…`、`--burn inpaint`）；抹原文只抹原来那几列，横排英文伸出原列的部分不抹。横排时默认底板（`rows`）先盖原来那几列、再逐行盖英文；`box` 换成一整块，`text` / `textbox` 只盖英文（逐行 / 一整块）。
+- **底板与抹原文**：竖排、横排两种摆法都能配底板和[先抹原文](burn.md#2-先抹原文再烧录--inpaint)，开关和别的行一样（`--opt plate_…`、`--burn inpaint`）；抹原文只抹原来那几列，横排英文伸出原列的部分不抹。横排时默认先盖原来那几列、再逐行盖英文；`plate_shape=block` 换成一整块，`plate_src=keep` 只盖英文。
 - **横排英文字体**：默认使用随包自带的窄体 **Barlow Condensed**，比微软雅黑少折行；用 `--opt latin_font=<字体名>` 换字体（字宽按这个字体重新量），给空（`--opt latin_font=`）则跟随样式字体。同样窄的备选是 PT Sans Narrow（不随包）：自己下载字体文件，设 `FLOWOCR_FONTS` 指到放它的目录，再 `--opt "latin_font=PT Sans Narrow"`（字体名带空格，整个参数加引号）。
   - 在 mpv / Aegisub 预览第 4 步 ASS 时，如果系统没装 Barlow Condensed，播放器会退回 Arial 等较宽字体导致英文冲出底板（第 5 步烧录不受影响）。解决办法是把自带字体装进系统，或给 mpv 加上 `--sub-fonts-dir=<字体目录>`。这个目录在哪，用装了 flowocr 的那个 Python 打出来（直接装的在 `uv tool` 目录里；Linux 把 `Scripts\python.exe` 换成 `bin/python`）：
     ```powershell
@@ -96,7 +113,7 @@ flowocr-typeset out\v\v-default.ass --restore
     ```
   - 使用不在 `C:\Windows\Fonts` 里的自定义字体文件时，设环境变量 `FLOWOCR_FONTS=<字体目录>`（第 4、5 步都要设；设了之后如需继续用自带 Barlow Condensed，把它的字体文件一并拷进该目录）。部分走 fontconfig 的 ffmpeg 构建看不到用户字体目录，也认不出 `Bahnschrift Condensed` 这类可变字体里的命名样式；找不到时会悄悄换字体，第 4 步会打一行提示。
 - **手动微调**：拖动 `\pos` 只挪译文、盖原文的底板和要抹的区域留在原列（删掉 `\pos` 还原）；改 `\fs` 只改译文字号；加 `\k` 只改译文显出的节奏，原文那几列还是各自出现时才盖、才抹；改 `\an` 对这种行不起作用。
-- **已知限制**：竖排译文按列逐字显出，底板不跟着字长；竖着长出来的打字机建轨还认不出，常整列一起出现；注音和行里加的 Ruby 不画；竖排里正着立的半角字母（提问框的「Q」）转过去读有时会丢。
+- **已知限制**：竖排译文按列逐字显出，底板不跟着字长；带 `col` 标记的行（竖着画回、横着排成块的都算）不修整齐，`plate_shape=tidy` 对它们等同 `rows`；竖着长出来的打字机建轨还认不出，常整列一起出现；注音和行里加的 Ruby 不画；竖排里正着立的半角字母（提问框的「Q」）转过去读有时会丢。
 
 ## 字体与播放器提醒
 

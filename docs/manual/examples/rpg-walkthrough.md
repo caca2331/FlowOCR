@@ -117,10 +117,10 @@ flowocr-burn out\demo\clip-cn-main.ass
 
 ### 路线 B：先抹掉原文再烧录（接近原生字幕）
 
-记得在第 4 步加上 `--opt plate=src`，让底板只精确盖住日文原文，再给第 5 步加 `--inpaint`：
+记得在第 4 步加上 `--opt plate_src=erase`，让第 4 步记下日文原文的范围，再给第 5 步加 `--inpaint` 把它抹掉：
 
 ```powershell
-flowocr-typeset out\demo\clip-cn-main.script.ass --opt plate=src
+flowocr-typeset out\demo\clip-cn-main.script.ass --opt plate_src=erase
 flowocr-burn out\demo\clip-cn-main.ass --inpaint
 ```
 
@@ -130,7 +130,7 @@ flowocr-burn out\demo\clip-cn-main.ass --inpaint
 
 ![原画面、默认底板烧录与抹原文烧录局部对比](../../assets/plate-vs-inpaint.png)
 
-- **中间（底板烧录）**：在原画面上压一块半透明深色底板再画中文，烧录快，适合快速出片或外挂 ASS 观看。
+- **中间（底板烧录）**：在原画面上压一块近黑底板再画中文，烧录快，适合快速出片或外挂 ASS 观看。
 - **右侧（`--inpaint` 抹原文）**：LaMa 模型把原有日文抹成对话框底色，再叠白字黑边中文，涂抹跟着打字机逐字展开；镜头、人物在动时，补过的地方会和周围画面略微错开（见[烧进视频](../guide/burn.md#2-先抹原文再烧录--inpaint)）。
 
 ---

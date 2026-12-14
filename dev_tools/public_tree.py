@@ -76,8 +76,8 @@ def main() -> int:
     print(f"公开树：{commit[:12]} 剥离后 {kept} 个文件 -> {dst}", flush=True)
     env = {**os.environ, "PYTHONPATH": str(dst / "src")}
     results = {}
-    for name, script in (("守卫", "tests/test_guards.py"), ("文档检查", "dev_tools/check_docs.py")):
-        r = subprocess.run([sys.executable, script], cwd=dst, env=env)
+    for name, args in (("守卫", ["-m", "pytest"]), ("文档检查", ["dev_tools/check_docs.py"])):
+        r = subprocess.run([sys.executable, *args], cwd=dst, env=env)
         results[name] = r.returncode
         print(f"{name}：{'过' if r.returncode == 0 else f'没过（退出 {r.returncode}）'}", flush=True)
     return 0 if all(c == 0 for c in results.values()) else 1

@@ -250,9 +250,9 @@ def settled_at(scores) -> int | None:
 
 
 def fit_cells(cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """逐字格直线用哪些格（`(格号, 定稿帧下标)`）：定稿在窗首（下标 0）的格只说明"不晚于开窗"，拿来拟直线会把首字拽到窗首——
+    """逐字格直线可以只用哪些格（`(格号, 定稿帧下标)`）：定稿在窗首（下标 0）的格只说明"不晚于开窗"，拿来拟直线会把首字拽到窗首——
     亮底上有的格字形像素那一片出字前后一模一样，`settled_at` 也找不到跳变。没在窗首的格有两格以上、且不少于一半时只用它们；
-    不够时照旧全用（整行开窗前就在，各格都在窗首）。"""
+    不够时照旧全用（整行开窗前就在，各格都在窗首）。只用它们拟出的直线还要过 `cell_fit` 里那道 `first_old` 的检查。"""
     later = [c for c in cells if c[1] != 0]
     return later if len(later) >= 2 and 2 * len(later) >= len(cells) else cells
 
@@ -284,8 +284,19 @@ def theil_sen(xs, ys) -> tuple[float, float] | None:
     return float(np.median(y - b * x)), b
 
 
-def cell_fit(frames: np.ndarray, ts: list[int], x0: int, x1: int, n_chars: int) -> tuple[float, float] | None:
-    """整行按字数等分成格，每格找"定稿"帧，Theil–Sen 拟合 → (首字, 全字)。"""
+def _line(cells: list[tuple[int, int]], ts: list[int], n_chars: int) -> tuple[float, float] | None:
+    fit = theil_sen([c for c, _ in cells], [ts[o] for _, o in cells])
+    return None if fit is None else (fit[0], fit[0] + fit[1] * (n_chars - 1))
+
+
+def cell_fit(frames: np.ndarray, ts: list[int], x0: int, x1: int, n_chars: int, *,
+             first_old: int | None) -> tuple[float, float] | None:
+    """整行按字数等分成格，每格找"定稿"帧，Theil–Sen 拟合 → (首字, 全字)。
+
+    `fit_cells` 去掉窗首的格以后拟出的首字，要不晚于 `first_old`（整框第一次不像窗首帧，+ `FUSE_TOL_US`）才用，否则退回全部格：
+    窗首的格只有在字真是开窗后才出来时才可疑，那时整框也在那一刻前后变样；首字比整框开始变样还晚，说明剩下的格是被挡了一下、
+    被后面的字压着才晚定稿的，窗首那几格反倒是对的（字早在屏上；hsr 名牌「？？？」、台词「アハトピア…」，defaults-log 1.96 的"真值之外"）。
+    整框一直没变样（`first_old` 为空）同理全用。"""
     if n_chars < 2:
         return None
     k = len(frames) - 1
@@ -302,13 +313,12 @@ def cell_fit(frames: np.ndarray, ts: list[int], x0: int, x1: int, n_chars: int) 
         o = settled_at(np.count_nonzero(close[:, i0:i1], axis=1) / (i1 - i0))
         if o is not None:
             cells.append((c, o))
-    cells = fit_cells(cells)
-    xs, ys = [c for c, _ in cells], [ts[o] for _, o in cells]
-    fit = theil_sen(xs, ys)
-    if fit is None:
-        return None
-    a, b = fit
-    return a, a + b * (n_chars - 1)
+    later = fit_cells(cells)
+    if len(later) < len(cells) and first_old is not None:
+        fit = _line(later, ts, n_chars)
+        if fit is not None and fit[0] <= first_old + FUSE_TOL_US:
+            return fit
+    return _line(cells, ts, n_chars)
 
 
 def ocr_points(rows, box, final: str) -> list[tuple[int, int]]:
@@ -425,7 +435,7 @@ def signals(frames: np.ndarray, ts: list[int], inner: tuple[int, int, int, int],
     g = settled_at(glyph_score(tail, tail[k]))
     full_glyph = ts[g] if g is not None else None
     return {"ts": ts, "n": N, "first_old": first_old, "first_rise": first_rise, "full_glyph": full_glyph,
-            "cell": cell_fit(frames, ts, x0, x1, N)}
+            "cell": cell_fit(frames, ts, x0, x1, N, first_old=first_old)}
 
 
 def cell_speed(sig: dict | None) -> float | None:

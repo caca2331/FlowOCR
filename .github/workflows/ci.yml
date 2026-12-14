@@ -1,4 +1,4 @@
-# 公开仓库的 CI：Windows + CPU、Linux + CPU 两个 job（GitHub 的托管机没有 NVIDIA 显卡，GPU 路径测不了，不阻塞，靠用户反馈）。
+# 公开仓库的 CI：Windows + CPU、Linux + CPU 两个 job（GitHub 的托管机没有 NVIDIA 显卡，GPU 路径测不了，不阻塞，靠用户反馈），另加文档站的严格构建。
 # dev_tools/publish.py 发布时先推到 ci-gate 分支，这个工作流全绿才把同一个提交推上 main（.publish.toml 的 ci_gate）。
 name: CI
 
@@ -37,7 +37,7 @@ jobs:
         run: uv sync --frozen --extra cpu --group dev
 
       - name: 守卫
-        run: .venv\Scripts\python.exe tests\test_guards.py
+        run: .venv\Scripts\python.exe -m pytest
 
       - name: 三步冒烟（CPU）
         run: .venv\Scripts\python.exe dev_tools\ci_smoke.py --device cpu
@@ -88,7 +88,7 @@ jobs:
         run: uv sync --frozen --extra cpu --group dev
 
       - name: 守卫
-        run: .venv/bin/python tests/test_guards.py
+        run: .venv/bin/python -m pytest
 
       - name: 三步冒烟（CPU）
         run: .venv/bin/python dev_tools/ci_smoke.py --device cpu
@@ -99,3 +99,15 @@ jobs:
           uv venv tmp/pkgvenv
           uv pip install --python tmp/pkgvenv/bin/python "$(ls tmp/dist/*.whl)[cpu]"
           tmp/pkgvenv/bin/python dev_tools/ci_extensions.py --tracks tmp/ci-smoke/out/smoke-tracks.json
+
+  # 文档站严格构建（只构建、不部署）：和 docs.yml 同一条命令。部署在推 main 之后才跑，放进闸门才能在推 main 之前拦住死链、坏锚点。
+  docs-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: 文档站严格构建
+        run: uvx --with "mkdocs<2" --with "mkdocs-material<10" mkdocs build --strict -d tmp/site

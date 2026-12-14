@@ -13,7 +13,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowocr"
-version = "1.1.0"
+version = "1.2.0"
 description = "从视频里抽全部屏幕文字、带起止时间、按区域聚类，导出 SRT / ASS"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -91,6 +91,8 @@ flowocr-trt = "flowocr.trt:main"            # 装 / 查 / 删 TensorRT 后端的
 dev = [
     "scikit-learn>=1.5",
     "pyflakes>=3",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -113,3 +115,11 @@ default-groups = []
 conflicts = [
     [{ extra = "nvidia" }, { extra = "cpu" }],
 ]
+
+[tool.pytest.ini_options]
+# 守卫：`tests/guards/` 下各领域模块里的 `t_*` 函数（`_common.py` 是辅助，不收）；`tests/conftest.py` 把 `check()` 的失败接成用例失败
+testpaths = ["tests"]
+python_files = ["test_*.py", "guards/[a-z]*.py"]
+python_functions = ["test", "t_"]
+# 默认并行；`-n auto` 的上限在 conftest 的 `MAX_WORKERS`。调单个守卫加 `-n0`
+addopts = "-n auto --dist worksteal"

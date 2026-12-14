@@ -24,6 +24,7 @@ tracks[]     : id("r00" / "main" / "np" / "g-<组>"), kind, region|seed+band|gro
                         hide[]?（同句合并留下的半截行和杂行）, partial[]?（hide 里的半截行，全量视图也不给）, panel_like?
 events[]     : id, region, t_start, t_full, t_end, box, text, conf, n_obs, n_independent, flags[],
                boxes[]?（仅 moving：轨迹点 [t_us, box]；进出屏截断/横滚为伸出画面的虚框）, texts[]?,
+               rbox?（转过的框 [cx, cy, w, h, deg]，见下）,
                junk?（0–1，"不是字"概率，textscore 小模型打分，只打分不删，用不用、门槛多少由消费方定；旧产物缺失时要它的下游当场报错提示重跑 build_tracks）,
                forks?（分叉，见下）, group? / group_why[]?, main_why?,
                t_full_sampled?, t_full_how?, t_full_end?, t_end_how?（取值见下）
@@ -61,6 +62,7 @@ text_effect? : 回抠整段效果统计（samples, verdict?（instant / typewrit
 - **打标不删**：`ui_filtered`、`ui_footprint`、`nameplate`、`ruby`、`main`、`main_doubt`。
 - **`t_full_how`**（回抠填）：首字、全字各记 `agree`（两路同意）/ `single` / `none`；全字只防晚很多——没有两路同意且晚于最早候选超过 `typewriter_fuse.LATE_CAP_US`（166.7 ms）时夹回，记 `capped`；首字另可为 `track`（按轨迹外推的进屏）或 `hop`（停着一跳拆开的后一段，起点放到同一跳量到的离开时刻）。
 - **`t_end_how`**（回抠填）：`curve`（字形对比度）/ `ncc`（整框相关系数）/ `open`（测量窗里一直没看到它消失，**`t_end` 只是下界**）/ `moving`（末段还在平移，终点留采样级）/ `track`（按轨迹外推的出屏）/ `hop`（停着一跳拆开的前一段）。后四种都不填 `t_full_end`，阶段 3 含它们的条目不做淡出；`moving` 认重读时终点多容 1 个采样间隔。`hop` 的终点取同一跳几行回抠量到的离开时刻中位（自己没量到的也放到那里）；离开没量到、而前一段只读到一票时取后一段到达的时刻；离开不早于到达时在两者中点切开。
+- **`rbox`**（可选，2026-12；字段是加法，版本号保持 `flowocr-tracks/2`，owner 2026-12-13 定）：检测器给的转过的框——中心、摆正时的宽高（`w` 是上边长，竖排一列 `w < h`）、角度（上边相对水平，**逆时针为正**，同 ASS `\frz`；竖排也取上边，即整列的倾斜；归到 ±45° 里，超出的宽高对调、角度差 90°，同一个矩形——检测器给的四点框对斜过 atan(短边/长边) 的长竖条会把长边当上边）。像素、`[cx, cy, w, h]` 一位小数、`deg` 两位。取自 obs 的 `poly`：这个事件的每一票回到同一时刻、同字、框重叠最多的那次读数，只用长短边比 ≥ 2、有 ≥ 2 个非空白字的（`obsio.RBOX_RATIO`；方块框的角度差整 90° 或乱跳，一个字的长框可能是斜杠之类的笔画），文字等于定稿的票优先（打字机的半截读数框短），各分量取中位数。没有可信读数的、在动的（`moving` / `marquee` / `scrolling`）不写。单次读数的角度误差约 atan(6 px / 长边)（p99），用的地方自己按块定阈值。
 - **`forks`**（µs、采样级）：并进这个事件、读数却和定下来的文字不同的几段 `[{text, t_start, t_end, n, edge?}]`。按去标点文本（`textfold.bare`）比，连着 ≥ 2 票（`FORK_MIN_OBS`）才记；`scrolling` 不记；没有分叉的事件不写这个键。`edge` 取 `head` / `tail`：这一段之前 / 之后既没有一票读成定下来的文字、也没有别的分叉，其余不写。建轨分不清"同一句读得不一样"还是"同一处换了一句"，切分照旧，采纳与否由匹配器定（只在头尾切）。
 - **清理旧产物**：`build_tracks` 开头 `clear_stale_products()` 删除本 tag 旧 provenance、tracks.json 与导出的旧 SRT；`-provenance.json` 已并入 `tracks.json`。（维护者本地 `out/` 里 47 个历史 A/B 臂故意留在旧格式，文档读数出自它们。）
 
@@ -88,7 +90,10 @@ text_effect? : 回抠整段效果统计（samples, verdict?（instant / typewrit
 - **`matched_srt`** 只出主认领：`ref` 可见才出，有所选语种文本出剧本文本；没有的、以及 `ref` 为空的记录只在 `unmatched` 可见时出 OCR 原文；`ref` 的组是 `special` 的一律不出。
 - 匹配产物禁用 `keep` / `layers` 选项（传了报错，`keep` 只留给 tracks 产物）。回显去重（见下）是 SRT 拍平的规则、不是可见性，叠在可见性之后。
 - **名牌两组**（`flowocr-matched/7`，owner 2026-11-05，`matchedio.NAME_GROUPS`）：名牌块逐块看，在屏时正下方挂着认上的 `dialogue`（不是对话记录面板里的旧行）的归 `name`（默认画），其余归 `stray_name`（默认不画：队伍栏、好友列表、头顶名字、对话记录面板里的字）。同一块名牌前后几次出现（同名、同一处、隔得不远，`tracksio.plate_runs`）连成一串，一次挂上整串都算。挂上的名牌里叠在另一块下面或上面、字小一号的为称号，层是 `title`。只改组和层、不改译文（[defaults-log.md 1.72](defaults-log.md#172-名牌逐块看挂没挂在认上的台词上称号单列2026-11-05-owner-定)）。
-- **名牌译名来源 `name_src`**（两个内置匹配器的名牌条目都带），先查到的算：`speakers`（对上剧本说话人表）→ `terms`（按字形查短名词表；只在这块字挂台词比例达 `TERM_ON_DIALOGUE` 时用，挡掉的块数记 `overlay.stats.name_terms_off`）→ `voted`（逐字查不到时按名牌下那几句台词的说话人投票）→ `fuzzy`（借本片已译出、只差一个字的名牌）→ `null`（无译文）。`overlay.stats` 的 `name_from_terms` / `name_from_voted` / `name_from_fuzzy` 是各来源的名牌事件数。
+- **倾斜的块 `roll`**（可选，2026-12；改了带它的条目 `rows` 的含义，但字段是加法、读方都在本仓库，版本号保持 `flowocr-matched/8`，owner 2026-12-13 定）：整块转的度数（逆时针为正，同 ASS `\frz`）。带它的条目 `rows` 是**摆正时**的行框（`analyze.tilt.upright_groups`：成员事件带 `rbox` 的取它的宽高和中心，不带的由外接正框按角度反解；中心绕整块中心转回），整块中心取不动点，正好是摆正行框并集的中心；阶段 3 绕它写 `\org(中心)\frz<roll>`，转回去以后每个事件的中心落回检测到的位置。
+  - 角度的来源：《魔裁》辩论屏的发言取剧本 `@printDebate` 的 `roll:`（剧本为准，owner 2026-12-13；检测角和它差 > 2° 的块匹配时数出来）；其余带外条目（选项、Toast）、名牌层、gametext 的选项 / 画面字（`choice_items`）按成员事件 `rbox` 的角度，长边平方加权平均，小于 atan(6 px / 块里最长那行的长边) 的当 0（不写 `roll`）。正文 / extra 条目还不转。
+  - naninovel 的带外条目的行框另按剧本那一行补上 OCR 漏读的头尾（`widen_rows`），只补一边时行框并集的中心会偏开一点。
+- **名牌译名来源 `name_src`**（两个内置匹配器的名牌条目都带），先查到的算：`speakers`（对上剧本说话人表）→ `terms`（按字形查短名词表；只在这块字挂台词比例达 `TERM_ON_DIALOGUE` 时用，挡掉的块数记 `overlay.stats.name_terms_off`）→ `voted`（逐字查不到时按名牌下那几句台词的说话人投票）→ `fuzzy`（借本片已译出、只差一个字的名牌）→ `null`（无译文）。naninovel 在主轨外认的名牌（`naninovel.plate_events`）只有两种：逐字对上名字表的记 `speakers`，只差一个字的记 `fuzzy`（这里的"差一个字"对的是名字表，不是本片的名牌）。`overlay.stats` 的 `name_from_terms` / `name_from_voted` / `name_from_fuzzy` 是各来源的名牌事件数。
 - **名牌字色**：支持名牌字色的游戏，`name` 组里有译名的名牌条目带 `ink`（`true` 用游戏名牌色、`false` 用 `PlainName` 白字），`overlay.name_ink = {"name": "#rrggbb", "title": …}` 记各层名牌色、阶段 3 写进 `Name` / `Title` 样式；没判的（没有这款游戏的名牌色、找不到源视频、naninovel）两样都没有，读的一方当白字（[defaults-log.md 1.73](defaults-log.md#173-名牌照游戏的名牌色画特例不上色2026-11-05-owner-定)）。
 - **特殊组 `special`**（owner 2026-11-07，`matchedio.SPECIAL`）：共享层识别的组名。字幕稿里这一组不论哪一层都用 `Special` 样式（按正文行排）；`default_srt`（按样式排除）、`matched_srt`（按 `ref` 的组排除）和走 `script.srt_blocks` 的用户预设一律不出，`show=special` / `show=all` 也不出，`matched_srt` 也不退回出 OCR 原文。游戏文本包匹配器把原神语音字幕里 style 不是 `Normal` 的行和绝区零散条目的 `Tips` / `MiddleTips` 归这一组（默认画）；自写匹配器只在要这套画法时才用这个组名（[defaults-log.md 1.74](defaults-log.md#174-特殊上屏形式的台词与提示单独一组默认画2026-11-07-owner-定)）。
 
@@ -190,7 +195,7 @@ python -m flowocr.typeset tmp\ov\<tag>-all.script.ass [--preset dev]            
 
 - **防覆盖保护**（owner 2026-11-11：字幕稿是人改的那一层）：`render` 遇同名字幕稿已存在即报错退出、一个文件都不写（加 `--force` 覆盖）；库调用（驱动、`script.render_script`）默认照写，开关是 `script.OVERWRITE`。
 - **常用预设**：
-  - `default`（默认）：tracks 留主轨 + 名牌轨，matched 按显示协议默认可见组；近黑底板 α 0x20。
+  - `default`（默认）：tracks 留主轨 + 名牌轨，matched 按显示协议默认可见组；近黑底板，不透明度 94%（α 0x0F，[1.97](defaults-log.md#197-底板拆成原文--译文--形状默认不透明度-94抹原文后译文底板默认关2026-12-12owner-定)）。
   - `default_all`：tracks 全区域（含 UI），matched 等价 `show=all`（含填位与 `unmatched`/`unfed` 原文）。
   - `dev`：同 `default_all`，UI 黄字 `#ffe033`、非主轨浅蓝 `#73d7ff`、底板内侧右上角红字 `#ff2d2d` 区域号、底板 α 0x80、写效果判定依据。
   - `script`：仅写 `*.script.ass`。
@@ -209,6 +214,6 @@ python -m flowocr.typeset tmp\ov\<tag>-all.script.ass [--preset dev]            
 
 改动产物路径后必跑三项：
 
-1. `python dev_tools/pyrun.py tests/test_guards.py`（秒级）。
+1. `python dev_tools/pyrun.py -m pytest`。
 2. 同一份 obs 上，改动前后导出 SRT 逐字节比对。
 3. `flowocr-export` 重出 SRT 与 `tracksio.track_cues` 逐字节一致，加边界随机扰动 ±0.25 s 压力检（cue 不倒挂、共享成员相邻对不重叠）。

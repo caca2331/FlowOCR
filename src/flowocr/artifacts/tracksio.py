@@ -32,6 +32,7 @@ tracks[]   : id("r00" / "main" / "np" / "g-<组>"), kind（region / main / namep
 events[]   : id, region, t_start, t_full, t_end, box, text, conf, n_obs,
              n_independent, flags[]（`main`：在主轨某条 cue 的 events 里；`main_doubt`：其中拿不准的）, main_why[]?（`MAIN_WHY`，带 `main_doubt` 的和 `near_main` 组的才有）,
              boxes[]?（只有 moving 的才落）, texts[]?（可选）,
+             rbox?（转过的框 [cx, cy, w, h, deg]：中心、摆正时的宽高、角度（逆时针为正，同 \\frz，±45° 里），build_tracks.event_rbox；在动的、没有可信四点框的不写）,
              junk?（不是字的概率，`flowocr.analyze.textscore`；早于它的产物没有）,
              forks?（和定下来的文字不同、连着 ≥2 票的几段读数 [{text, t_start, t_end, n, edge?}]，`build_tracks.forks`；没有就不写）,
              group? / group_why[]?（非主轨分组：组名和标签，`flowocr.analyze.offmain`；主轨上看得见的、名牌、只当半截行的没有）,
@@ -384,6 +385,9 @@ def validate(doc: dict) -> None:
             raise SchemaError(f"events[{i}].t_full_sampled 不在 [t_start, t_end] 里")
         if ev.get("t_full_end") is not None and not (ev["t_start"] <= ev["t_full_end"] <= ev["t_end"]):
             raise SchemaError(f"events[{i}].t_full_end 不在 [t_start, t_end] 里")
+        rb = ev.get("rbox")
+        if rb is not None and not (len(rb) == 5 and rb[2] > 0 and rb[3] > 0 and -45 <= rb[4] <= 45):
+            raise SchemaError(f"events[{i}].rbox={rb!r}：要 [cx, cy, w, h, deg]，宽高为正、角度在 ±45° 里（`obsio.poly_rbox` 归过）")
         path = ev.get("boxes") or []
         if any(not (b[2] > b[0] and b[3] > b[1]) for b in [ev["box"], *(b for _, b in path)]):
             raise SchemaError(f"events[{i}] 有宽或高不为正的框（轨迹点的虚框可以伸出画面，但要是个框）")

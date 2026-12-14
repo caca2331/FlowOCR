@@ -123,8 +123,12 @@ def t_added_knobs() -> None:
           == r"not(eq(floor(((t-2000000/1000000)+0.0010005)*2/1)\,floor(((prev_t-2000000/1000000)+0.0010005)*2/1)))"
           and Axis((1, 60), -21_333).t_expr("t") == "(t+21333/1000000)")
 
-    def _ev(expr: str, t: float) -> int:          # 按 ffmpeg 的求值顺序（左结合、double）在 Python 里算表达式
-        return eval(expr.replace("floor", "_f"), {"_f": _m.floor, "t": t})
+    _code: dict[str, object] = {}
+
+    def _ev(expr: str, t: float) -> int:          # 按 ffmpeg 的求值顺序（左结合、double）在 Python 里算表达式；每种表达式只编译一次
+        if expr not in _code:
+            _code[expr] = compile(expr.replace("floor", "_f"), "<ffmpeg-expr>", "eval")
+        return eval(_code[expr], {"_f": _m.floor, "t": t})
     _tbs = [(1, 1000), (1, 16000), (1, 15360), (1, 24000), (1, 90000), (1, 10_000_000), (1001, 60000)]
     _pts = [(tb, p) for tb in _tbs for p in range(0, 40 * tb[1] // tb[0], max(1, tb[1] // tb[0] // 997))]
     _origins = (0, 2_000_000, 1_234_567, -21_333)    # 容器的 start_time（µs）
@@ -957,18 +961,6 @@ def t_models_offline_pack() -> None:
                   (bad_sha, unknown, ok))
 
 
-def t_ort_initializer_lifetime() -> None:
-    """共享显存路径上借出权重的 DLPack 元数据寿命（`ort_server._borrowed_float32_ortvalue`，78fe8b1 的修复）：
-    用例在 `tests/test_ort_initializer_lifetime.py`（真实 CPU ORT + CUDA 故障注入，不占 GPU、约 1 s），这里接进守卫，免得没人跑。"""
-    print("ORT 借出权重的寿命")
-    import io
-    import unittest
-    import test_ort_initializer_lifetime as lt
-    res = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(unittest.defaultTestLoader.loadTestsFromModule(lt))
-    check(f"DLPack 元数据：分配失败不建 capsule、Python 侧放手后 session 仍持有、失败只释放一次、解释器收尾前不释放、CUDA 部分失败只放未发布的（{res.testsRun} 例）",
-          res.wasSuccessful() and res.testsRun >= 5, [str(t) for t, _ in res.failures + res.errors])
-
-
 def t_trt_libs() -> None:
     """TensorRT 后端的库（TRT 后端计划第 3 步，`flowocr.trt`）：按算力挑成员、范围读 wheel、sha256 对不上不留文件、
     `remove` 只删自己那两个子目录、引擎缓存名跟着精度 / profile 变。全离线（造一个小 zip 冒充 wheel）。"""
@@ -1175,3 +1167,30 @@ def t_trt_libs() -> None:
     src = (ROOT / "src/flowocr/extract/trt_engine.py").read_text(encoding="utf-8")
     check("trt_engine 不 import flowocr（推理服务可能跑在别的解释器里、按文件路径载入它）",
           not re.search(r"^\s*(import flowocr|from flowocr)", src, re.M))
+
+
+def t_priority() -> None:
+    """`flowocr.priority`：只降默认优先级；`lower()` 之后起的子进程继承，`child_kwargs()` 只降那一个子进程、本进程不动
+    （阶段 1 的 CPU 路径靠前者把 ORT 服务和 ffmpeg 一起降，阶段 5 喂 GPU 时靠后者只降搜质量值的纯 CPU 子进程）。
+    在子进程里试，不动跑守卫的这个进程；守卫本身以非默认优先级跑（`hw prio low` 起的）时只核"什么都不动"。"""
+    import psutil
+    from flowocr.paths import child_env
+    print("priority")
+    probe = ("import subprocess, sys, psutil; from flowocr import priority; p = psutil.Process(); "
+             "kid = lambda **k: subprocess.run([sys.executable, '-c', 'import psutil; print(int(psutil.Process().nice()))'], "
+             "capture_output=True, text=True, **k).stdout.strip(); "
+             "start = int(p.nice()); one = kid(**priority.child_kwargs()); still = int(p.nice()); "
+             "first = priority.lower(); mine = int(p.nice()); second = priority.lower(); empty = priority.child_kwargs() == {}; "
+             "print(start, one, still, first, mine, second, empty, kid())")
+    # Windows 上探针显式以 Normal 起：守卫默认降了优先级（conftest），不这样就只剩"什么都不动"那一支可测；POSIX 上调不回去，照继承
+    up = {"creationflags": subprocess.NORMAL_PRIORITY_CLASS} if sys.platform == "win32" else {}
+    r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=child_env(), **up)
+    got = r.stdout.split()
+    normal, low = (str(int(psutil.NORMAL_PRIORITY_CLASS)), str(int(psutil.BELOW_NORMAL_PRIORITY_CLASS))) if sys.platform == "win32" else ("0", "10")
+    if got and got[0] != normal:                    # 守卫自己被降过：探针继承了，两种降法都该什么都不动
+        s0 = got[0]
+        check("非默认优先级时什么都不动：child_kwargs 给空、lower 返回 False、子进程跟着本进程",
+              got == [s0, s0, s0, "False", s0, "False", "True", s0], f"{got} {r.stderr[-300:]}")
+        return
+    check("child_kwargs 只降那个子进程；lower 降一次、已经降过不再动、之后子进程继承、child_kwargs 给空",
+          got == [normal, low, normal, "True", low, "False", "True", low], f"{got} {r.stderr[-300:]}")

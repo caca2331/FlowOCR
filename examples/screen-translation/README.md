@@ -18,6 +18,6 @@ flowocr-tracks out\vert\vertical.jsonl --outdir out\vert --tag vertical
 flowocr-render out\vert\vertical-tracks.json --preset default_all
 
 # 直接用现成的中文 / 英文译稿出特效并抹原文烧录（第 4 步不建输出目录：跳过上面三条时先 mkdir out\vert）
-flowocr-typeset examples\screen-translation\outputs\vertical-cn.script.ass --opt plate=src -o out\vert\vertical-cn.ass
+flowocr-typeset examples\screen-translation\outputs\vertical-cn.script.ass --opt plate_src=erase -o out\vert\vertical-cn.ass
 flowocr-burn out\vert\vertical-cn.ass --inpaint
 ```

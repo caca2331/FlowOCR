@@ -44,6 +44,7 @@ from flowocr.analyze import game_align as GA  # noqa: E402
 from flowocr.analyze import nameink as NI  # noqa: E402
 from flowocr.analyze import script_align as SA  # noqa: E402
 from flowocr.analyze import textbox as TB  # noqa: E402
+from flowocr.analyze import tilt  # noqa: E402
 from flowocr.artifacts import srtio  # noqa: E402
 from flowocr.artifacts import tracksio  # noqa: E402
 
@@ -53,7 +54,7 @@ CODE_FP_FILES = ("src/flowocr/analyze/scriptmatch.py", "src/flowocr/artifacts/ev
                  "src/flowocr/analyze/matchers/gametext.py", "src/flowocr/analyze/gamescript.py", "src/flowocr/textfold.py", "src/flowocr/richtext.py",
                  "src/flowocr/analyze/gtdbundle.py", "src/flowocr/paths.py", "src/flowocr/analyze/echo.py",
                  "src/flowocr/extract/framegrid.py", "src/flowocr/analyze/nameink.py", "src/flowocr/provenance.py",
-                 "src/flowocr/analyze/textbox.py", "src/flowocr/timeaxis.py")
+                 "src/flowocr/analyze/textbox.py", "src/flowocr/analyze/tilt.py", "src/flowocr/timeaxis.py")
 """本文件 + 它 import 的本地模块（同 `build_tracks.CODE_FP_FILES` 的口径，仓库相对路径）。
 再往上的两层各自有指纹、写在 provenance 里：剧本是 `ref_code_fp`（gamescript），轨是 `tracks_code_fp`。
 `gamescript`（连同它 import 的本地模块）也列在这里：匹配时还调 `gamescript.cnorm`（检索归一，依赖 `textfold`），`ref_code_fp` 记的是产剧本那次的代码。"""
@@ -1402,10 +1403,26 @@ def yield_to_block(items: list[dict], doc: dict, textbox: dict) -> tuple[list[di
     return out, len(drop)
 
 
+def tilt_items(items: list[dict], doc: dict) -> int:
+    """独立成块的条目（名牌层、`choice_items` 的选项 / 画面字）按成员事件的转过的框（`rbox`）定整块角度、行框换成摆正的（`tilt.tilt`），写 `roll`；
+    返回转了的块数。正文 / extra 带原文整块、打字机按事件框归行，还没接（倾斜角计划）；面板是整块阅读框，不转；
+    匹配器自己那条选项层的路（`offband`）自己定角度（naninovel 的辩论屏按剧本）。
+    在所有按几何的判定（名牌挂不挂台词、选项去重、让给原文整块）之后做：那些判定比的是外接正框。"""
+    n = 0
+    for it in items:
+        rows, roll = tilt.tilt(it["rows"], [doc["events"][i] for i in it["events"]])
+        if roll:
+            it["rows"], it["roll"] = rows, round(roll, 2)
+            n += 1
+    return n
+
+
 def overlay_items(recs: list[dict], doc: dict, evs_of: list[list[dict]], cues: list,
                   ref: GA.Ref | None = None, readables: dict[str, tuple[str, str]] | None = None,
                   obs_path: Path | None = None, speakers: dict[str, str] | None = None,
-                  script_lines: frozenset[str] | None = None, layout: dict | None = None) -> tuple[list[dict], dict, dict]:
+                  script_lines: frozenset[str] | None = None, layout: dict | None = None,
+                  plates: list[tuple[dict, str, str]] | None = None,
+                  offband=None) -> tuple[list[dict], dict, dict]:
     """**判定**：各层该盖哪些块，产出写进 `matched.json` 的 `overlay.items`（语言无关，jp / cn 都带）。
     导出器（`export_overlay`）只按层和语言投影，不再现场判断（artifacts.md 第 1 条）。
     返回 (条目, 各层计数, 文本框画像 `overlay.textbox`)；正文 / extra 条目带原文整块（`textbox.annotate`，计数里的 `textbox` 是它的统计）。
@@ -1414,6 +1431,8 @@ def overlay_items(recs: list[dict], doc: dict, evs_of: list[list[dict]], cues: l
     没有 `GA.Ref` 的匹配器（`naninovel`）用它交进自己的名字表——不交的话名牌层整层没有译文（2026-10-24，宣传片素材上的 `セナ` / `リオ`）。
     `script_lines`：开头行要排掉的剧本台词（`GA.head_lines` 的同名参数）。不给就从 `ref` 取 `GA.band_lines`；
     `naninovel` 交自己的（`naninovel.head_script_lines`）——不交的话落在两行 cue 首行的短台词（`ああ。`）被认成名牌、画出 OCR 原文。
+    `plates`：匹配器在主轨以外认出的名牌事件（事件, 译名, `name_src`），和开头行那条路认的一起进名牌层（`naninovel.plate_events`）。
+    `offband`：没有 `GA.Ref` 的匹配器自己的选项层那条路，`offband(已用掉的事件 id)` 返回条目（`naninovel.offband_items`）。
 
     顺序 body → choice → panel → extra → name：前三层与 2026-09-14 之前 `export_overlay` 现场判出来的
     **顺序与内容相同**（开 body,choice,offmain 时叠加 ASS 与之前逐字节相同，带阅读面板（当时读上游 TextMap 的原型）再加 panel 也相同，
@@ -1521,6 +1540,13 @@ def overlay_items(recs: list[dict], doc: dict, evs_of: list[list[dict]], cues: l
                                    "rows": [box], "events": [e["id"]],
                                    "jp": e["text"] if cn else None, "cn": cn, "name_src": src,
                                    "ocr": e["text"]})
+    for e, cn, src in plates or ():
+        if e["id"] in seen:
+            continue
+        seen.add(e["id"])
+        for box, a, b in event_segments(e, doc["size"]):
+            name_items.append({"layer": "name", "group": "name", "fill": False, "start_us": a, "end_us": b,
+                               "rows": [box], "events": [e["id"]], "jp": e["text"], "cn": cn, "name_src": src, "ocr": e["text"]})
     name_items, n_lent = yield_to_body(name_items, body_items)
     n_fz = fuzzy_names(name_items, share, votes)
     # 英文名只是跟着中文名带：认名（逐字查、投票、借）照旧只看中文，认出是谁以后按那个日文名查英文（说话人表优先，同中文）
@@ -1541,10 +1567,10 @@ def overlay_items(recs: list[dict], doc: dict, evs_of: list[list[dict]], cues: l
     # 名牌对上了译名（说话人表 / 短名词表 / 容错查）就归名牌——选项层按归一后逐字相等认，名牌 `カチーナ` 会撞上台词 `カチーナ！`；
     # 没译出的名牌多是被认成开头行的按钮 / 界面字（hsr 的选项 `絵の世界について`、zzz 的 `SKILL INFO`，2026-10-07 四场整场），归选项层那条路，名牌条目去掉
     choices: list[dict] = []
-    if ref is not None:
-        choices = choice_items(doc, ref,
-                               {i for it in body_items + extra_items for i in it["events"]}
-                               | {it["events"][0] for it in name_items if it["cn"]})
+    if ref is not None or offband is not None:
+        used = ({i for it in body_items + extra_items for i in it["events"]}
+                | {it["events"][0] for it in name_items if it["cn"]})
+        choices = choice_items(doc, ref, used) if ref is not None else offband(used)
     panels, n_obs = [], 0
     if readables:
         # 台词先认领自己的正文事件，面板只拿剩下的：原型直接读上游 TextMap 时长条目里也有对话台词本身，
@@ -1574,6 +1600,9 @@ def overlay_items(recs: list[dict], doc: dict, evs_of: list[list[dict]], cues: l
         print(f"[名牌] 被正文原文整块借成首行、位置不在名牌处的 {n_head} 块：是台词首行，名牌层去掉")
     for ln in TB.summary(textbox, tb_stats):
         print(ln)
+    n_tilt = tilt_items(name_items + (choices if ref is not None else []), doc)
+    if n_tilt:
+        print(f"[倾斜] 按检测角转的名牌、选项 / 画面字 {n_tilt} 块")
     stats = {k: sum(1 for it in items if it["layer"] == k) for k in LAYERS}
     # 名牌层的 `name` / `title` 照层的惯例数块（在动的名牌切成几块，`event_segments`）；下面几个按**事件**数（去重、两层合起来），
     # 和 2026-10-05 之前的读数同口径（那时一个事件一块）

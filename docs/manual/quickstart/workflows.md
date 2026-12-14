@@ -40,12 +40,12 @@ flowocr-render out\v\v-tracks.json --preset default_all
 3. 重新生成特效字幕并烧进视频：
 
 ```powershell
-# 方案 A：默认压半透明底板烧录（快，CPU 也能跑）
+# 方案 A：默认压底板烧录（快，CPU 也能跑）
 flowocr-typeset out\v\v-default_all.script.ass
 flowocr-burn out\v\v-default_all.ass
 
 # 方案 B：先抹掉原文，再叠上白字黑边译文（接近原生字幕）
-flowocr-typeset out\v\v-default_all.script.ass --opt plate=src
+flowocr-typeset out\v\v-default_all.script.ass --opt plate_src=erase
 flowocr-burn out\v\v-default_all.ass --inpaint
 ```
 
@@ -76,8 +76,8 @@ flowocr-render out\v\v-matched.json --preset script --opt lang=cn
 3. 用 Aegisub 打开 `out\v\v-cn-main.script.ass` 抽查校对、保存，再出特效和烧录：
 
 ```powershell
-# 抹掉原文烧录（若只需半透明底板，去掉 --opt plate=src 和 --inpaint）
-flowocr-typeset out\v\v-cn-main.script.ass --opt plate=src
+# 抹掉原文烧录（若只压底板，去掉 --opt plate_src=erase 和 --inpaint）
+flowocr-typeset out\v\v-cn-main.script.ass --opt plate_src=erase
 flowocr-burn out\v\v-cn-main.ass --inpaint
 ```
 

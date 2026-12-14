@@ -100,7 +100,7 @@ def same_file(a: Path | str, b: Path | str) -> bool:
     return os.path.normcase(a.resolve()) == os.path.normcase(b.resolve())
 
 
-FIX_LINE = "（字幕稿里行上写了 ;plate=… 的，整份的选项管不到它：改成 ;plate=src，或改回 ;plate 随整份）"
+FIX_LINE = "给阶段 4 加 --opt plate_src=erase 重出（擦除范围只贴原文，译文底板另画、不被抹掉）"
 
 def plan(ass: Path, video: str | None, out: Path | None, inpaint: bool, start: float | None, end: float | None,
          size: tuple[int, int] | None, fps: Fraction | None, codec: str, quality: str | None, target: float, device: str = "auto") -> Job:
@@ -117,18 +117,22 @@ def plan(ass: Path, video: str | None, out: Path | None, inpaint: bool, start: f
         raise ValueError(f"范围不对：{s}–{e} s（视频时长读不出来时用 --end 指定）")
     size = size or encode.src_size(v)
     job = Job(ass, v, out, s, e, size, fps, "", 0, device)
+    text = ass.read_text(encoding="utf-8-sig") if inpaint or ass.is_file() else ""
+    if not inpaint and "erase" in plates.typeset_words(text):
+        job.note("稿是按抹原文（plate_src=erase）出的，不加 --inpaint 原文不会被抹掉，译文直接叠在原文上")
     if inpaint:                                     # 稿读不出底板就早报，别等搜完质量值
-        pl, _ = plates.load(ass.read_text(encoding="utf-8-sig"), size)
+        pl, _ = plates.load(text, size)
         if not pl.evs:
-            job.note("稿里没有打了标的底板，没有要抹的地方：输出和原样烧一样")
-        else:
+            job.note("稿里没有擦除标记，没有要抹的地方：输出和原样烧一样" if pl.erase
+                     else "稿里没有打了标的底板，没有要抹的地方：输出和原样烧一样")
+        elif not pl.erase:
             only_tr = sorted(pl.modes & {"text", "textbox"})
-            both = sorted(pl.modes - {"src", "text", "textbox"})
+            both = sorted(pl.modes - {"src", "srcbox", "text", "textbox", "none"})
             if only_tr:
                 job.note(f"有底板是 plate={'/'.join(only_tr)} 出的：抹的是底板实际盖着的地方，这类样式通常只盖译文底下，原文可能没抹干净；"
-                         f"要抹原文就给阶段 4 加 --opt plate=src 重出{FIX_LINE}")
+                         f"要抹原文就{FIX_LINE}")
             if both:
-                job.note(f"有底板是 plate={'/'.join(both)} 出的：抹的是底板实际盖着的地方，这类样式通常连译文伸出原文的部分一起抹；只抹原文就给阶段 4 加 --opt plate=src 重出{FIX_LINE}")
+                job.note(f"有底板是 plate={'/'.join(both)} 出的：抹的是底板实际盖着的地方，这类样式通常连译文伸出原文的部分一起抹；只抹原文就{FIX_LINE}")
     name = encode.resolve(codec, device)
     want = quality == "auto" or quality is None and e - s >= encode.AUTO_MIN_S
     if want and not encode.has_vmaf():
@@ -246,6 +250,17 @@ def out_zero(za: float, first: float) -> tuple[float, float]:
     普通 mp4 的读法按 edit list 把它们丢掉（合成片上 0.48 s、14 帧）；这时音轨推后 za − first。"""
     out = min(za, first)
     return out, za - out
+
+
+def gpu_free(job: Job, inpaint: bool) -> bool:
+    """这一步的整棵进程树都不碰 GPU：软件编码器，且不修补或修补走 CPU（解码一直是软解）。这时阶段 5 整步降优先级
+    （`flowocr.priority`）；用到 GPU 时不降，免得喂 GPU 的那一路被挤慢、GPU 跟着干等。"""
+    if job.codec not in encode.SOFTWARE:
+        return False
+    if not inpaint:
+        return True
+    from flowocr.burn import inpaint as ip
+    return ip.backend_of(job.device)[0] == "cpu"
 
 
 def burn_plate(job: Job) -> Path:

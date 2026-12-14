@@ -74,6 +74,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # 用这份 checkout 的 flowocr
+from flowocr import priority  # noqa: E402
 from flowocr.paths import data_root  # noqa: E402
 
 SCHEMA = "fxsynth/1"
@@ -1792,6 +1793,7 @@ def main() -> int:
     li = sub.add_parser("list", help="列出一个集的各段")
     li.add_argument("set", choices=sorted(SETS))
     args = ap.parse_args()
+    priority.lower()        # build 同时 6 路构建、3 路编码，selfcheck 8 路真渲：会把 CPU 吃满（`flowocr.priority`）
     return {"build": cmd_build, "selfcheck": cmd_selfcheck, "list": cmd_list}[args.cmd](args)
 
 

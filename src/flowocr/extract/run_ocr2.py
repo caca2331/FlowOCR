@@ -34,6 +34,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from flowocr import priority
 from flowocr.paths import child_env, resolve_model   # 子进程要找得到 flowocr（源码 checkout 里 src/ 不在默认 sys.path）
 
 from flowocr.extract import supervisor   # 外层监督者 + 环境变量名 / 退出码（不 import 推理库，console script 也能起）
@@ -106,7 +107,8 @@ def pregate_of(gray, prev_gray, polys):
 
 
 def det_stream(source, fast_det, batch: int, pregate: bool = False, lookahead: int = 0):
-    """取帧 + 检测（`pregate` 时顺手算灰度和静态相关系数）。`batch > 1` 时 det **先行**：
+    """取帧 + 检测（`pregate` 时顺手算灰度和静态相关系数）。逐帧交 `(身份, 时刻, 帧, (多边形, 检测分数), pregate)`：
+    检测那一项原样是检测器给的 `(polys, scores)`（两表平行，分数写进 obs 行的 `det_score`）。`batch > 1` 时 det **先行**：
     攒 N 帧一批检测，再逐帧交出去——复用判断和 rec 依赖上一帧的结果，仍然严格逐帧；det 不依赖，所以可以先行。
     取帧那一层每帧都是新数组（ffmpeg 管道的 copy / cvtColor），攒着不会被覆盖。
 
@@ -140,8 +142,8 @@ def det_stream(source, fast_det, batch: int, pregate: bool = False, lookahead: i
 
     if batch <= 1:
         for idx, t_sec, frame in frames:
-            polys = [] if closed_at is not None and closed_at(t_sec) else fast_det.predict(frame)[0]
-            yield idx, t_sec, frame, polys, pack(frame, polys)
+            det = ([], []) if closed_at is not None and closed_at(t_sec) else fast_det.predict(frame)
+            yield idx, t_sec, frame, det, pack(frame, det[0])
         return
     it = iter(frames)
     if lookahead and hasattr(fast_det, "infer_batch"):
@@ -162,8 +164,8 @@ def det_stream(source, fast_det, batch: int, pregate: bool = False, lookahead: i
                 state = fut.result()
                 preds = [([], []) for _ in chunk] if state is None else fast_det.post_batch(state)
                 stage("det", t0)        # 开流水时 = 等辅助线程的推理 + 后处理（和上一批重叠掉的推理不在这里），和不开时不可直接比；分项看 --timeline
-                for (idx, t_sec, frame), (polys, _) in zip(chunk, preds):
-                    yield idx, t_sec, frame, polys, pack(frame, polys)
+                for (idx, t_sec, frame), det in zip(chunk, preds):
+                    yield idx, t_sec, frame, det, pack(frame, det[0])
                 chunk, fut = nxt, fut_n
         finally:
             pool.shutdown(wait=True)
@@ -178,8 +180,8 @@ def det_stream(source, fast_det, batch: int, pregate: bool = False, lookahead: i
         preds = ([([], []) for _ in chunk] if closed(chunk) else
                  fast_det.predict_batch([f for _, _, f in chunk]))
         stage("det", t0)
-        for (idx, t_sec, frame), (polys, _) in zip(chunk, preds):
-            yield idx, t_sec, frame, polys, pack(frame, polys)
+        for (idx, t_sec, frame), det in zip(chunk, preds):
+            yield idx, t_sec, frame, det, pack(frame, det[0])
 
 
 def det_stream_threaded(source, fast_det, batch: int, depth: int, pregate: bool = False, lookahead: int = 0):
@@ -258,6 +260,8 @@ def start_ort_services(args, n: int, who: str = " worker") -> tuple[list, dict]:
         # 服务的设备：显式给了就照给；`auto` 这里只做便宜检查——**试推理由各段自己做**（`resolve_device`），
         # 某段退回了 CPU，它握手时报的设备和服务对不上，服务不接、它自己起一个 CPU worker（ort_server 握手核设备）
         srv_dev = ort_device(args.device if args.device != "auto" else ("gpu" if gpu_blocker() is None else "cpu"))
+        if srv_dev == "cpu":                        # 服务是最吃 CPU 的那块：父进程先降，服务、广播解码和各段 / 各组都继承
+            lower_priority_for_cpu()
         want = [("rec", onnx_path(args, "rec")), ("det", onnx_path(args, "det", srv_dev))]
         from flowocr.extract import recort
         admit = f"det={det_batch(args, 'cpu' if srv_dev == 'cpu' else 'gpu')}:img,rec={recort.BATCH_AREA}:bw"
@@ -655,7 +659,17 @@ def resolve_device(args):
         if models is not None:
             return "gpu", None, models
     print(f"[设备] ⚠ --device auto 退回 CPU：{why}", flush=True)
+    lower_priority_for_cpu()
     return "cpu", why, build_models(args, "cpu")
+
+
+def lower_priority_for_cpu() -> None:
+    """CPU 推理会把核吃满（det、rec 两个 ORT session 各开物理核数的线程，软解的 ffmpeg 也在 CPU 上）：起 ORT 服务和 ffmpeg 之前
+    把本进程降到低于正常，它们跟着继承，机器上别的事先走（`flowocr.priority`）。GPU 路径占不满 CPU，不降。
+    三处调：`main` 开头（显式 `--device cpu`）、`resolve_device` 退回 CPU 时、`start_ort_services` 判定共享服务走 CPU 时；
+    降过一次之后再调什么都不做。"""
+    if priority.lower():
+        print("[设备] CPU 推理：本进程和之后起的 ORT 服务、ffmpeg 降到低于正常的优先级（只在 CPU 被争用时让路）", flush=True)
 
 
 def poly_to_box(poly) -> list[int]:
@@ -1324,12 +1338,12 @@ class Loop:
                   f"框 {n.boxes} rec {n.rec} 回补 {self.v2.stats['recover_reads']}", flush=True)
 
     def run(self, frames_in) -> None:
-        for idx, t_sec, frame, polys, pre in frames_in:
-            if not self.step(idx, t_sec, frame, polys, pre):
+        for idx, t_sec, frame, det, pre in frames_in:
+            if not self.step(idx, t_sec, frame, det, pre):
                 break
 
-    def step(self, idx: int, t_sec: float, frame, polys, pre) -> bool:
-        """一个采样帧（`idx` 是它的身份 `t_us`）。返回 False = 时间轴坏了、停下（`bad_pts`）。"""
+    def step(self, idx: int, t_sec: float, frame, det, pre) -> bool:
+        """一个采样帧（`idx` 是它的身份 `t_us`，`det` 是检测器给的 `(多边形, 检测分数)`）。返回 False = 时间轴坏了、停下（`bad_pts`）。"""
         args, grp, v2, pool, n = self.args, self.grp, self.v2, self.pool, self.n
         W, H = self.vp.W, self.vp.H
         tl.mark("frame", idx)
@@ -1340,18 +1354,19 @@ class Loop:
             self.bad_pts = str(exc)
             return False
         self.last_us = t_us
+        polys, scores = det[0], list(det[1])
         boxes = [poly_to_box(p) for p in polys]
         own_of: dict = {}
         if grp is not None:
             # 被遮罩完全分断的 det 框拆成子框、各自裁到有效部分（ocr-regions 计划）；
             # 子框外接矩形里有别的块时 own_of 给出本块的遮罩，rec 裁剪按它涂灰
-            polys, boxes, own_of = regions.split_polys(polys, grp.mask_at(t_sec))
+            polys, scores, boxes, own_of = regions.split_polys(polys, scores, grp.mask_at(t_sec))
         if self.dense:                  # 噪声区里的框连 rec 都不用送
             keep_idx = [i for i, b in enumerate(boxes) if not self.in_dense(b)]
             n.dropped += len(boxes) - len(keep_idx)
             # 多边形 / 框 / 子框遮罩**一起**按保留的下标取（2026-09-23 Codex 审计：原来 own_of 没跟着重排，
             # 删掉前面的框后遮罩配到别的框上 -> IndexError / 涂错）
-            polys, boxes, own_of = regions.take(polys, boxes, own_of, keep_idx)
+            polys, scores, boxes, own_of = regions.take(polys, scores, boxes, own_of, keep_idx)
 
         decided: list[tuple[int, str, float, int]] = []   # 沿用上一帧的
         probe_boxes: list[tuple[list[int], float, object]] = []  # 按旧框补读的 (框, 原位像素相关, 链)（只在 v2 路径上有）；读数下标接在 boxes 之后
@@ -1468,7 +1483,7 @@ class Loop:
                 corr_of.update(v2.last_corr)
             st = v2.commit_stage1(n.frames, t_us, boxes, polys,
                                   decided + [(i, "", 0.0, 0) for i in keep], set(keep),
-                                  v2_assign, rec_crop, corr_of, args.record_corr, probes)
+                                  v2_assign, rec_crop, corr_of, args.record_corr, probes, det_scores=scores)
             stage("commit", t_st)
             if tr0 is not None:
                 for d in st["deferred"]:     # 真读最后落在哪条链（`chain` 字段只是匹配到的候选；被拦下的跨空档链接会另起新链）
@@ -1511,7 +1526,7 @@ class Loop:
             if args.record_corr:
                 corr_of.update(v2.last_corr)   # v2 的相关系数在它自己那儿算（上面 corr_of 只有老路径会填）
             extra = v2.commit(n.frames, t_us, boxes, polys, decided, read_set, v2_assign,
-                              rec_crop, corr_of, args.record_corr, self.fh, probes, probe_texts)
+                              rec_crop, corr_of, args.record_corr, self.fh, probes, probe_texts, det_scores=scores)
             stage("commit", t_st)
             n.rec += extra
             n.rec_calls += extra
@@ -1530,7 +1545,7 @@ class Loop:
                 "text": text, "conf": round(score, 4),
                 **({"reused": True} if reused else {}),
                 **({"corr": round(corr_of[i], 4)} if args.record_corr and i in corr_of else {}),
-                **({"det": src} if (src := getattr(polys[i], "DET", None)) else {}),   # 细检来的框（finedet.FinePoly）
+                **reuse_v2.det_fields(polys[i], scores[i]),     # 框本身的来源和检测分数（两处共用一个函数）
             }, ensure_ascii=False) + "\n")
             n.boxes += 1
             cur.append((b, text, score, age))
@@ -1739,6 +1754,8 @@ def main() -> int:
         tl.start(args.timeline)                     # 子进程（回抠 / 解码）从环境变量认出来、各写各的
     tl.mark("boot", "args")                         # 起动 / 收尾各段的分界（timeline_report 的"起动"那张表）
     split_off = ocr_args.resolve_split(args)
+    if args.device == "cpu":                        # 在起任何子进程（解码分片、共享服务、各段）之前降，它们都继承
+        lower_priority_for_cpu()
     # `--decode-shards`：只解码的子进程第一件事就起（它不 import 推理库，起动约 1 s，和这边建模型并行；`--workers` 下每个 worker 自己起）
     # （`run_groups --share-decode` 时不起自己的，接上多组共用的广播解码进程，decode_proc.connect_decoder）
     dec = decode_proc.connect_decoder() if args.workers == 1 and args.decode_shards > 1 else None

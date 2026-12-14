@@ -32,7 +32,7 @@ flowocr-render out\all\clip-tracks.json --preset default_all
 在 Aegisub 里把不想动的水印/任务栏/按键提示直接删掉，把其余几处原文改成中文保存（改好的成品字幕稿可以参考仓库里的 [`clip-all-translated.script.ass`](https://github.com/caca2331/FlowOCR/blob/main/examples/walkthrough-rpg/outputs/clip-all-translated.script.ass)），然后出特效并抹原文烧录：
 
 ```powershell
-flowocr-typeset out\all\clip-default_all.script.ass --opt plate=src
+flowocr-typeset out\all\clip-default_all.script.ass --opt plate_src=erase
 flowocr-burn out\all\clip-default_all.ass --inpaint
 ```
 
@@ -76,11 +76,11 @@ Dialogue: 0,0:00:01.20,0:00:06.80,Body,scene/r02,0,0,0,fo:ev=3;box=496 941 1392 
 
 ```powershell
 # 中文版：自动竖排回填原列
-flowocr-typeset examples\screen-translation\outputs\vertical-cn.script.ass --opt plate=src -o out\vert\vertical-cn.ass
+flowocr-typeset examples\screen-translation\outputs\vertical-cn.script.ass --opt plate_src=erase -o out\vert\vertical-cn.ass
 flowocr-burn out\vert\vertical-cn.ass --inpaint
 
 # 英文版：自动切换为横排居中块（使用随包窄体 Barlow Condensed）
-flowocr-typeset examples\screen-translation\outputs\vertical-en.script.ass --opt plate=src -o out\vert\vertical-en.ass
+flowocr-typeset examples\screen-translation\outputs\vertical-en.script.ass --opt plate_src=erase -o out\vert\vertical-en.ass
 flowocr-burn out\vert\vertical-en.ass --inpaint
 ```
 

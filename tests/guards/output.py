@@ -12,6 +12,26 @@ import math  # noqa: E402,F401
 import re  # noqa: E402,F401
 from guards._common import *  # noqa: F401,F403
 
+A_DEF = "\\1a&H%02X&" % __import__("flowocr.typeset.core", fromlist=["LOOKS"]).LOOKS["default"].alpha
+"""默认底板的 α tag（守卫按它切出底板的 clip，不写死数）。"""
+
+def _erase_twin(what: str, make) -> None:
+    """抹原文的擦除标记和旧 `plate=src` 的底板等价：`make(**look)` 出一份阶段 4 的 ASS，按 `plate="src"` 和抹原文（`plate="none", erase=True`）各出一份。
+    擦除标记（`Comment:`、`fo-fx|erase`）要和 src 的底板（`fo-fx|plate`）逐字段相同（去掉行类型、Effect、颜色与 α），其余各行相同（`FlowOCR Typeset` 除外）。"""
+    a, b = make(plate="src"), make(plate="none", erase=True)
+
+    def norm(ln: str) -> str:
+        ln = re.sub(r"^(Dialogue|Comment):", "X:", ln).replace("fo-fx|erase", "E").replace("fo-fx|plate", "E")
+        return re.sub(r"\\1c&H[0-9A-F]{6}&\\1a&H[0-9A-F]{2}&", "", ln)
+    pa = [norm(x) for x in a.splitlines() if ",fo-fx|plate," in x]
+    pb = [norm(x) for x in b.splitlines() if ",fo-fx|erase," in x]
+    ra = [x for x in a.splitlines() if ",fo-fx|plate," not in x and not x.startswith("FlowOCR Typeset")]
+    rb = [x for x in b.splitlines() if ",fo-fx|erase," not in x and not x.startswith("FlowOCR Typeset")]
+    bad = [k for k, v in (("标记", pa != pb), ("其余行", ra != rb), ("没有标记", not pb),
+                          ("画了底板", any(",fo-fx|plate," in x for x in b.splitlines())),
+                          ("标记不是 Comment", any(x.startswith("Dialogue:") and ",fo-fx|erase," in x for x in b.splitlines()))) if v]
+    check(f"抹原文（{what}）：擦除标记和旧 plate=src 的底板逐字段相同、其余各行相同、不画底板", not bad, (len(pb), bad))
+
 
 def _gen(ln: str) -> bool:
     """阶段 4 的生成行（Effect `fo-fx`，底板 `fo-fx|plate`）。"""
@@ -1010,9 +1030,9 @@ def t_overlay_style() -> None:
               len(inner) == 5 and all(inner) and TS.LABEL_COLOR == "2D2DFF", inner)
         render_overlay(d / "c.ass", all_it, doc, "default")
         c = (d / "c.ass").read_text(encoding="utf-8")
-        check("default_all：UI 照常画、不改字色、没有编号，底板 α 0x20",
+        check("default_all：UI 照常画、不改字色、没有编号，底板 α 是默认的 0x0F（不透明度 94%）",
               c.count("\nDialogue: 1,") == 5 and f"\\1c&H{TS.OFFMAIN_COLOR}&" not in c and f"\\1c&H{TS.UI_COLOR}&" not in c
-              and "\nDialogue: 2," not in c and "\\1a&H20&" in c)
+              and "\nDialogue: 2," not in c and A_DEF in c)
         # 画面边界：左锚的译文比原文长、字比画面剩下的宽 → 轴往里推，右边贴着画面边
         wide = OV.Item(0, 1_000_000, [[1800, 0, 1900, 30]], ["あ" * 10], "line", align="left", translated=True)
         render_overlay(d / "w.ass", [wide], doc, "default")
@@ -1395,6 +1415,8 @@ def t_script_fx() -> None:
         def gen(txt: str, actor: str):
             return [ln for ln in txt.splitlines() if ln.startswith("Dialogue:") and _gen(ln)
                     and ln.split(",")[4] == actor]
+        for lk in ("default", "dev"):
+            _erase_twin(f"面板 / 在动 / UI（{lk}）", lambda lk=lk, **k: run(text, lk, **k)[0])
 
         final, ts = run(text)
         again, _ = run(final)
@@ -1427,6 +1449,62 @@ def t_script_fx() -> None:
         panel = gen(final, "r3")
         check("面板：一整块底板 + 按框折行的正文（\\q2），不做效果",
               len(panel) == 2 and panel[0].startswith("Dialogue: 0,") and "\\q2" in panel[1] and "\\N" in panel[1], panel)
+
+        # ---- 底板新选项在这份稿上（底板模型计划）：浅色底改深字、抹原文 + 译文垫底、只盖原文一整块、行上另写样式 ----
+        dark = "\\1c&H1A1A1A&\\3c&HFFFFFF&"
+        has_dark = lambda txt, actor: [dark in ln for ln in gen(txt, actor) if "\\p1" not in ln]          # noqa: E731
+        lit = {k: run(text, fill="FFFFFF", **kw)[0] for k, kw in
+               (("94", {"alpha": 0x0F}), ("50", {"alpha": TS.alpha_of(50)}), ("49", {"alpha": TS.alpha_of(49)}),
+                ("src", {"alpha": 0x0F, "plate": "src"}), ("none", {"alpha": 0x0F, "plate": "none"}))}
+        check("浅色底（L* > 62、不透明度 ≥ 50%）：正文和面板正文改深色字、描边换成底色；50% 算、49% 不算；只盖原文（src）的正文和不画底板（none）不改，"
+              "src 时面板照样整块画、照样改；默认近黑底不改；取色时底色不起作用",
+              all(has_dark(lit["94"], "r0")) and all(has_dark(lit["94"], "r3")) and all(has_dark(lit["50"], "r0"))
+              and not any(has_dark(lit["49"], "r0")) and not any(has_dark(lit["src"], "r0")) and all(has_dark(lit["src"], "r3"))
+              and not any(has_dark(lit["none"], "r0") + has_dark(lit["none"], "r3")) and dark not in final
+              and not TS.Typesetter(replace(TS.LOOKS["default"], fill="FFFFFF", plate_color="on")).light,
+              {k: (has_dark(v, "r0"), has_dark(v, "r3")) for k, v in lit.items()})
+        both, _ = run(text, plate="text", erase=True, alpha=0xB3)
+        back = AF.loads(both)
+        TS.restore(back)
+        check("抹原文 + 译文垫底：同一份稿既有擦除标记（Comment、fo-fx|erase）又有译文底板（fo-fx|plate）；restore 一并删掉、还原出原稿",
+              ",fo-fx|erase," in both and ",fo-fx|plate," in both
+              and all(ln.startswith("Comment:") for ln in both.splitlines() if ",fo-fx|erase," in ln) and back.dumps() == text)
+        r0 = lambda txt: [r for r, _ in _plates_of("\n".join(ln for ln in txt.splitlines() if ln.split(",")[1:5:3] == ["0:00:00.00", "r0"]))]   # noqa: E731 —— r0 开头那条（两行原文）
+        sb, sr = r0(run(text, plate="srcbox", typewriter="off")[0]), r0(run(text, plate="src", typewriter="off")[0])
+        check("只盖原文一整块（srcbox）：两行原文画成一块，盖住逐行的两块（src）",
+              len(sb) == 1 and len(sr) == 2 and all(sb[0][0] <= q[0] and sb[0][1] <= q[1] and sb[0][2] >= q[2] and sb[0][3] >= q[3] for q in sr),
+              (sb, sr))
+        own = re.sub(r"(Dialogue: [^\n]*,r0,[^\n]*?;)plate;", r"\1plate=textbox;", text, count=1)
+        gone = re.sub(r"(Dialogue: [^\n]*,r0,[^\n]*?;)plate;", r"\1", text, count=1)
+        ow, ts_ow = run(own, plate="none", erase=True)
+        go, _ = run(gone, plate="none", erase=True)
+        marks = lambda txt: [ln for ln in txt.splitlines() if ",fo-fx|erase," in ln and ln.split(",")[1:5:3] == ["0:00:00.00", "r0"]]   # noqa: E731
+        check("行上另写旧样式（;plate=textbox）、整份抹原文不画：这一行照画 textbox 的底板、擦除标记照整份出，FlowOCR Typeset 记 plates_used；"
+              "删掉 ;plate 的行既不画也不出擦除标记",
+              own != text and gone != text and r0(ow) and marks(ow) and "plates_used=" in ow and "erase" in ow.split("FlowOCR Typeset:")[1].split("\n")[0].split()
+              and not r0(go) and not marks(go), (r0(ow), len(marks(ow)), r0(go), len(marks(go))))
+        line = lambda fo: re.sub(r"(Dialogue: [^\n]*,r0,[^\n]*?;)plate;", r"\1" + fo + ";", text, count=1)   # noqa: E731 —— 换掉 ;plate
+        tw0 = {"typewriter": "off"}
+        whole = {k: r0(run(text, **tw0, **kw)[0]) for k, kw in
+                 (("rows", {}), ("box", {"plate": "box"}), ("text", {"plate": "text"}), ("text_erase", {"plate": "text", "erase": True}),
+                  ("textbox_erase", {"plate": "textbox", "erase": True}))}
+        lt, nt = {}, {}
+        for k, fo, kw in (("tr_off", "plate;plate_tr=off", {"plate": "text"}), ("block", "plate;plate_shape=block", {}),
+                          ("erase_tr", "plate;plate_tr=on", {"plate": "none", "erase": True}),
+                          ("erase_block_tr", "plate;plate_tr=on", {"plate": "none", "erase": True, "block": True}),
+                          ("legacy_off", "plate=text;plate_tr=off", {}), ("bad", "plate;plate_tr=maybe", {"plate": "text"})):
+            out, ts_ = run(line(fo), **tw0, **kw)
+            lt[k], nt[k] = out, [m for _, m in ts_.notes]
+        check("逐行改底板（;plate_tr / ;plate_shape，owner 2026-12-12 定 b）：这一行按整份的原文一项、自己的译文 / 形状画——"
+              "整份只盖译文时 plate_tr=off 就不画；plate_shape=block 画成一整块；抹原文的稿里 plate_tr=on 画译文底板（不盖原文）、擦除标记照出，"
+              "整份一整块的照样一整块；写了旧值的先展开（;plate=text 的原文一项是不管）再覆盖；写错的打提示、那一项按整份",
+              len({str(v) for v in (whole["rows"], whole["box"], whole["text"])}) == 3 and all(whole.values())   # 前提：几组分得开
+              and r0(lt["tr_off"]) == [] and r0(lt["block"]) == whole["box"] and r0(lt["erase_tr"]) == whole["text_erase"]
+              and marks(lt["erase_tr"]) and r0(lt["erase_block_tr"]) == whole["textbox_erase"] and len(whole["textbox_erase"]) == 1
+              and r0(lt["legacy_off"]) == [] and r0(lt["bad"]) == whole["text"] and any("plate_tr" in m for m in nt["bad"]),
+              ({k: r0(v) for k, v in lt.items()}, whole))
+        pan = run(re.sub(r"(Dialogue: [^\n]*,r3,[^\n]*?;)plate=box;", r"\1plate=box;plate_tr=off;", text, count=1))[1].notes
+        check("面板按整份画、不认行上的 plate_tr / plate_shape：写了就打提示", any("面板" in m and "plate_tr" in m for _, m in pan), pan)
 
         # ---- 别人的行不碰 ----
         foreign = ["Dialogue: 0,0:00:01.00,0:00:02.00,Body,,0,0,0,fx,{\\pos(1,1)}别人的特效行",
@@ -1766,7 +1844,7 @@ def t_plate_grow() -> None:
         plates, ts = run(text)
         check("阶段 4：打字机行的底板带 \\clip，字没出现之前零面积，全字后每行都盖上",
               plates and all("\\clip(" in p for p in plates) and ts.counts.get("plate_grow") == 1
-              and any(_clip_at(p.split("\\1a&H20&")[1], 5000)[2] > 0 for p in plates), plates)
+              and any(_clip_at(p.split(A_DEF)[1], 5000)[2] > 0 for p in plates), plates)
         static, _ = run(text, typewriter="off")
         no_tw, _ = run(text.replace(";tw=3000;", ";").replace(f";grow={fo['grow']}", ""))
         check("不做打字机（typewriter=off，或没有 tw）：静态底板，没有 \\clip，和改之前一样每行一块",
@@ -1776,6 +1854,39 @@ def t_plate_grow() -> None:
               bad and any("对不上" in m for _, m in ts_b.notes))
         moved, _ = run(text.replace("\\pos(", "\\pos(1", 1))
         check("人挪过位置的行：静态底板", moved and not any("\\clip" in p for p in moved), moved)
+        turned, ts_t = run(text.replace("\\fs", "\\frz5\\fs", 1))
+        import re
+        from flowocr.burn import plates as BP
+        from flowocr.typeset import platecolor as PC
+
+        def right(ln, ms):                 # 转过的：左沿 + 宽 × 这一刻的 \fscx；没转的：这一刻 \clip 的右沿（零面积是 None）
+            r = PC.parse(ln).rect()
+            if "\\fscx" in ln:
+                k = BP.scale_at(ln, ms)
+                return r[0] + (r[2] - r[0]) * k if k > 0 else None
+            c = _clip_at(ln.split(A_DEF)[1], ms)
+            return c[2] if c[2] > c[0] else None
+        def rows_of(pls):                  # 每行（按上沿）的几块底板 → 这一刻的右沿取各块的最大（没转的行在两个左沿之间切成左右两块）
+            got: dict = {}
+            for p in pls:
+                got.setdefault(round(PC.parse(p).rect()[1]), []).append(p)
+            return {y: (lambda t, ps=ps: max((v for v in (right(q, t) for q in ps) if v is not None), default=None)) for y, ps in got.items()}
+        ms = (0, 400, 900, 1600, 2400, 5000)
+        ut, tt = rows_of(plates), rows_of(turned)
+        check("转过的行（倾斜的整块）：底板也跟着字长——每行一块、带 \\frz5、不用屏幕坐标的 \\clip（不随 \\frz 转），改用 \\fscx 从左沿拉长；"
+              "各时刻的右沿和没转时 \\clip 的右沿一致（差在多扩的 2 px 边距以内）",
+              len(turned) == len(static) and all("\\clip" not in p and "\\frz5" in p and "\\fscx" in p for p in turned)
+              and ts_t.counts.get("plate_grow") == 1 and len(ut) == len(tt)
+              and all((ut[y](t) is None) == (tt[y2](t) is None) and (ut[y](t) is None or abs(ut[y](t) - tt[y2](t)) <= 2.5)
+                      for y, y2 in zip(sorted(ut), sorted(tt)) for t in ms),
+              [(t, [(ut[y](t), tt[y2](t)) for y, y2 in zip(sorted(ut), sorted(tt))]) for t in ms])
+        ts_e = TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off", erase=True))
+        doc_e = AF.loads(text.replace("\\fs", "\\frz5\\fs", 1))
+        ts_e.run(doc_e)
+        marks = [ln for ln in doc_e.dumps().splitlines() if ",fo-fx|erase," in ln]
+        check("转过的打字机行的擦除标记：同样按 \\fscx 拉长，另带静态的外接框上限 \\clip（整数，只有一个、没有 \\t 的 \\clip）",
+              marks and all("\\fscx" in m and len(re.findall(r"\\clip\(-?\d+,-?\d+,-?\d+,-?\d+\)", m)) == 1
+                            and not re.search(r"\\t\([^)]*\\clip", m) for m in marks), marks)
 
 
 def t_sentence_items() -> None:
@@ -1886,7 +1997,7 @@ def t_sentence_items() -> None:
             low = [pl for pl in plates(text, typewriter=mode)
                    if "\\clip(" in pl and int(re.search(r"\\pos\(\d+,(\d+)\)", pl).group(1)) > 940]   # 第二行的底板
             check(f"阶段 4（typewriter={mode}）：晚出现那一行的底板在首字之前是零面积",
-                  low and all(_clip_at(pl.split("\\1a&H20&")[1], 1000)[2] - _clip_at(pl.split("\\1a&H20&")[1], 1000)[0] <= 0 for pl in low), low)
+                  low and all(_clip_at(pl.split(A_DEF)[1], 1000)[2] - _clip_at(pl.split(A_DEF)[1], 1000)[0] <= 0 for pl in low), low)
         check("晚出现的行不淡入（淡入只在条目起点）", not any("二" in ln and "\\fad(" in ln for ln in lines))
         SC.export_script(dd / "o.script.ass", [replace(stag, row_events=[[ev(0, r1, 0, 8, t_full_sampled=2 * S)], [ev(1, r2, 3, 8, t_full_sampled=5 * S)]])],
                          d0, typewriter=False)
@@ -2225,6 +2336,75 @@ def t_display_protocol() -> None:
               and not gone & set(srt_sp("default_srt", show="all")) and "台词0" in srt_sp("matched_srt", show="all"))
 
 
+def t_grow_scale() -> None:
+    """转过的行随字变长（倾斜块底板计划第 4 项）：`grow.scale_parts` 和 `\\clip` 写法在摆正坐标里一致；左、上、下沿跳变处切段、段外 `\\fscx0`；
+    转过的底板多扩 `TURN_PAD`、擦除标记的静态外接框上限（`turn_limit`）。"""
+    print("转过的行：\\fscx 随字变长、边距与擦除上限")
+    from flowocr.burn import plates as BP
+    from flowocr.typeset import core as TC, grow as G
+    static = [100, 10, 700, 90]
+    # 整块画（box）：第一行 0–500 ms 从 100 长到 400；第二行 600 ms 出现（下沿往下跳；它的左沿 90 被 static 限在 100），长到 700
+    edges = G.bbox_edges(static, [(100, 10, 50, G.ramp(0, 500, 100, 400)), (90, 50, 90, G.ramp(600, 1200, 300, 700))])
+    parts = G.scale_parts(edges)
+
+    def right_at(ms):                  # 各段这一刻画出来的右沿（没画是 None）
+        got = [r[0] + (r[2] - r[0]) * BP.scale_at(tags, ms) for r, tags in parts if BP.scale_at(tags, ms) > 0]
+        return max(got) if got else None
+    clip = G.clip_tags(*edges)
+    check("box 方案的边：下沿在 600 ms 跳变（左沿 90 限在 static 里，不动）→ 切成两段，各自是整块矩形加 \\fscx 链；第一段晚 1 ms（601 ms）收回 \\fscx0、第二段之前是 \\fscx0、600 ms 跳出来",
+          len(parts) == 2 and parts[0][0] == [100, 10, 400, 50] and parts[1][0] == [100, 10, 700, 90]
+          and "\\t(601,602,\\fscx0)" in parts[0][1] and parts[1][1].startswith("\\fscx0\\t(600,601,"), parts)
+    check("跳变那 1 ms 里两段的并集不窄于跳变前（不会有一帧露出原文）",
+          all(right_at(ms) >= 400 for ms in (600, 600.25, 600.5, 600.75, 601, 601.5, 602)), [right_at(ms) for ms in (600, 600.5, 601, 601.5)])
+    def same(ms):                      # \clip 零宽时 \fscx 那边也不画
+        c = _clip_at(clip, ms)
+        return right_at(ms) is None if c[2] <= c[0] else right_at(ms) is not None and abs(right_at(ms) - c[2]) <= 0.5
+    check("各时刻的右沿和 \\clip 写法一致（差 ≤ 0.5 px；\\fscx 写到两位小数）；\\clip 零宽时不画",
+          all(same(ms) for ms in (0, 123, 250, 499, 500, 600, 777, 1000, 1200, 3000)),
+          [(ms, right_at(ms), _clip_at(clip, ms)[2]) for ms in (0, 123, 250, 600, 777, 1200)])
+    check("\\fscx 夹在 0–100；只往右长的那一块从 0 起（字没出现之前不画）",
+          all(0 <= float(v) <= 100 for _, t in parts for v in __import__("re").findall(r"\\fscx([\d.]+)", t))
+          and BP.scale_at(parts[0][1], -1) >= 0, parts)
+    later = G.scale_parts(G.bbox_edges(static, [(100, 10, 50, G.ramp(300, 800, 150, 400))]))
+    check("第一段 300 ms 才出现：之前 \\fscx0，到点跳出来", later[0][1].startswith("\\fscx0\\t(300,301,") and BP.scale_at(later[0][1], 299) == 0, later)
+    flat = G.scale_parts(G.bbox_edges(static, [(100, 10, 50, G.steps([(0, 100)]))]))
+    check("最终宽为 0 的段不画", flat == [], flat)
+    one = G.row_edges([90, 10, 400, 50], [(100, G.ramp(0, 100, 150, 150)), (300, G.steps([(0, 380)]))], split=False)
+    check("转过的一行不在两个左沿之间切块（split=False）：一块，左沿取已出现的最靠左的", len(one) == 1 and G.at(one[0][0], 0) == 100, one)
+    late = G.row_edges([90, 10, 400, 50], [(150, G.ramp(0, 100, 150, 300)), (100, G.steps([(200, 380)]))], split=False)
+    lp = G.scale_parts(late[0])
+    lr = lambda ms: max((r[0] + (r[2] - r[0]) * BP.scale_at(t, ms) for r, t in lp if BP.scale_at(t, ms) > 0), default=None)   # noqa: E731
+    check("后出现的一段左沿更靠左：200 ms 左沿从 150 跳到 100、切成两段；右沿 0–100 ms 跟着长到 300，200 ms 后是 380；之前左沿 100 那截不画",
+          len(lp) == 2 and lp[0][0][0] == 150 and lp[1][0][0] == 100 and abs(lr(50) - 225) <= 0.5 and lr(150) == 300 and lr(250) == 380,
+          (lp, [lr(ms) for ms in (50, 150, 250)]))
+
+    x = {"turn": "\\org(400,300)\\frz10", "pad": 0.0}
+    check("转过的行的边距 = plate_pad + TURN_PAD；没转的不加",
+          TC.plate_pad_of(x, 40) == TC.layout.plate_pad(40) + TC.TURN_PAD and TC.plate_pad_of({"turn": ""}, 40) == TC.layout.plate_pad(40))
+    pad = TC.layout.plate_pad(40) + TC.TURN_PAD
+    rect = [300 - pad, 280 - pad, 500 + pad, 320 + pad]
+    lim = TC.turn_limit(rect, pad, x["turn"])
+    pts = TC.turned_corners([300, 280, 500, 320], 400, 300, 10)
+    m = pad - TC.TURN_PAD
+    want = (math.floor(min(p[0] for p in pts) - m), math.floor(min(p[1] for p in pts) - m),
+            math.ceil(max(p[0] for p in pts) + m), math.ceil(max(p[1] for p in pts) + m))
+    check("擦除标记的静态上限：原文框（去掉边距）转过去的外接正框，外扩不含 TURN_PAD 的边距，坐标往外取整；没转的是空串",
+          lim == "\\clip(%d,%d,%d,%d)" % want and TC.turn_limit(rect, pad, "") == "", (lim, want))
+    # 上下挨着的两行（行距 2 px < 2 × 边距）：外扩后在中间劈开（`layout.plate_rects`），上限仍按各自的原文框算，不切进原文
+    r0, r1 = [100, 100, 300, 140], [100, 142, 300, 182]
+    split = TC.layout.plate_rects([r0, r1], [200, 200], None, "src", pad)
+    turn = "\\org(200,141)\\frz4"
+    tp = TC.turn_params(turn)
+
+    def inside(lim_s, r):
+        c = [int(v) for v in lim_s[6:-1].split(",")]
+        return all(c[0] <= x <= c[2] and c[1] <= y <= c[3] for x, y in TC.turned_corners(r, *tp))
+    lims = [TC.turn_limit(s, pad, turn, [r0, r1]) for s in split]
+    check("上下挨着的两行劈开后，各自的上限仍盖住自己的原文框转过去的四个角（不从劈开的矩形反减边距）",
+          split[0][3] == split[1][1] < r0[3] + pad and inside(lims[0], r0) and inside(lims[1], r1)
+          and not inside(TC.turn_limit(split[0], pad, turn), r0), (split, lims))
+
+
 @fixed_pad
 def t_plate_grow_modes() -> None:
     """底板跟着字长的各条路：逐行摆的 `dim` / `plate=text`、整块画的 `single`（按 cap 等分、扩行）、正文译文行数少于原文整块（横条拼的底板）、
@@ -2268,7 +2448,7 @@ def t_plate_grow_modes() -> None:
             return doc_.dumps(), ts
 
         def plates(txt, actor):
-            return [ln.split("\\1a&H20&", 1)[1] for ln in txt.splitlines()
+            return [ln.split(A_DEF, 1)[1] for ln in txt.splitlines()
                     if _gen(ln) and "\\p1" in ln and ln.split(",")[4] == actor]
         out, _ = run(text)
         t_on = plates(out, "r0")
@@ -2364,6 +2544,12 @@ def t_scroll() -> None:
         line = next(ln for ln in text.splitlines() if ln.startswith("Dialogue"))
         check("阶段 3：横滚的源行带 scroll（条带）和 path、左对齐（\\an4）",
               ";scroll=300 900 1300 940;" in line and ";path=" in line and "\\an4" in line, line)
+
+        def scrolled(**k):
+            o = AF.loads(text)
+            TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off", **k), TS.load_fx(())).run(o)
+            return o.dumps()
+        _erase_twin("横滚", scrolled)
         ts = TS.Typesetter(replace(TS.LOOKS["default"], plate_color="off"), TS.load_fx(()))
         out = AF.loads(text)
         ts.run(out)
@@ -2647,10 +2833,10 @@ def t_plate_src() -> None:
               ys[0][0] == 600 - pd and ys[-1][1] == 680 + pd and all(a[1] == b[0] for a, b in zip(ys, ys[1:]))
               and len(x_src) == 1 and x_src[0][0][1] == 600 - pd and x_src[0][0][3] == 640 + pd, (x_rows, x_src))
         t_src = rects(run(plate="src"), "r2")
-        clip_full = _clip_at(t_src[0][1].split("\\1a&H20&", 1)[1], 6000) if t_src else None
+        clip_full = _clip_at(t_src[0][1].split(A_DEF, 1)[1], 6000) if t_src else None
         check("打字机行：src 一块，clip 只跟着原文长，全字后等于原文框加边距（不并进译文显出的部分）",
               len(t_src) == 1 and "\\clip" in t_src[0][1] and clip_full == want
-              and all(_clip_at(t_src[0][1].split("\\1a&H20&", 1)[1], t)[2] <= want[2] for t in (1, 500, 1500, 3000)),
+              and all(_clip_at(t_src[0][1].split(A_DEF, 1)[1], t)[2] <= want[2] for t in (1, 500, 1500, 3000)),
               (t_src, clip_full))
 
         box_of = lambda r: (r[0] - pd, r[1] - pd, r[2] + pd, r[3] + pd)          # noqa: E731
@@ -2662,7 +2848,7 @@ def t_plate_src() -> None:
               (g_rows, g_src))
         s_tw = rects(run(plate="src"), "r3")
         check("单框打字机：src 一块，全字后 clip 等于静态底板（原文框加边距）",
-              len(s_tw) == 1 and "\\clip" in s_tw[0][1] and _clip_at(s_tw[0][1].split("\\1a&H20&", 1)[1], 6000) == box_of(single), s_tw)
+              len(s_tw) == 1 and "\\clip" in s_tw[0][1] and _clip_at(s_tw[0][1].split(A_DEF, 1)[1], 6000) == box_of(single), s_tw)
         f_src = rects(static_src, "r4")
         check("正文译文两个原文框、一行译文（n < k）：src 逐行盖原文两行（各加边距，上下交叠从中间劈开）",
               [r for r, _ in f_src] == [(600 - pd, 300 - pd, 1300 + pd, 342), (700 - pd, 342, 1200 + pd, 385 + pd)], f_src)
@@ -2676,6 +2862,9 @@ def t_plate_src() -> None:
         r_src, r_rows = rects(run(rb, typewriter="off", plate="src"), "r0"), rects(run(rb, typewriter="off"), "r0")
         check("带读音：src 的底板不并进读音（和没有读音时一样）；rows 并进去、往上长",
               [r for r, _ in r_src] == [want] and r_rows[0][0][1] < w_rows[0][0][1], (r_src, r_rows))
+        for name, t in (("逐行 / 单框 / 横条", text), ("单框扩行", grown), ("人挪过", moved), ("读音", rb)):
+            for tw in ("on", "off"):
+                _erase_twin(f"{name}（打字机 {tw}）", lambda t=t, tw=tw, **k: run(t, typewriter=tw, **k))
 
 
 @fixed_pad
@@ -2722,8 +2911,8 @@ def t_plate_textbox() -> None:
               and len(both) == 1 and both[0][0][0] < wide[0] and both[0][0][2] > wide[2], (per_line, whole, both))
         tw = rects(plate="textbox")
         check("打字机行：textbox 一块，clip 跟着译文长，全字后等于静态底板",
-              len(tw) == 1 and "\\clip" in tw[0][1] and _clip_at(tw[0][1].split("\\1a&H20&", 1)[1], 6000) == whole[0][0]
-              and _clip_at(tw[0][1].split("\\1a&H20&", 1)[1], 1)[2] < whole[0][0][2], tw)
+              len(tw) == 1 and "\\clip" in tw[0][1] and _clip_at(tw[0][1].split(A_DEF, 1)[1], 6000) == whole[0][0]
+              and _clip_at(tw[0][1].split(A_DEF, 1)[1], 1)[2] < whole[0][0][2], tw)
         line = next(ln for ln in text.splitlines() if ",r0," in ln)
         tail = text.replace(line, line + "\\N")
         t_static, t_tw = rects(tail, typewriter="off", plate="textbox"), rects(tail, plate="textbox")
@@ -2732,10 +2921,10 @@ def t_plate_textbox() -> None:
         unit = LY.plate_rects(rows3, [300.0, 100.0, 0.0], 700.0, "textbox", 6.0)
         check("译文尾部多一个空行：textbox 的静态底板不算没有字的行（竖直只到有字的第二行），打字机全字后的 clip 等于静态底板",
               unit == [[544.0, 94.0, 856.0, 196.0]] and len(t_static) == 1 and len(t_tw) == 1
-              and _clip_at(t_tw[0][1].split("\\1a&H20&", 1)[1], 6000) == t_static[0][0], (unit, t_static, t_tw))
+              and _clip_at(t_tw[0][1].split(A_DEF, 1)[1], 6000) == t_static[0][0], (unit, t_static, t_tw))
         s_box, s_tb = rects(actor="r1", typewriter="off", plate="box"), rects(actor="r1", typewriter="off", plate="textbox")
         s_tw = rects(actor="r1", plate="textbox")
-        s_full = _clip_at(s_tw[0][1].split("\\1a&H20&", 1)[1], 6000) if s_tw else None
+        s_full = _clip_at(s_tw[0][1].split(A_DEF, 1)[1], 6000) if s_tw else None
         check("原文框两个、正文一行（对不上，整块画在 \\pos 上）：textbox 和别的样式一样按原框加边距（静态底板不按各行的位置）；"
               "跟着字长时只盖译文，全字后的 clip 在静态底板以内",
               len(s_box) == 1 and s_tb == s_box and len(s_tw) == 1 and s_full[0] >= s_box[0][0][0] and s_full[2] <= s_box[0][0][2]
@@ -2781,7 +2970,7 @@ def t_plate_textbox() -> None:
               not any(_gen(ln) and "\\p1" in ln and ln.split(",")[4] == "r0" for ln in out_e) and "plates_used" not in head_e, head_e)
         hl = text.replace(line, line.replace("很长很长很长的一行", "\\h", 1))
         h_tw = rects(hl, plate="textbox")
-        h_clip = _clip_at(h_tw[0][1].split("\\1a&H20&", 1)[1], 1) if h_tw else None
+        h_clip = _clip_at(h_tw[0][1].split(A_DEF, 1)[1], 1) if h_tw else None
         check("只有 \\h 的一行：textbox 跟着字长时也不算它，第二行的字出现之前没有一块露出来的底板",
               len(h_tw) == 1 and (h_clip[2] <= h_clip[0] or h_clip[3] <= h_clip[1]), (h_tw, h_clip))
         mixed = text.replace(line, line.replace(";plate;", ";plate=textbox;", 1) if ";plate;" in line else line)
@@ -2960,7 +3149,7 @@ def t_plate_box_tall() -> None:
     import re
     x0, y0 = (int(v) for v in re.search(r"\\pos\((\d+),(\d+)\)", pl).groups())
     w, h = (int(v) for v in re.search(r"m 0 0 l (\d+) 0 \d+ (\d+)", pl).groups())
-    clip = _clip_at(pl.split("\\1a&H20&", 1)[1], 9000)
+    clip = _clip_at(pl.split(A_DEF, 1)[1], 9000)
     check("plate=box 打字机行：全字后 clip 的上下沿等于静态底板（比原文框高）", clip[1] == y0 and clip[3] == y0 + h and h > 20 + 2 * 6 + 50,
           (clip, (x0, y0, w, h)))
 
@@ -4522,8 +4711,11 @@ def _vcol_script(items, d: Path) -> str:
     return (d / "v.script.ass").read_text(encoding="utf-8")
 
 
-def _vcol_run(text: str, notes: list | None = None, **look) -> str:
-    """阶段 4 跑一遍字幕稿（`default` 预设，`look` 覆盖字段），返回生成的 ASS；给了 `notes` 就把提示的文字追加进去。"""
+def _vcol_run(text: str, notes: list | None = None, _twin: bool = True, **look) -> str:
+    """阶段 4 跑一遍字幕稿（`default` 预设，`look` 覆盖字段），返回生成的 ASS；给了 `notes` 就把提示的文字追加进去。
+    `plate="src"` 的稿顺带按抹原文再跑一遍、对照擦除标记（`_erase_twin`）。"""
+    if _twin and look.get("plate") == "src":
+        _erase_twin("竖排列 / 在动的列", lambda **k: _vcol_run(text, None, False, **{**look, **k}))
     from dataclasses import replace
     from unittest.mock import patch
 
@@ -5126,7 +5318,8 @@ def t_vertical_latin_font() -> None:
           f == f"subtitles=burn.ass:fontsdir='{want}'" and bare == f"subtitles=burn.ass:fontsdir='{mine}'" and missing, (f, bare))
     from flowocr.output.presets import _overlay as OV
     from flowocr.typeset import core as TS4
-    keys = set(re.findall(r'o\.get\("([a-z_]+)"', inspect.getsource(TS4.look_of)))
+    keys = {k for m in re.findall(r'o\.get\("([a-z_]+)"|o\["([a-z_]+)"\]|"([a-z_]+)" (?:not )?in o\b', inspect.getsource(TS4.look_of))
+            for k in m if k}
     check("阶段 4 认的选项只有一份（`core.LOOK_OPTIONS`，含 latin_font）：look_of 读的键都在里面，连跑的叠加预设和预览工具按它分",
           keys == set(TS4.LOOK_OPTIONS) and "latin_font" in keys and OV.STAGE4 is TS4.LOOK_OPTIONS, (keys, OV.STAGE4))
 
@@ -5477,3 +5670,201 @@ def t_vertical_edits() -> None:
             got["Pneumono" in g].add(int(re.search(r"\\fs(\d+)", ln)[1]))
         check("横排：同时在屏的两块里一块有长单词要缩字号，两块一起缩、仍同一字号；到最小字号还放不下的那块打提示（只那一块）",
               len(got[True]) == 1 and got[True] == got[False] and sum("最长的词" in m for m in notes) == 1, (got, notes))
+
+
+@fixed_pad
+def t_plate_model() -> None:
+    """底板拆成原文 / 译文 / 形状三项（owner 2026-12-12，底板模型计划）：选项契约、旧写法展开、修整齐；抹原文的擦除标记由各节的合成稿在 `_erase_twin` 里逐份当场对照。"""
+    print("底板模型：原文 / 译文 / 形状")
+    from unittest.mock import patch
+
+    from flowocr.output import export
+    from flowocr.output import layout as LY
+    from flowocr.output import script as SC
+    from flowocr.typeset import core as TS
+    from flowocr.typeset import grow as GR
+
+    lk = lambda **o: TS.look_of("default", o)[0]                         # noqa: E731
+    d0, er, er_tr = lk(), lk(plate_src="erase"), lk(plate_src="erase", plate_tr="on")
+    check("默认：遮原文、译文垫底、逐行，不透明度 94%（α 0x0F）；抹原文：不画底板、写擦除标记、译文底板默认关，打开时 30%（α 0xB3）",
+          (d0.plate, d0.alpha, d0.erase, d0.tidy) == ("rows", 0x0F, False, False)
+          and (er.plate, er.erase, er.alpha) == ("none", True, 0xB3) and (er_tr.plate, er_tr.alpha) == ("text", 0xB3), (d0, er, er_tr))
+    check("旧 plate= 照旧：五个值展开后画法和原来一样；展开出的三项都算用户给的，新选项逐项覆盖（plate=rows + plate_src=erase 仍垫译文）",
+          all(lk(plate=v).plate == v for v in LY.PLATE_MODES) and lk(plate="rows", plate_src="erase").plate == "text"
+          and lk(plate="src", plate_shape="block").plate == "srcbox", [lk(plate=v).plate for v in LY.PLATE_MODES])
+    check("三项推画法：只盖原文一整块是 srcbox，原文不遮、译文不垫是 none；修整齐用逐行的几何另记 tidy",
+          lk(plate_tr="off", plate_shape="block").plate == "srcbox" and lk(plate_src="keep", plate_tr="off").plate == "none"
+          and (lk(plate_shape="tidy").plate, lk(plate_shape="tidy").tidy) == ("rows", True)
+          and lk(plate_src="keep", plate_shape="block").plate == "textbox"
+          and (lk(plate_src="erase", plate_shape="block").plate, lk(plate_src="erase", plate_shape="block").block) == ("none", True))
+    check("不透明度换 α：⌊255 × (100 − 不透明度) / 100 + 0.5⌋（94 → 0x0F、30 → 0xB3、0 → 0xFF、100 → 0）；plate_alpha 照旧（ASS 的 α）",
+          [TS.alpha_of(v) for v in (94, 30, 0, 100, "50")] == [0x0F, 0xB3, 0xFF, 0, 0x80] and lk(plate_alpha="0x40").alpha == 0x40
+          and lk(plate_opacity=80).alpha == 0x33)
+    check("选项写错报错：plate_alpha 与 plate_opacity 同给、不透明度出界、plate 写内部才有的 none / srcbox、抹原文配底板取色",
+          raises(lambda: lk(plate_alpha=0x20, plate_opacity=90), ValueError) and raises(lambda: lk(plate_opacity=101), ValueError)
+          and raises(lambda: lk(plate="none"), ValueError) and raises(lambda: lk(plate="srcbox"), ValueError)
+          and raises(lambda: lk(plate_src="erase", plate_color="on"), ValueError) and raises(lambda: lk(plate_fill="12345"), ValueError))
+    check("底色：plate_fill 写 RRGGBB（可带 #），存成 ASS 的 BBGGRR；dev 预设抹原文时也按 30%",
+          lk(plate_fill="#123456").fill == "563412" and lk(plate_fill="abcdef").fill == "EFCDAB"
+          and TS.rgb_of("563412") == "123456" and TS.look_of("dev", {"plate_src": "erase"})[0].alpha == 0xB3)
+
+    # ---- 修整齐（layout.tidy） ----
+    half = [[100, 0, 600, 40], [100, 40, 590, 80], [100, 80, 300, 120]]
+    got = LY.tidy(half, 40)
+    check("修整齐：两行半左对齐——左沿都齐，前两行右沿对齐到较长那行，第三行半截单独收（台阶）；不改传入的",
+          got == [[100, 0, 600, 40], [100, 40, 600, 80], [100, 80, 300, 120]] and half[1][2] == 590, got)
+    mid = LY.tidy([[100, 0, 900, 40], [120, 40, 880, 80], [400, 80, 600, 120]], 40)
+    check("修整齐：居中的几行同一条规则——宽度相近的两边一起对齐，短的一行在中间收窄",
+          mid == [[100, 0, 900, 40], [100, 40, 900, 80], [400, 80, 600, 120]], mid)
+    stair = LY.tidy([[0, 0, 100, 10], [0, 10, 108, 20], [0, 20, 116, 30], [0, 30, 124, 40]], 10)
+    check("修整齐：和组内极值比、不和相邻那块比——0 / 0.8 / 1.6 / 2.4 个字宽的台阶分成两组，不一路扩到最宽",
+          [r[2] for r in stair] == [108, 108, 124, 124], stair)
+    gap = LY.tidy([[0, 0, 100, 40], [0, 50, 100, 90]], 40)
+    over = LY.tidy([[0, 0, 100, 50], [0, 40, 100, 90]], 40)
+    far = LY.tidy([[0, 0, 100, 40], [50, 200, 300, 240]], 40)
+    check("修整齐：簇内的竖直缝从中间合上；已经交叠的（读音块）不动；隔得远（缝超过阈值）的不算一簇、不对边",
+          gap == [[0, 0, 100, 45], [0, 45, 100, 90]] and over == [[0, 0, 100, 50], [0, 40, 100, 90]]
+          and far == [[0, 0, 100, 40], [50, 200, 300, 240]], (gap, over, far))
+
+    # 打字机：修过的那块全字出现时贴满，切成两块的仍不重叠
+    static = [0, 0, 200, 40]
+    clips = GR.row_clips(static, [(50, GR.ramp(0, 1000, 60, 150)), (20, GR.ramp(0, 1000, 30, 120))], 1000)
+    one = GR.row_clips(static, [(50, GR.ramp(0, 1000, 60, 150))], 1000)
+    early = [_clip_at(c, 500) for c in clips]
+    check("修整齐的打字机底板：全字出现的时刻左块变成 [静态左沿, 切点]、右块 [切点, 静态右沿]，拼起来正好是静态矩形、不重叠；"
+          "只有一块时变成整个静态矩形；之前照常跟着字长",
+          [_clip_at(c, 1500) for c in clips] == [(0, 0, 50, 40), (50, 0, 200, 40)] and _clip_at(one[0], 1500) == (0, 0, 200, 40)
+          and early[0][0] == 20 and early[1][2] < 200, ([_clip_at(c, 1500) for c in clips], early))
+
+    # 阶段 4 整条走一遍：三行原文（不翻译），左对齐
+    doc = {"size": [1920, 1080], "frame_us": 500_000, "meta": {"src_fps": 30.0}}
+    rows = [[100, 300, 700, 340], [100, 345, 690, 385], [100, 390, 400, 430]]
+    texts = ["第一行原文字很长", "第二行原文字也长", "三行"]
+    evs = [{"id": i, "box": r, "t_start": 0, "t_end": 6_000_000, "region": 0, "text": t, "t_full_sampled": 2_000_000}
+           for i, (r, t) in enumerate(zip(rows, texts))]
+    it = SC.Item(0, 6_000_000, rows, texts, "line", events=evs, region=0, align="left")
+    with tempfile.TemporaryDirectory() as td, patch.object(export, "ink_widths", fake_widths):
+        SC.export_script(Path(td) / "t.script.ass", [it], doc)
+        text = (Path(td) / "t.script.ass").read_text(encoding="utf-8")
+    flat = [r for r, _ in _plates_of(_vcol_run(text, typewriter="off", tidy=True))]
+    plain = [r for r, _ in _plates_of(_vcol_run(text, typewriter="off"))]
+    grown = _plates_of(_vcol_run(text, typewriter="on", tidy=True))
+    finals = sorted({_clip_at(ln.split(A_DEF, 1)[1], 6000) for _, ln in grown if "\\clip" in ln})
+    def tiled(r):                                     # 这一行（按上下沿）全字后的各块：从左沿起首尾相接，到右沿止
+        ps = sorted(c for c in finals if (c[1], c[3]) == (r[1], r[3]))
+        return bool(ps) and ps[0][0] == r[0] and ps[-1][2] == r[2] and all(a[2] == b[0] for a, b in zip(ps, ps[1:]))
+    per = [r for r, _ in _plates_of(_vcol_run(text.replace(";plate;", ";plate;plate_shape=tidy;"), typewriter="off"))]
+    legacy = [r for r, _ in _plates_of(_vcol_run(text.replace(";plate;", ";plate=rows;"), typewriter="off", tidy=True))]
+    check("逐行修整齐：整份逐行、这一行写 ;plate_shape=tidy 的同整份修整齐；整份修整齐、这一行写旧值 ;plate=rows 的不修",
+          per == flat and legacy == plain, (per, legacy))
+    check("阶段 4 修整齐：块数同逐行；左沿都齐、上下相接；打字机行全字出现后，每一行的各块从修过的左沿首尾相接拼到修过的右沿",
+          len(flat) == len(plain) == 3 and len({r[0] for r in flat}) == 1 and all(a[3] == b[1] for a, b in zip(flat, flat[1:]))
+          and flat != plain and all(tiled(r) for r in flat), (plain, flat, finals))
+
+
+def t_tilt() -> None:
+    """倾斜的一块字（倾斜角计划）：整块角度按事件的 `rbox` 加权、小于噪声的当 0；摆正的行框绕中心转回去落回检测到的位置；阶段 3 的 tracks 条目带上。"""
+    print("tilt 整块倾斜与摆正的行框")
+    import math
+    from flowocr.analyze import tilt as TL
+    from flowocr.artifacts import tracksio
+    from flowocr.output import script as SC
+
+    def turn(p, c, deg):                   # 绕 c 逆时针转 deg 度（画面 y 朝下）
+        a = math.radians(deg)
+        dx, dy = p[0] - c[0], p[1] - c[1]
+        return (c[0] + dx * math.cos(a) + dy * math.sin(a), c[1] - dx * math.sin(a) + dy * math.cos(a))
+
+    def block(deg, pivot=(900.0, 500.0), widths=(600, 560, 300), h=50, pitch=70, x0=600):
+        """摆正时左对齐的几行，绕 pivot 转 deg 度：返回 (外接正框, rbox) 每行一个。"""
+        out = []
+        for k, w in enumerate(widths):
+            u = (x0 + w / 2, 430 + k * pitch + h / 2)
+            p = turn(u, pivot, deg)
+            cs = [turn((u[0] + sx * w / 2, u[1] + sy * h / 2), pivot, deg) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            out.append(([min(x for x, _ in cs), min(y for _, y in cs), max(x for x, _ in cs), max(y for _, y in cs)],
+                        [p[0], p[1], float(w), float(h), float(deg)]))
+        return out
+
+    rows = block(4)
+    evs = [{"id": i, "box": b, "rbox": rb, "text": "あいうえお"} for i, (b, rb) in enumerate(rows)]
+    up = TL.upright_groups([(b, [e]) for (b, _), e in zip(rows, evs)], 4)
+    c = SC.pivot(up)
+    back = [turn(((r[0] + r[2]) / 2, (r[1] + r[3]) / 2), c, 4) for r in up]
+    check("摆正的行框：宽高取 rbox；绕行框并集的中心转回 4°，每行中心落回检测到的位置（误差 < 0.3 px）",
+          all(abs((r[2] - r[0]) - rb[2]) < 0.2 and abs((r[3] - r[1]) - rb[3]) < 0.2 for r, (_, rb) in zip(up, rows))
+          and all(math.dist(q, rb[:2]) < 0.3 for q, (_, rb) in zip(back, rows)), (up, back))
+    r30 = block(30, pivot=(700.0, 300.0))
+    up30 = TL.upright_groups([(b, [{"box": b, "rbox": rb}]) for b, rb in r30], 30)
+    back30 = [turn(((r[0] + r[2]) / 2, (r[1] + r[3]) / 2), SC.pivot(up30), 30) for r in up30]
+    check("30° 的多行块（初始中心离不动点远）：不动点迭代到收敛，每行中心落回检测到的位置（误差 < 0.3 px）",
+          all(math.dist(q, rb[:2]) < 0.3 for q, (_, rb) in zip(back30, r30)), (up30, back30))
+    solved = TL.upright_groups([(b, [{"box": b}]) for b, _ in rows], 4)
+    check("没有 rbox 的事件由外接正框反解，宽高同样还原（误差 < 1 px）",
+          all(abs((r[2] - r[0]) - rb[2]) < 1 and abs((r[3] - r[1]) - rb[3]) < 1 for r, (_, rb) in zip(solved, rows)), solved)
+    check("角度 0 时行框原样返回", TL.upright_groups([([1, 2, 30, 12], [])], 0) == [[1, 2, 30, 12]])
+    check("整块角度按长边平方加权：600 px 的 4° 压过 60 px 的 −20°",
+          abs(TL.block_roll([{"rbox": [0, 0, 600, 50, 4]}, {"rbox": [0, 0, 60, 20, -20]}]) - (360000 * 4 - 3600 * 20) / 363600) < 1e-9
+          and TL.block_roll([{"box": [0, 0, 1, 1]}]) is None)
+    check("首尾高差不到 6 px 的当 0：1000 px 的行 0.2° 当 0、0.5° 照转；80 px 的短框 3° 当 0",
+          TL.snap(0.2, [[0, 0, 1000, 40]]) == 0 and TL.snap(0.5, [[0, 0, 1000, 40]]) == 0.5 and TL.snap(3, [[0, 0, 80, 30]]) == 0)
+    name = [{"box": [300, 700, 660, 830], "rbox": [480, 765, 356, 125, -1.4]}]          # 大号首字的名牌：框被带斜 1.4°，高差 8.7 px < 0.2 × 125
+    line = [{"box": [400, 900, 1400, 940], "rbox": [900, 920, 1000, 36, 1.0]}]          # 1000 px 的字幕长行真斜 1°：高差 17 px ≥ 0.2 × 36
+    check("首尾高差不到 0.2 行高的当 0：大号首字的名牌（356 × 125，−1.4°）摆平；1000 × 36 的长行 1° 照转；行高取长边最长的那个 rbox 的短边",
+          TL.roll_of(name, [name[0]["box"]]) == 0 and TL.roll_of(line, [line[0]["box"]]) == 1.0
+          and TL.line_height(line + [{"rbox": [0, 0, 60, 90, 3]}]) == 36 and TL.line_height([{"box": [0, 0, 1, 1]}]) == 0)
+    col = TL.upright_groups([([280, 300, 330, 700], [{"box": [280, 300, 330, 700], "rbox": [305, 500, 40, 398, -3]}])], -3)[0]
+    check("竖排一列：摆正后仍是竖条，宽高取 rbox", abs((col[2] - col[0]) - 40) < 0.2 and abs((col[3] - col[1]) - 398) < 0.2, col)
+
+    S = 1_000_000
+
+    def doc_of(evs):
+        evs = [{"id": i, "region": 0, "t_start": 0, "t_end": 5 * S, "flags": [], "conf": 0.9, "n_obs": 10, **e} for i, e in enumerate(evs)]
+        d = with_main({"schema": tracksio.SCHEMA, "tag": "t", "meta": {"src_fps": 30.0}, "frame_us": 500_000, "size": [1920, 1080],
+                       "provenance": {"main_track": "r00"}, "events": evs,
+                       "regions": [{"index": 0, "align": "left", "align_how": {"by": "stats"}}],
+                       "tracks": [{"id": "r00", "kind": "region", "region": 0, "srt": "a.srt", "ui_lines": [],
+                                   "cues": [{"id": "c0", "t_start": 0, "t_end": 5 * S, "events": list(range(len(evs)))}]}]})
+        tracksio.validate(d)
+        return d
+    texts = ["なのかのからだには", "きずがのこるはずだ", "なのに"]
+    tilted = SC.tracks_items(doc_of([{"box": b, "rbox": rb, "text": t} for (b, rb), t in zip(rows, texts)]), "all")
+    flat = SC.tracks_items(doc_of([{"box": b, "text": t} for (b, _), t in zip(rows, texts)]), "all")
+    check("阶段 3 的 tracks 条目：带 rbox 的整块写 roll、行框摆正、转的中心是摆正行框并集的中心",
+          len(tilted) == 1 and abs(tilted[0].roll - 4) < 1e-6 and tilted[0].org == SC.pivot(tilted[0].rows)
+          and all(r[3] - r[1] < b[3] - b[1] for r, (b, _) in zip(tilted[0].rows, rows)), [(it.roll, it.rows) for it in tilted])
+    check("没有 rbox 的同一块：不转，行框就是外接正框", len(flat) == 1 and flat[0].roll == 0 and flat[0].org is None
+          and flat[0].rows == [b for b, _ in rows], [(it.roll, it.rows) for it in flat])
+    # 竖排列：倾斜的一列摆正后写 \org\frz（阶段 3），阶段 4 逐字摆好后整组一起转；侧躺的字自己的 \frz-90 和整块的合成一次
+    from flowocr.typeset import core as TC
+    cbox = [1695.0, 86.0, 1751.0, 247.0]
+    cdoc = doc_of([{"box": cbox, "rbox": [1723.0, 166.5, 48.0, 158.0, -9.0], "text": "山市DDDD出岗"}])
+    citems = SC.tracks_items(cdoc, "all")
+    check("竖排一列带 rbox：条目写 roll、行框摆正成竖条", len(citems) == 1 and abs(citems[0].roll + 9) < 1e-6
+          and citems[0].rows[0][3] - citems[0].rows[0][1] > 3 * (citems[0].rows[0][2] - citems[0].rows[0][0]), [(it.roll, it.rows) for it in citems])
+    with tempfile.TemporaryDirectory() as d:
+        sp, *_ = SC.render_script(cdoc, Path(d), {"keep": "all"})
+        col = [ln for ln in Path(sp).read_text(encoding="utf-8-sig").splitlines() if ln.startswith("Dialogue") and ";col" in ln]
+        fx, ts = TC.typeset_file(Path(sp), Path(d) / "o.ass", quiet=True)
+        gen = [ln for ln in fx.read_text(encoding="utf-8-sig").splitlines() if ln.startswith("Dialogue")]
+        ex, _ = TC.typeset_file(Path(sp), Path(d) / "e.ass", options={"plate_src": "erase"}, quiet=True)
+        emarks = [ln for ln in ex.read_text(encoding="utf-8-sig").splitlines() if ",fo-fx|erase," in ln]
+        cplates = [ln for ln in gen if ",fo-fx|plate," in ln]
+        flat = Path(d) / "flat.script.ass"
+        flat.write_text(Path(sp).read_text(encoding="utf-8-sig").replace("\\frz-9}", "\\frz0}"), encoding="utf-8")
+        fl, _ = TC.typeset_file(flat, Path(d) / "f.ass", quiet=True)
+        fplates = [ln for ln in fl.read_text(encoding="utf-8-sig").splitlines() if ",fo-fx|plate," in ln]
+    check("阶段 3 的 col 行写 \\org\\frz-9；阶段 4 生成的每一行（字、底板）都转：侧躺的字（DDDD）合成 \\frz-99、没有 \\org，其余带 \\org…\\frz-9",
+          len(col) == 1 and "\\frz-9}" in col[0] and gen
+          and all(("\\frz-99" in ln and "\\org" not in ln) or "\\frz-9\\" in ln or "\\frz-9}" in ln for ln in gen)
+          and any("\\frz-99" in ln for ln in gen) and not any("不转" in n for _, n in ts.notes), (col, gen[:6], ts.notes))
+    import re
+    def widths_of(lns):
+        return sorted(float(m[1]) for ln in lns for m in [re.search(r"m 0 0 l ([\d.]+) 0", ln)] if m)
+    pw, fw = widths_of(cplates), widths_of(fplates)
+    check("转过的竖排列：底板每边多扩 TURN_PAD（和同一列不转时比，每块宽多 2 × TURN_PAD，差在取整的 1 px 内）；擦除标记带一个静态的整数 \\clip（外接框上限）",
+          pw and len(pw) == len(fw) and all(abs(a - b - 2 * TC.TURN_PAD) <= 1 for a, b in zip(pw, fw))
+          and emarks and all(len(re.findall(r"\\clip\(-?\d+,-?\d+,-?\d+,-?\d+\)", m)) == 1 for m in emarks), (pw, fw, emarks[:2]))
+    check("合成：锚点绕整块中心转过去、角度相加、不写 \\org；锚点是 \\move 的不合成",
+          TC.own_turn("\\org(100,100)\\frz10", "\\pos(100,50)", "\\fscx80\\frz-90") == ("", "\\pos(91.3,50.8)", "\\fscx80\\frz-80")
+          and TC.own_turn("\\org(100,100)\\frz10", "\\move(1,2,3,4)", "\\frz-90") is None)

@@ -12,6 +12,8 @@ QSV、AMF、libx265 的默认值没量过，照同类填的。
 **搜法**（`Prober`）：拿源视频当输出的近似（修补只动底板那一小块，内容复杂度相近），不跑修补。在范围里等距取 n 段、每段 `SEG` 秒，
 按输出的尺寸、帧率无损存一份作参照；每个候选质量值把各段压一遍、对参照算 VMAF（ffmpeg 自带的 libvmaf，默认模型 vmaf_v0.6.1），
 全部抽样帧的均值达到目标就往大（省体积）走、不到就往小走：先试默认值，之后插值或二分。
+无损参照、VMAF 打分（libvmaf 按逻辑核数开线程）和软件编码器的试压都是纯 CPU 的子进程，单独降优先级（`flowocr.priority.child_kwargs`）；
+硬件编码器的试压不降。几步一个接一个跑，降了的那步不会让 GPU 上的活干等。
 """
 from __future__ import annotations
 
@@ -26,6 +28,8 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+
+from flowocr import priority
 
 SEG = 3.0
 """每段秒数：60 fps 下 180 帧，够盖住一两个镜头，又不至于让一次试压太贵。"""
@@ -127,7 +131,8 @@ def _vmaf(dist: str, ref: str, cwd: Path, log: str) -> np.ndarray:
     """dist 对 ref 逐帧 VMAF。两边按帧序重排时间戳再配对（mkv 的毫秒时间戳在 60 fps 下会让 libvmaf 错帧配对、分数明显偏低）。"""
     subprocess.run(["ffmpeg", "-v", "error", "-i", dist, "-i", ref, "-lavfi",
                     f"[0:v]setpts=N/FRAME_RATE/TB[d];[1:v]setpts=N/FRAME_RATE/TB[r];"
-                    f"[d][r]libvmaf=n_threads={THREADS}:log_fmt=json:log_path={log}", "-f", "null", "-"], cwd=cwd, check=True)
+                    f"[d][r]libvmaf=n_threads={THREADS}:log_fmt=json:log_path={log}", "-f", "null", "-"], cwd=cwd, check=True,
+                   **priority.child_kwargs())
     js = json.loads((cwd / log).read_text(encoding="utf-8"))
     (cwd / log).unlink()
     return np.array([f["metrics"]["vmaf"] for f in js["frames"]])
@@ -152,9 +157,10 @@ class Prober:
         for k, s in enumerate(self.starts):   # 参照：libx264 无损（yuv420p，qp 0）
             subprocess.run(["ffmpeg", "-v", "error", "-ss", "%.3f" % s, "-t", "%.3f" % seg, "-i", video, "-an",
                             "-vf", f"{scale}fps={fps}", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
-                            "-pix_fmt", "yuv420p", f"ref{k}.mp4"], cwd=self.dir, check=True)
+                            "-pix_fmt", "yuv420p", f"ref{k}.mp4"], cwd=self.dir, check=True, **priority.child_kwargs())
+        # 不用 csv：源带流级 side data（ICC 等，无损参照会继承）时 ffprobe 8 的 csv 输出成 `678,`
         self.frames = [int(subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-                                           "stream=nb_read_frames", "-of", "csv=p=0", f"ref{k}.mp4"], cwd=self.dir, capture_output=True,
+                                           "stream=nb_read_frames", "-of", "default=nw=1:nk=1", f"ref{k}.mp4"], cwd=self.dir, capture_output=True,
                                           text=True, check=True).stdout) for k in range(self.n)]
         self.extract_s = round(time.perf_counter() - t0, 2)
         self.cache: dict[int, dict] = {}
@@ -172,7 +178,7 @@ class Prober:
         t0, scores, size = time.perf_counter(), [], 0
         for k in range(self.n):
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"ref{k}.mp4", *venc(self.encoder, q), "-pix_fmt", "yuv420p",
-                            f"d{k}.mp4"], cwd=self.dir, check=True)
+                            f"d{k}.mp4"], cwd=self.dir, check=True, **(priority.child_kwargs() if self.encoder in SOFTWARE else {}))
             size += (self.dir / f"d{k}.mp4").stat().st_size
             scores.append(_vmaf(f"d{k}.mp4", f"ref{k}.mp4", self.dir, f"v{k}.json"))
         secs = sum(self.frames) / float(self.fps)

@@ -1,6 +1,6 @@
 """采样帧从哪来：ffmpeg 子进程只送采样帧（`FfmpegSource`），可选在外面叠预取（`PrefetchSource`）。
 
-**判据和纯逻辑放在这里，是为了让 `tests/test_guards.py` 够得着**——
+**判据和纯逻辑放在这里，是为了让 `tests/` 的守卫够得着**——
 和 `flowocr.extract.ocr_complete`、`flowocr.extract.ptsclock` 同一个理由（audit-4 C8）。
 `cv2` 只在类里按需 import，所以这个模块在没装 cv2 的解释器上也能被守卫导入。
 
@@ -332,7 +332,7 @@ def av1_preroll_ticks(video: str) -> int:
 
     try:
         codec = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                                "stream=codec_name", "-of", "csv=p=0", video],
+                                "stream=codec_name", "-of", "default=nw=1:nk=1", video],   # 不用 csv：带流级 side data 时 ffprobe 8 输出 `av1,`
                                capture_output=True, text=True, timeout=60).stdout.strip()
     except Exception:                                       # noqa: BLE001
         return 0

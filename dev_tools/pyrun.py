@@ -1,7 +1,7 @@
 """Run the dev venv's Python on this checkout's code, from the main checkout or a worktree slot.
 
     python dev_tools/pyrun.py -m flowocr.analyze.build_tracks <obs.jsonl> --outdir <dir> --tag <tag>
-    python dev_tools/pyrun.py tests/test_guards.py
+    python dev_tools/pyrun.py -m pytest
     python dev_tools/pyrun.py --which        # print the interpreter and code root it would use
 
 Any Python works as the outer interpreter; it only picks the real one and passes the arguments on.

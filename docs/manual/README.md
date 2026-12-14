@@ -38,7 +38,7 @@
 覆盖全部面向用户的开放功能与进阶选项，按需查阅。
 
 - [输出格式与预设](guide/outputs.md) — 全部产物文件说明、命名规则、6 个输出预设和逐轨导出。
-- [字幕稿编辑与特效排版](guide/editing.md) — 在 Aegisub 里改稿、样式表、底板取色、竖排文字、时间疑点检查。
+- [字幕稿编辑与特效排版](guide/editing.md) — 在 Aegisub 里改稿、样式表、底板（原文、译文、形状、底色）、竖排文字、时间疑点检查。
 - [原文匹配](guide/matching.md) — 游戏文本包（原神 / 星铁 / 绝区零）、Naninovel 剧本、显示组、名牌、分行与 Ruby 注音。
 - [烧进视频](guide/burn.md) — 默认底板烧录 vs `--inpaint` 抹原文烧录、画质编码与离线模型。
 - [调优、加速与离线部署](guide/tuning.md) — 精度档位、GPU / CPU、TensorRT、小字、局部识别 `--regions`、多语言、离线模型包。

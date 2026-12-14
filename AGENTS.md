@@ -22,7 +22,7 @@ python dev_tools\pyrun.py -m flowocr.analyze.build_tracks <obs.jsonl> --outdir <
 python dev_tools\pyrun.py -m flowocr.output.render <matched.json> --preset matched_srt --opt lang=cn   # 阶段 3
 python dev_tools\pyrun.py -m flowocr.typeset <x.script.ass>                                            # 阶段 4（叠加预设会连跑 3、4）
 python dev_tools\pyrun.py -m flowocr.burn <x.ass> [--inpaint]                                          # 阶段 5（叠加预设加 --burn 连跑 3、4、5）
-python dev_tools\pyrun.py tests\test_guards.py      # 共享层守卫（秒级；改完代码先跑）
+python dev_tools\pyrun.py -m pytest                # 共享层守卫（默认并行；改完代码先跑，单个守卫 -n0 -k <名>）
 python dev_tools\check_docs.py                    # 文档检查（链接、锚点、公开文档不指向私有文件）
 python dev_tools\track_health.py <x-tracks.json> --hours <h>   # 改完 build_tracks 先跑：主轨的体检，只看产物
 ```
@@ -50,7 +50,7 @@ python dev_tools\track_health.py <x-tracks.json> --hours <h>   # 改完 build_tr
   - `src/flowocr/` 放生产代码（五个阶段的子包 extract / analyze / output / typeset / burn，加 artifacts）。
   - `dev_tools/` 放还在维护的工具：驱动、评测、对账；改了要跟着更新文档和指标。
   - `explore/` 下每个一次性实验一个目录、自带 venv，缓存走 `explore/env.ps1` / `explore/env.sh`；可整目录删，结论写进文档。实验本身不公开。
-  - `tests/` 放守卫与单元测试（`tests/test_guards.py` 是入口）。
+  - `tests/` 放守卫与单元测试，pytest 收集（`tests/conftest.py` 是适配）。
   - `examples/` 放可运行的用户演示示例（样片、剧本与实跑产物）和用户扩展（匹配器 / 输出预设 / 阶段 4 的扩展效果）的可复制模板。
   - `LICENSE` 是本项目的 GPL-3.0-or-later；`LICENSES/` 放第三方模型、随包字体的许可与我们改动的说明。
   - `data/` 只留本地、整个 ignore（owner 2026-09-20）；`out/`、`tmp/` 可整目录删；`models/`（下载的模型）与 `gametext/`（游戏文本包）也只在本地、不进版本库。

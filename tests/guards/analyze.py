@@ -488,8 +488,9 @@ def t_typewriter_fuse() -> None:
           [TF.settled_at([0.95, 1.0, 0.97, 1.0]), TF.settled_at([0.86, 0.93, 0.88, 0.95, 0.91, 0.97]),
            TF.settled_at([0.82, 0.8, 0.95, 0.96, 1.0]), TF.settled_at([0.7, 0.72, 0.71, 1.0]), TF.settled_at([0.1, 0.2])]
           == [0, 0, 0, 0, None])
-    check("fit_cells：窗首的格少于一半时去掉；没在窗首的不到两格、或窗首的占多数时全留",
+    check("fit_cells：窗首的格不多于一半时去掉；没在窗首的不到两格、或窗首的占多数时全留",
           TF.fit_cells([(0, 0), (1, 5), (2, 6), (3, 7)]) == [(1, 5), (2, 6), (3, 7)]
+          and TF.fit_cells([(0, 0), (1, 0), (2, 5), (3, 6)]) == [(2, 5), (3, 6)]
           and TF.fit_cells([(0, 0), (1, 5)]) == [(0, 0), (1, 5)]
           and TF.fit_cells([(0, 0), (1, 0), (2, 0), (3, 4), (4, 5)]) == [(0, 0), (1, 0), (2, 0), (3, 4), (4, 5)])
     # 合成一行三个字：第 0 格的字形像素出字前后一样亮（窗首，找不到跳变），第 1、2 格在第 5 帧出来
@@ -498,9 +499,20 @@ def t_typewriter_fuse() -> None:
         _row[:, 4:14, 2 + 12 * _c:10 + 12 * _c] = 250 if _c == 0 else 120
         _row[5:, 4:14, 2 + 12 * _c:10 + 12 * _c] = 250
     _rts = [i * 16_667 for i in range(10)]
-    _rfit = TF.cell_fit(_row, _rts, 0, 36, 3)
+    _rfit = TF.cell_fit(_row, _rts, 0, 36, 3, first_old=_rts[TF._first_unlike(_row)])
     check("cell_fit：窗首的那一格不进直线，首字、全字都是第 5 帧",
           _rfit is not None and abs(_rfit[0] - _rts[5]) < 1 and abs(_rfit[1] - _rts[5]) < 1, _rfit)
+    # 字早在屏上（仿 hsr 名牌「？？？」）：第 1 格一直是最终样子；第 2 格前两帧暗一下、第 2 帧定稿；第 0 格第 2–8 帧被挡、第 9 帧才回来。
+    # 整框第一次变样在第 2 帧；只拿没在窗首的两格拟直线，首字落在第 5–6 帧之间，晚于它 → 退回全部格，首字是第 2 帧
+    _occ = np.full((10, 18, 36), 90, np.uint8)
+    _occ[:, 4:14, [2 + 12 * _c + _x for _c in range(3) for _x in range(8)]] = 250
+    _occ[:2, 4:14, 26:34] = 90
+    _occ[2:9, 4:14, 2:10] = 90
+    _first = TF._first_unlike(_occ)
+    _ofit = TF.cell_fit(_occ, _rts, 0, 36, 3, first_old=_rts[_first])
+    _obare = TF.cell_fit(_occ, _rts, 0, 36, 3, first_old=None)
+    check("cell_fit：去掉窗首格拟出的首字晚于 first_old（整框开始变样）时退回全部格；first_old 为空也全用",
+          _first == 2 and _ofit == _obare and _ofit is not None and abs(_ofit[0] - _rts[2]) < 1, (_first, _ofit, _obare))
     check("last_onset 取最后一段持续到末尾的过门起点", TF.last_onset([1, 1, 0, 1, 1]) == 3)
     check("末帧不过门 = 没找到（不给端点）", TF.last_onset([1, 1, 0]) is None)
     check("字一帧弹出：开始出现 = 定稿那一帧", TF.rise_onset([0, 0, 0, 1, 1]) == 3)
@@ -644,7 +656,7 @@ def t_typewriter_fuse() -> None:
             bad.append(("glyph_score", tr))
         ts = list(range(0, T * 16_667, 16_667))
         n = int(rng.integers(2, 20))
-        if TF.cell_fit(st, ts, 1, w - 1, n) != cell_ref(st, ts, 1, w - 1, n):
+        if TF.cell_fit(st, ts, 1, w - 1, n, first_old=None) != cell_ref(st, ts, 1, w - 1, n):
             bad.append(("cell_fit", tr))
     check("**整数矩版\"不像首帧\"、计数版字形一致率 / 逐字格和原式逐位相同**（300 组随机 / 逐字长出 + 贴门限的叠）", not bad, bad[:5])
 
@@ -712,7 +724,7 @@ def t_edge_refine() -> None:
           and {"src/flowocr/extract/edge_refine.py", "src/flowocr/extract/typewriter_fuse.py"} <= set(ocr_args.CODE_FP_FILES)
           and "code_fp" not in ocr_args.config_of([vid, "--out", "x"]))
     # obs 指纹表的 import 闭包（2026-09-24：新加的选帧模块决定证据窗口取哪些帧，漏进表里差点没人发现）。
-    # 例外：timeline（--timeline 的计时，NON_PRODUCT）、paths（文件放哪，不改数）
+    # 例外：timeline（--timeline 的计时，NON_PRODUCT）、paths（文件放哪，不改数）、priority（CPU 路径降进程优先级，不改数）
     import re
     _fp = set(ocr_args.CODE_FP_FILES)
     _miss = set()
@@ -724,8 +736,8 @@ def t_edge_refine() -> None:
                 _p = _leaf if _leaf.exists() else (ROOT / "src" / Path(*_base.split("."))).with_suffix(".py")
                 if _p.exists():
                     _miss.add(_p.relative_to(ROOT).as_posix())
-    _miss -= _fp | {"src/flowocr/extract/timeline.py", "src/flowocr/paths.py"}
-    check("obs 指纹表盖住它 import 的本地模块（例外只有 timeline / paths）", not _miss, sorted(_miss))
+    _miss -= _fp | {"src/flowocr/extract/timeline.py", "src/flowocr/paths.py", "src/flowocr/priority.py"}
+    check("obs 指纹表盖住它 import 的本地模块（例外只有 timeline / paths / priority）", not _miss, sorted(_miss))
     fp_ocr = set(ocr_args.CODE_FP_FILES)
     check("OCR 指纹覆盖 ORT 那条路（recdecode / recort / ortclient / 服务端）",
           {"src/flowocr/extract/recdecode.py", "src/flowocr/extract/recort.py", "src/flowocr/extract/ortclient.py",
@@ -1695,6 +1707,74 @@ def t_forks() -> None:
                          for i, t in enumerate(["本当に帰る"] * 4 + ["本当に帰る火"] + ["本当に帰る..."] * 3)], 500_000, 0.35, 0.55, 1)
     check("不记分叉：一票的读错（`本当に帰る火`）、只差标点读法的（`本当に帰る...`）；没有分叉的事件不写这个键",
           len(jit) == 1 and "forks" not in bt.event_dict(jit[0], 0, 0), [(r.text, bt.forks(r)) for r in jit])
+
+
+def t_rbox() -> None:
+    """转过的框（倾斜角计划）：obs 的四点框 -> `[cx, cy, w, h, deg]`，事件按逐票读数取中位；方块框、在动的、对不上字的不算。"""
+    print("build_tracks 转过的框 rbox")
+    import json
+    import math
+    from flowocr.analyze import build_tracks as bt
+    from flowocr.artifacts import obsio
+
+    def poly(cx, cy, w, h, deg):           # 左上、右上、右下、左下（detpost 的顺序），逆时针为正
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return [[round(cx + dx * c + dy * s, 3), round(cy - dx * s + dy * c, 3)]
+                for dx, dy in ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
+
+    def box_of(p):
+        return [min(x for x, _ in p), min(y for _, y in p), max(x for x, _ in p), max(y for _, y in p)]
+
+    rb = obsio.poly_rbox(poly(600, 400, 500, 50, 4))
+    check("横排逆时针 4°：中心、摆正的宽高、角度都还原", rb and all(abs(a - b) < 0.01 for a, b in zip(rb, (600, 400, 500, 50, 4))), rb)
+    rb = obsio.poly_rbox(poly(300, 500, 48, 400, -2))
+    check("竖排一列：w < h，角度取上边（就是整列的倾斜）", rb and rb[2] < rb[3] and abs(rb[4] + 2) < 0.01, rb)
+    check("方块框（长短边比 < 2）不认", obsio.poly_rbox(poly(100, 100, 60, 40, 3)) is None
+          and obsio.poly_rbox([[0, 0], [1, 0]]) is None)
+
+    def mini(p):                           # detpost.get_mini_boxes 给四个角排的序：按 x 排，左边两点 y 小的是左上、右边两点 y 小的是右上
+        q = sorted(p, key=lambda v: v[0])
+        i1, i4 = (0, 1) if q[1][1] > q[0][1] else (1, 0)
+        i2, i3 = (2, 3) if q[3][1] > q[2][1] else (3, 2)
+        return [q[i1], q[i2], q[i3], q[i4]]
+    got = [obsio.poly_rbox(mini(poly(300, 500, 40, 400, d))) for d in (7, -7)]
+    check("长竖列斜 ±7°（检测器把长边排成上边）：归到 ±45° 里，仍是 w < h、角度 ±7°",
+          all(rb and rb[2] < rb[3] and abs(rb[4] - d) < 0.01 for rb, d in zip(got, (7, -7))), got)
+    rb = obsio.poly_rbox(mini(poly(600, 400, 500, 50, 30)))
+    check("横排斜 30°：照常", rb and abs(rb[2] - 500) < 0.01 and abs(rb[4] - 30) < 0.01, rb)
+
+    us = 500_000
+    full, half = poly(640, 300, 520, 52, 4), poly(540, 307, 320, 52, 4)
+    rows = [{"t_us": i * us, "box": box_of(half), "text": "ち、違う", "conf": 0.98} for i in range(2)] \
+        + [{"t_us": i * us, "box": box_of(full), "text": "ち、違うの！ わたしは", "conf": 0.98} for i in range(2, 8)]
+    runs = bt.build_runs(rows, us, 0.35, 0.55, 1, prefix_min=3)
+    ok = len(runs) == 1 and runs[0].text == "ち、違うの！ わたしは"
+    rb_at = {r["t_us"]: [(r["text"], tuple(r["box"]), obsio.poly_rbox(p))] for r, p in zip(rows, [half] * 2 + [full] * 6)}
+    for t in (2 * us, 3 * us):                 # 同一时刻：别处同字的框（不重叠）、这里读成别的字的框
+        rb_at[t] += [("ち、違うの！ わたしは", (0, 900, 520, 950), (260, 925, 520, 50, -9.0)),
+                     ("ちがう", tuple(box_of(full)), (640, 300, 520, 52, -9.0))]
+    ev = bt.event_dict(runs[0], 0, 0, rb_at=rb_at) if ok else {}
+    check("前提：打字机长成一条 run", ok, [r.text for r in runs])
+    check("事件的 rbox：只用定稿那几票（半截读数的框短、不混进来），别处同字、这里异字的读数不算",
+          ev.get("rbox") == [640.0, 300.0, 520.0, 52.0, 4.0], ev.get("rbox"))
+    check("不给 rb_at 就不写", "rbox" not in bt.event_dict(runs[0], 0, 0) if ok else False)
+    if ok:
+        runs[0].moving = True
+    check("在动的不写", ok and "rbox" not in bt.event_dict(runs[0], 0, 0, rb_at=rb_at))
+
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "x.jsonl"
+        lines = [{"_meta": {}},
+                 {"t_us": 0, "box": box_of(full), "text": "好的", "conf": 0.9, "poly": full},
+                 {"t_us": 0, "box": box_of(full), "text": "低的", "conf": 0.2, "poly": full},
+                 {"t_us": 0, "box": box_of(full), "text": "补的", "conf": 0.9, "poly": full, "probe": True},
+                 {"t_us": 0, "box": [0, 0, 60, 40], "text": "方块", "conf": 0.9, "poly": poly(30, 20, 60, 40, 0)},
+                 {"t_us": 0, "box": box_of(full), "text": "A ", "conf": 0.9, "poly": full},
+                 {"t_us": us, "box": box_of(full), "text": "无的", "conf": 0.9}]
+        f.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines) + "\n", encoding="utf-8")
+        got = obsio.read_rboxes(f, 0.5)
+    check("read_rboxes：只留够置信度、不是补读、四点框可信、有 ≥ 2 个字的读数",
+          list(got) == [0] and [t for t, _, _ in got[0]] == ["好的"], got)
 
 
 def t_dur_cap() -> None:

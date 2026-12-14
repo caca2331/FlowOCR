@@ -2,7 +2,7 @@
 
 放在 `tools/` 而不是留在 paddleocr 实验里的 `predet_scan.py` 里，是因为它是一条
 **纯几何的判据**，而那个文件顶层 import cv2 和 paddleocr，
-共享层的自检（`tests/test_guards.py`，跑在 miniconda 的 python 上）**够不着它**。
+共享层的自检（`tests/` 的守卫，跑在 miniconda 的 python 上）**够不着它**。
 判据够不着 = 测不了，这个项目在"判据抄两份"上已经栽过一次。
 
 判据本身（methodology-audit-4 报告 C8 修正过一次）：

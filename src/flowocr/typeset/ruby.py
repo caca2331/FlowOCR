@@ -153,7 +153,7 @@ def with_rubies(plates: list[list[float]], rects: list[list[list[float]]], mode:
     那一截已经被上一行盖着，再叠一层半透明会更黑；横向伸出去的照并（叠一条，R6 的已知限度）。"""
     if not plates or not any(rects):
         return plates
-    if mode in ("box", "textbox"):
+    if layout.whole(mode):
         return [union(plates[0], [r for rs in rects for r in rs], pad)]
     out = [union(pl, rs, pad) for pl, rs in zip(plates, rects)]
     for k in range(1, len(out)):

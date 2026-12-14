@@ -3356,11 +3356,39 @@ def forks(r: Run) -> list[dict]:
     return out
 
 
-def event_dict(r: Run, eid: int, region: int, with_texts: bool = False) -> dict:
+def event_rbox(r: Run, rb_at: dict[int, list[tuple]]) -> list[float] | None:
+    """事件的**转过的框** `[cx, cy, w, h, deg]`（`obsio.poly_rbox` 的口径），各分量取逐票读数的中位数；没有可信读数返回 None。
+
+    每一票回 obs 找同一时刻、同字、框重叠最多的那次读数（`rb_at` 是 `obsio.read_rboxes`）。只用文字等于定稿的票：
+    打字机长出来之前的半截读数框短，混进来会把宽度压低；一票都没有才退回全部。在动的（moving / marquee / scrolling）不写：
+    中心随时间变，倾斜的会动的字还没见过。拼接的半截行（`rejoin_split_lines`）文字对不上原始读数，这一票自然落空。"""
+    if r.moving or r.marquee or r.scrolling:
+        return None
+    refs = r.oboxes if len(r.oboxes) == len(r.texts) else None
+    full, part = [], []
+    for k, (t, txt) in enumerate(zip(r.times, r.texts)):
+        ref = refs[k] if refs else r.box
+        best, bi = None, 0.0
+        for text, box, rb in rb_at.get(t, ()):
+            if text == txt:
+                i = iou(box, ref)
+                if i > bi:
+                    best, bi = rb, i
+        if best is not None:
+            (full if txt == r.text else part).append(best)
+    hits = full or part
+    if not hits:
+        return None
+    cx, cy, w, h, deg = (statistics.median(v) for v in zip(*hits))
+    return [round(cx, 1), round(cy, 1), round(w, 1), round(h, 1), round(deg, 2)]
+
+
+def event_dict(r: Run, eid: int, region: int, with_texts: bool = False, rb_at: dict | None = None) -> dict:
     """一条 run 落成 JSON 里的一个**事件**（`output-format-plan（已归档）`）。
 
     `t_full` 这里恒为 `None`：全字出现的时刻只有回抠量得出来，
     **不许拿 `t_start` 顶替**（owner 指示 4 的打字机三态，顶替就等于把三态压成两态）。
+    `rb_at`（`obsio.read_rboxes`）给了才写转过的框 `rbox`（`event_rbox`）。
     """
     flags = []
     if r.moving:
@@ -3391,6 +3419,9 @@ def event_dict(r: Run, eid: int, region: int, with_texts: bool = False) -> dict:
         ev["t_full_sampled"] = full
     if r.moving:                       # 轨迹**只给 moving 的**（owner 2026-09-09）
         ev["boxes"] = [[t, b] for t, b in r.boxes]
+    rb = event_rbox(r, rb_at) if rb_at is not None else None
+    if rb is not None:
+        ev["rbox"] = rb
     fk = forks(r)
     if fk:
         ev["forks"] = fk
@@ -4304,11 +4335,13 @@ def main() -> int:
     seg_apart = (ui_fp if args.seg_skip_footprint else set()) | ruby
 
     # **逐区域出事件、切 cue、文本 UI 门**
+    # 转过的框：观测早已释放（`del obs`），这里再流式读一遍 obs、只留可信的四点框（倾斜角计划）
+    rb_at = obsio.read_rboxes(args.obs, args.min_conf)
     for ri, lab, f in report:
         rs = region_runs[ri]
         for r in sorted(rs, key=lambda r: r.t_start):
             eid_of[id(r)] = len(events)
-            events.append(event_dict(r, len(events), ri, with_texts=args.event_texts))
+            events.append(event_dict(r, len(events), ri, with_texts=args.event_texts, rb_at=rb_at))
         # 切分和判 UI 在这里做一次、写进 JSON——导出器只投影、不再重新判断（`output-format-plan（已归档）`）。
         # 框位 UI / 振り仮名和正文**分开切**（`--seg-skip-footprint`）：混着切的话只含水印的空段会并进下一条 cue、把起点提前，
         # 而默认 `--feed nonoise` 喂给匹配器的正是区域轨（peer 审查 6b47a0c 第 1 条：gi-s1 r13 15/17 条、zzz-s1 r06 最多早 168 s）。
@@ -4333,6 +4366,9 @@ def main() -> int:
         doc["regions"].append({
             "index": ri, "label": lab, "n_windows_present": n_win_of[ri],
             "lang": f["lang"], "primary_score": f["primary_score"], "features": f})
+    n_rbox = sum("rbox" in ev for ev in events)
+    print(f"转过的框：{n_rbox} / {len(events)} 个事件（长短边比 ≥ {obsio.RBOX_RATIO:g} 的读数取中位）")
+    del rb_at
 
     main_track = ""
     if main:

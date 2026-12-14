@@ -97,7 +97,10 @@ flowocr-render out\v\v-matched.json --preset script --opt lang=cn
 
 - 别的 Naninovel 游戏不写 `--matcher-ctx game=mocai`（写它是为了让叠加套用《魔裁》内置的版式文件）。建轨时给的 `game` 记在轨道产物里，匹配时自动带上（匹配时给了 `--ctx game=` 以它为准）。
 - 只要 SRT 时直接跑 `flowocr-render out\v\v-matched.json`（不给 `--preset` 默认走它推荐的 `matched_srt --opt lang=cn`）。
-- 只匹配主轨（字幕带），选项、法庭辩论屏、Toast 不参与；剧本按文件顺序走，跳着玩、回放、分支都能接上。
+- 台词按主轨（字幕带）匹配，剧本按文件顺序走，跳着玩、回放、分支都能接上。
+- 选项、法庭辩论屏的发言、Toast 不在字幕带里，另在画面其他位置的文字里找：只认这段录像播到了的剧本文件里的行，辩论屏的发言按行拆开读到大半就算。辩论屏的发言照剧本的倾斜角整块转（字幕稿里是 `\org` + `\frz`，在 Aegisub 里改角度或删掉即可）。
+- 名牌（正文框上方单独的大字）按角色名表认，OCR 读错一个字也认；名牌在屏时要有认上的、正是这个人说的台词，图鉴里的角色名不会被当成名牌。
+- 证物、人物档案的说明文字和审判界面上的固定字（如「審問開始」）不在剧本导出里，认不到。
 - 说话人中文名默认从剧本目录上一级的 `CharacterNames.bytes` 读取，放在别处时加 `--ctx names=<文件>`。
 - 常用匹配选项：`--opt merge_gap=<秒>` 控制同一句隔多久再显才拆成两条（默认 2 秒）；`--opt start=<秒> --opt end=<秒>` 只匹配其中一段。
 
@@ -110,7 +113,7 @@ flowocr-render out\v\v-matched.json --preset script --opt lang=cn
 | 匹配器 | 默认画（`always` / `on`） | 默认不画（`off`） |
 | --- | --- | --- |
 | `gametext` | `dialogue`（台词，必画）、`name`（名牌与称号）、`choice`（选项）、`offband`（带外台词/居中旁白）、`cutscene`（过场字幕）、`narration`（黑屏旁白）、`special`（横幅、战斗喊话与提示） | `ui`（界面文字）、`elsewhere`（别处重现的台词，如对话记录）、`stray_name`（未挂在台词上的名字）、`panel`（阅读面板）、`unmatched`（未译出原文）、`unfed`（未送去匹配的区域） |
-| `naninovel` | `dialogue`（台词，必画）、`name`（名牌）、`unmatched` | `stray_name`、`unfed` |
+| `naninovel` | `dialogue`（台词，必画）、`name`（名牌）、`choice`（选项）、`debate`（法庭辩论屏的发言）、`toast`（Toast 提示）、`unmatched` | `stray_name`、`unfed` |
 
 - 多个组用逗号隔开，如 `--opt show=ui,unmatched`；同一个组不能既 show 又 hide，写错组名会报错并列出这份产物支持的所有组。
 - `--opt show=all` 打开全部组和填位（`default_all` / `dev` 预设就是如此），之后照样可以配 `hide` 关掉某几组；不支持 `hide=all`。
@@ -153,5 +156,5 @@ flowocr-render out\v\v-matched.json --preset script --opt lang=cn
 
 ## 剧本里的样式与 Ruby
 
-- **行内样式**：剧本自带的粗体、斜体、下划线、删除线和重点字色默认照搬进字幕稿和叠加 ASS（SRT 一律纯文本）。不要就加 `--opt style=off`。如果开了底板取色把正文变成深色字，浅色强调字可能不好认，在字幕稿里微调或关掉样式即可。
+- **行内样式**：剧本自带的粗体、斜体、下划线、删除线和重点字色默认照搬进字幕稿和叠加 ASS（SRT 一律纯文本）。不要就加 `--opt style=off`。如果底板换成浅色、正文跟着变成深色字，浅色强调字可能不好认，在字幕稿里微调或关掉样式即可。
 - **Ruby 注音**：正文上方的小字注释默认写成 `{ruby:岁月之泰坦}欧洛尼斯{/ruby}`。因为花括号里没有 `\`，在 Aegisub 预览里不碍眼、改字时标记跟着走；不要哪一处直接删掉前后标记，全都不要加 `--opt ruby=off`。最终 ASS 会把它画在对应字上方（字号约正文一半，跟随打字机和淡入淡出）；阅读面板和移动块不画，SRT 不带。

@@ -34,7 +34,25 @@ PLATE_MODES = ("box", "rows", "text", "textbox", "src")
   整块画在 `\\pos` 上的行（free）和别的方案一样取原框；
 * `src`：只盖原文各行（原文框外扩边距），译文超出原文的部分不加底板，更接近原生字幕（owner 2026-10-30；
   阶段 5 的 inpainting 路线默认用它，只抹原文）。调用方传原文框（`src_box`），`text_w` / `axis` / `text_h` 不看；
-  整块画的行（单框、行数对不上）和别的方案一样取原文框的外接矩形，几个框之间的空隙也盖上。"""
+  整块画的行（单框、行数对不上）和别的方案一样取原文框的外接矩形，几个框之间的空隙也盖上。
+这五个是用户能写的值（阶段 4 的 `--opt plate=` 和字幕稿行上的 `;plate=`），现在是"原文 / 译文 / 形状"三项（`plate_src` / `plate_tr` / `plate_shape`）的简写，
+展开见 `typeset.core.LEGACY_PLATE`。"""
+INNER_MODES = PLATE_MODES + ("srcbox", "none")
+"""阶段 4 内部的画法：用户能写的五个，加三项推出来才有的两个——`srcbox`（只盖原文、一整块）、`none`（不画）。"""
+
+
+def src_only(mode: str) -> bool:
+    """只盖原文的画法（`src` / `srcbox`）：底板按原文框算，译文扩出的行、读音都不并进来。"""
+    return mode in ("src", "srcbox")
+
+
+def whole(mode: str) -> bool:
+    """一整块的画法（`box` / `textbox` / `srcbox`）。"""
+    return mode in ("box", "textbox", "srcbox")
+
+
+TIDY_EM = 1.0
+"""修整齐（`tidy`）的阈值：这么多个字号以内的边对齐、竖直缝合上。"""
 
 OVERLAY_MIN_SCALE = 0.75
 """叠加字号不低于"按框高换算的字号"的这么多（owner 2026-09-12：第五个选项字被压得过小）。只给译文。"""
@@ -180,7 +198,7 @@ def row_bands(rows: list[list[float]], text_w: list[float], axis, align: str, te
 def plate_rects(rows: list[list[float]], text_w: list[float], axis, mode: str, pad: float,
                 align: str = "center", text_h: float | list[float] = 0.0,
                 src_rows: list[list[float]] | None = None) -> list[list[float]]:
-    """每行一个底板矩形 [x0, y0, x1, y1]（`box` / `textbox` 模式一整块）。`axis` 是锚轴（一个数 = 各行共用，或逐行一个）；
+    """每行一个底板矩形 [x0, y0, x1, y1]（`box` / `textbox` / `srcbox` 模式一整块，`none` 是空）。`axis` 是锚轴（一个数 = 各行共用，或逐行一个）；
     译文区间按锚点算（`text_span`）。上下相邻的两行外扩后会叠一条，半透明时叠的地方更黑，所以从中间劈开。
     **字不出底板**：`text_h` 是正文画出来的高（以这一行的中心为准），比原文框高时底板跟着长；`box` 也把译文的左右范围并进来
     （2026-10-05 owner 截图：两行原文框隔得远、字号按两框合起来的高定成 90 号，字形 67 px 高而底板只有 46 px）。
@@ -194,6 +212,10 @@ def plate_rects(rows: list[list[float]], text_w: list[float], axis, mode: str, p
 
     def tall(r):
         return row_span(r, th_of.get(id(r), max(ths, default=0.0)))
+    if mode == "none":
+        return []
+    if mode == "srcbox":
+        return [padded(union(rows), p)] if rows else []
     if mode == "src":
         out = [padded(r, p) for r in rows]
     elif mode in ("box", "textbox"):
@@ -215,6 +237,47 @@ def plate_rects(rows: list[list[float]], text_w: list[float], axis, mode: str, p
     for a, b in zip(out, out[1:]):
         if b[1] < a[3]:
             a[3] = b[1] = (a[3] + b[1]) / 2
+    return out
+
+
+def tidy(rects: list[list[float]], size: float) -> list[list[float]]:
+    """修整齐：一条源行画出来的几块底板（逐行或横条，从上到下）只改坐标、不改块数和顺序（打字机生长、取色按下标对得上）。
+    * 成簇：按上沿排，上下相邻（竖直缝 ≤ 阈值，交叠也算）、横向有交叠的连成一簇；
+    * 补缝：簇内相邻两块之间有缝就从中间合上，已经交叠的（读音块）不动；
+    * 对边：左沿、右沿各自独立，从上往下贪心分组，组内最外与最内之差 ≤ 阈值才并进来（和组内极值比，台阶不会一路扩下去），
+      组内扩到最外那块（只扩不缩）。居中、左对齐用同一条规则。
+    阈值 `TIDY_EM` × 字号 `size`。返回新的矩形（不改传入的）。"""
+    out = [list(r) for r in rects]
+    if len(out) < 2:
+        return out
+    t = TIDY_EM * size
+    clusters: list[list[int]] = []
+    for i in sorted(range(len(out)), key=lambda i: (out[i][1], out[i][0])):
+        r = out[i]
+        for c in clusters:
+            last = out[c[-1]]
+            if r[1] - last[3] <= t and r[0] < last[2] and last[0] < r[2]:
+                c.append(i)
+                break
+        else:
+            clusters.append([i])
+    for c in clusters:
+        for a, b in zip(c, c[1:]):
+            if out[b][1] > out[a][3]:
+                out[a][3] = out[b][1] = (out[a][3] + out[b][1]) / 2
+        for k, pick in ((0, min), (2, max)):
+            group: list[int] = []
+            for i in c + [None]:
+                if i is not None and group:
+                    vs = [out[j][k] for j in group] + [out[i][k]]
+                    if max(vs) - min(vs) <= t:
+                        group.append(i)
+                        continue
+                if len(group) > 1:
+                    v = pick(out[j][k] for j in group)
+                    for j in group:
+                        out[j][k] = v
+                group = [i] if i is not None else []
     return out
 
 

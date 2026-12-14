@@ -8,7 +8,7 @@ FlowOCR 的每个阶段都会产出独立文件，后续换预设、改样式不
 
 | 预设名 | 产出什么 | 适用场景 |
 | --- | --- | --- |
-| `default`（默认） | 字幕稿 + 叠加 ASS | 成品样式（近黑半透明底板）。输入 `*-tracks.json` 时只画主轨和名牌；输入匹配产物时按匹配器默认显示组画（如果匹配器推荐了预设，不给 `--preset` 时会用推荐预设） |
+| `default`（默认） | 字幕稿 + 叠加 ASS | 成品样式（近黑底板，不透明度 94%）。输入 `*-tracks.json` 时只画主轨和名牌；输入匹配产物时按匹配器默认显示组画（如果匹配器推荐了预设，不给 `--preset` 时会用推荐预设） |
 | `default_all` | 字幕稿 + 叠加 ASS | 画面上全部文字都画出来。输入 `*-tracks.json` 时包含所有区域（常驻 UI 也在内，方便自己在 Aegisub 里挑留）；匹配产物等同 `--opt show=all` |
 | `dev` | 字幕稿 + 叠加 ASS | 范围同 `default_all`，非主轨用浅蓝字、常驻 UI 用黄字、右上角红字标出区域号，专门用来看分轨和排查漏字 |
 | `script` | 只写字幕稿（`*.script.ass`） | 打算先在 Aegisub 里校对或翻译、之后再跑 `flowocr-typeset` 出特效时推荐用它。`*-tracks.json` 用 `--opt keep=main`（默认）或 `keep=all`；匹配产物用 `show` / `hide` |
@@ -18,7 +18,7 @@ FlowOCR 的每个阶段都会产出独立文件，后续换预设、改样式不
 ### 常用渲染选项
 
 - **防止覆盖改过的字幕稿**：第 3 步发现同名的 `*.script.ass` 已存在时会直接报错退出，防止不小心冲掉你在 Aegisub 里改好的译文。确认要覆盖请加 `--force`，或者用 `--outdir <目录>` 输出到别处。（SRT 预设照常覆盖。）
-- **一步连跑到烧录**：使用叠加预设（`default`、`default_all`、`dev`）时，可以直接加 `--burn plate|inpaint|hq` 连续跑完第 3、4、5 步（选 `inpaint` 或 `hq` 会自动帮你加上 `plate=src`）。
+- **一步连跑到烧录**：使用叠加预设（`default`、`default_all`、`dev`）时，可以直接加 `--burn plate|inpaint|hq` 连续跑完第 3、4、5 步（选 `inpaint` 或 `hq` 会自动帮你加上 `plate_src=erase`）。
 - **让 SRT 起点从「整句显示完」算**：给 `default_srt` 加 `--opt start=full`，适合贴合按稳定画面计时的传统字幕工具。
 - **匹配产物上的两个细节**：
   - `default_srt` 和 `matched_srt` 默认都过滤掉同一句的回显（如对话记录面板），要保留每一次出现请加 `--opt echo=keep`（见[同一句出现在多处](matching.md#同一句出现在多处)）。

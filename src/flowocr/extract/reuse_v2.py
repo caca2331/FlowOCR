@@ -45,6 +45,19 @@ def same_text(a: str, b: str) -> bool:
 _UID = itertools.count(1)
 
 
+def det_fields(poly, score) -> dict:
+    """obs 行里说检测框本身的那几个可选字段。**写 obs 的两处**（`run_ocr2` 的旧复用路径、本模块的 `commit_stage1`）都从这里取，字段因此一致。
+    - `det`：框的来源，只有细检来的框有（`finedet.FinePoly` 的 `DET` 属性，按属性取、不 import 那个模块），值是 `"fine"`；
+    - `det_score`：检测器给这个框的分数（DB 后处理 `detpost.box_score_fast`：框内文字概率图的均值），保留 4 位小数；
+      `score` 为 None（调用方没有分数）就不写。分数怎么来、拆框 / 拼缝时怎么取，见 `docs/architecture/pipeline.md` 的行格式。"""
+    out = {}
+    if src := getattr(poly, "DET", None):
+        out["det"] = src
+    if score is not None:
+        out["det_score"] = round(float(score), 4)
+    return out
+
+
 def iou(a: list[int], b: list[int]) -> float:
     x0, y0 = max(a[0], b[0]), max(a[1], b[1])
     x1, y1 = min(a[2], b[2]), min(a[3], b[3])
@@ -440,19 +453,22 @@ class ReuseV2:
     # **判据只有一份**：`commit` 就是 stage1 + 马上 stage2，窗口模式只是把 stage2 推迟到窗口结算。
     def commit(self, seq: int, t_us: int, boxes, polys, decided, read_set: set[int],
                assign: dict, rec_crop, corr_of: dict, record_corr: bool, fh,
-               probes: list[tuple[int, list[int], float]] = (), probe_texts: dict | None = None) -> int:
+               probes: list[tuple[int, list[int], float]] = (), probe_texts: dict | None = None,
+               det_scores: list | None = None) -> int:
         """decided 含沿用的和真读的（真读的 age=0）。read_set = 真送进 rec 且拿到结果的框。返回这一次收尾的回补读数（同步时就是这一帧的）。"""
         st = self.commit_stage1(seq, t_us, boxes, polys, decided, read_set, assign,
-                                rec_crop, corr_of, record_corr, probes)
+                                rec_crop, corr_of, record_corr, probes, det_scores=det_scores)
         texts = {i: (text, score) for i, text, score, _age in decided if i in read_set}
         texts.update(probe_texts or {})
         return self.commit_stage2(st, texts, fh)
 
     def commit_stage1(self, seq: int, t_us: int, boxes, polys, decided,
                       read_set: set[int], assign: dict, rec_crop, corr_of: dict,
-                      record_corr: bool, probes: list[tuple[int, list[int], float]] = ()) -> dict:
+                      record_corr: bool, probes: list[tuple[int, list[int], float]] = (),
+                      det_scores: list | None = None) -> dict:
         """不需要"读回来的文本"的那一半。返回一个 state，交给 `commit_stage2`。
         `probes`：按旧框补读的 (读数的下标, 框, 原位像素相关)（`probe_targets`）；只建 `probe` 行、文本由 stage2 填，不碰链、不发回抠事件。
+        `det_scores`：和 `polys` 平行的这一帧检测分数（沿用上一帧读数的行写的也是这一帧这个框的分数）；None 时行上不写 `det_score`。
 
         真读的框在这里只建**行骨架**（`text` 先空着）、把链的 `box`/`age`/`last_seq` 推到这一帧，
         并把链标成 `text_pending`——窗口模式下接下来几帧的像素门会因此走**严格门**
@@ -480,8 +496,7 @@ class ReuseV2:
                     row["link"] = link
             if record_corr and i in corr_of:
                 row["corr"] = round(corr_of[i], 4)
-            if src := getattr(polys[i], "DET", None):     # 框的来源（细检来的是 finedet.FinePoly，写 "det": "fine"；普通框没有这个属性）
-                row["det"] = src
+            row.update(det_fields(polys[i], None if det_scores is None else det_scores[i]))
             rows.append(row)
             if reused:
                 # 跨空档接回旧链（gap1 / memory）：框消失过又出现，对回抠是一次**新出现**（build_tracks 在这里起新 run）

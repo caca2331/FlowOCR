@@ -23,9 +23,12 @@
    每条局部认不上的 cue 都要和三万行逐条比，非主轨喂入时慢到跑不动。
 6. **说话人**：每条剧本行带 `speaker` / `speaker_cn`（字段名同 `gamescript` 的剧本行），由行上的 `; > Id: |#key|` 与
    `CharacterNames.bytes` 给出；旁白是 None。名牌隐藏成 `？？？` 的行（`Unknown`）若脚本里有 `; > ＠名前` 注记，
-   或 key 的后缀是角色名，记**真正说话的那个人**，否则记 `？？？`。叠加层的名牌（主轨里认成开头行的事件）也按这张名字表出译文（`name_table`）。
+   或 key 的后缀是角色名，记**真正说话的那个人**，否则记 `？？？`。叠加层的名牌（主轨里认成开头行的事件，和主轨外逐字是名字、
+   正在说话的事件 `plate_events`）也按这张名字表出译文（`name_table`）。
 7. **时间**：不从剧本合成（原版按 0.02 s/字往前挪起点、把 1 s 内的空档填平，这里都不做）；起点取 cue 里字最早出现的时刻
    （`main_cues`），连续认上同一行、间隔不超过 `MERGE_GAP` 的 cue 并成一条记录（`records`）。
+8. **字幕带外的条目**：选项、法庭辩论屏的发言、Toast（`OFF_BAND`）不进主轨匹配，叠加层在主轨外的事件里另认（`offband_items`），
+   各归一个显示组（`DISPLAY`）。
 
 产物（`flowocr-matched/8`）里每条记录：`start` / `end`（秒）、`ocr`（并进来的 cue 里最长的 OCR 原文）、`ref`（认上的剧本行：
 `key` / `kind`（key 的后缀）/ `unit`（脚本文件）/ `jp` / `cn` / `score`（本句相似度）/ `speaker` / `speaker_cn`；没认上是 None）、
@@ -45,6 +48,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -52,15 +56,19 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from flowocr import richtext, textfold
+from flowocr.analyze import tilt
 from flowocr.artifacts import evalkit, matchedio, srtio, tracksio
 
 # ---------------------------------------------------------------- 剧本
 
-NOT_BAND_CMDS = ("@choice", "@printDebate", "@toast")
-"""不上字幕带的条目：选项、法庭辩论屏、Toast（同 `script_align.NON_DIALOGUE_CMDS` 的判断；`Return` 的行本身就是 `@choice`）。
+OFF_BAND = {"@choice": "choice", "@printDebate": "debate", "@toast": "toast"}
+"""不上字幕带的条目（命令 -> 显示组）：选项、法庭辩论屏的发言、Toast（同 `script_align.NON_DIALOGUE_CMDS` 的判断；`Return` 的行本身就是 `@choice`）。
+主轨匹配不认它们，由叠加层另一条路认（`offband_items`）。
 和 `script_align` 不同的两处：名字被隐藏的 `Unknown` 行是有配音的台词、照样在字幕带里，匹配要认；`@print` / `@char` 引出的行也是字幕带里的字。
 `script_align` 是量尺、分母口径不在这里改。"""
 
+ROLL_RE = re.compile(r"\broll:(-?\d+(?:\.\d+)?)")
+"""`@printDebate pos:70,50 roll:4 |#key|` 里的倾斜角（度）。画面上 `roll:4` 左低右高，即逆时针，和 ASS `\\frz` 同号（sara1 0:19 摆帧）。"""
 KIND_RE = re.compile(r"_([A-Za-z]+?)_?\d*$")
 """key 的后缀 = 行类型 / 说话人 id（`0101Adv02_Ema001` → `Ema`、`_Narrative001` → `Narrative`），同 `script_align.KIND_RE`。"""
 SPEAKER_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]*):\s*\|#")
@@ -81,11 +89,17 @@ class Line:
     jp: str                   # 显示文本：剥了 Unity 富文本，`\N` 是条内换行
     cn: str | None
     unit: str                 # 出自哪个脚本文件（相对剧本目录，不带扩展名）
-    band: bool                # 是不是字幕带里的字（`NOT_BAND_CMDS` 之外）
     speaker: str | None       # 说话人的日文名；旁白 None
     speaker_cn: str | None
     jp_rich: str | None = None    # 带样式（含 Ruby）的显示文本（`richtext` 的规范写法），和 `jp` / `cn` 不同时才有
     cn_rich: str | None = None
+    off: str | None = None        # 不上字幕带的条目归的显示组（`OFF_BAND`），字幕带里的字是 None
+    roll: float = 0.0             # 辩论屏的发言整块倾斜的角度（`@printDebate` 的 `roll:`，度，逆时针为正，同 ASS 的 `\frz`）
+
+    @property
+    def band(self) -> bool:
+        """是不是字幕带里的字（主轨匹配只认这些）。"""
+        return self.off is None
 
 
 def strip_markup(t: str) -> str:
@@ -160,12 +174,13 @@ def load_script(root: Path, names: dict[str, tuple[str, str | None]] | None = No
                 continue
             m = KIND_RE.search(key)
             kind = m.group(1) if m else "?"
-            band = not any(c.split()[0] in NOT_BAND_CMDS for c in cmds if c.startswith("@"))
+            off = next((OFF_BAND[w] for c in cmds if c.startswith("@") and (w := c.split()[0]) in OFF_BAND), None)
+            roll = next((float(m[1]) for c in cmds if c.startswith("@printDebate") and (m := ROLL_RE.search(c))), 0.0)
             shown = next((m.group(1) for c in cmds if (m := SPEAKER_RE.match(c))), None)
             hint = next((m.group(1) for c in cmds if (m := HINT_RE.match(c))), None)
             spk = speaker_of(kind, shown, hint, names, by_jp)
             jp, cn_shown = strip_markup(jps[0]), strip_markup(cn) or None
-            out.append(Line(key=key, kind=kind, jp=jp, cn=cn_shown, unit=unit, band=band, speaker=spk[0], speaker_cn=spk[1],
+            out.append(Line(key=key, kind=kind, jp=jp, cn=cn_shown, unit=unit, off=off, roll=roll, speaker=spk[0], speaker_cn=spk[1],
                             jp_rich=rich_markup(jps[0], jp), cn_rich=rich_markup(cn, cn_shown)))
     return out
 
@@ -447,7 +462,7 @@ MERGE_GAP = 2.0
 CODE_FP_FILES = ("src/flowocr/analyze/matchers/naninovel.py", "src/flowocr/artifacts/matchedio.py",
                  "src/flowocr/artifacts/evalkit.py", "src/flowocr/artifacts/tracksio.py", "src/flowocr/artifacts/srtio.py",
                  "src/flowocr/textfold.py", "src/flowocr/richtext.py", "src/flowocr/analyze/echo.py",
-                 "src/flowocr/extract/framegrid.py")
+                 "src/flowocr/extract/framegrid.py", "src/flowocr/analyze/tilt.py")
 """本文件 + 它 import 的本地模块（仓库相对路径）；叠加层的判定借 `scriptmatch`，它的那张表在 `match` 里并进来。"""
 
 
@@ -479,12 +494,225 @@ DISPLAY = {
     "groups": {
         "dialogue": {"tier": "always", "label": "台词"},
         **matchedio.NAME_GROUPS,
+        "choice": {"tier": "on", "label": "选项按钮"},
+        "debate": {"tier": "on", "label": "法庭辩论屏的发言"},
+        "toast": {"tier": "on", "label": "Toast 提示（魔女图鉴更新…）"},
         "unmatched": {"tier": "on", "label": "主轨上没画成译文的文字"},
-        "unfed": {"tier": "off", "label": "主轨以外的文字"}},
+        "unfed": {"tier": "off", "label": "主轨以外、没画成译文的文字"}},
     "fill": {"tier": "on"}}
-"""顺序剧本匹配器的显示声明（显示协议，`matchedio._check_display`；owner 2026-10-07）：剧本整本是台词，全归 `dialogue`；
-只喂主轨，所以 `unmatched` 是主轨上没画成译文的（`matched_srt` 照旧出它的 OCR 原文）、`unfed` 是主轨以外的区域。
+"""顺序剧本匹配器的显示声明（显示协议，`matchedio._check_display`；owner 2026-10-07）：主轨认上的全归 `dialogue`；
+不上字幕带的三种条目（`OFF_BAND`）由叠加层另一条路认（`offband_items`），各归一组、默认画；名牌除了主轨里的开头行，
+还认主轨外逐字是角色名的事件（`plate_events`，这一作的名牌是单独一块大字，不在主轨里）。
+只喂主轨，所以 `unmatched` 是主轨上没画成译文的（`matched_srt` 照旧出它的 OCR 原文）、`unfed` 是主轨以外、没被叠加条目用掉的。
 填位（多是靠上下文认上的纯标点、短句）默认照画，同之前的 `matched_srt`。"""
+
+OFF_COVER = 0.7
+"""带外条目：一个事件的字至少这么多按顺序落在那一行里（`SequenceMatcher` 的匹配块，按事件的字数算）才算读到了这一行的一部分。
+辩论屏的发言是三行大字、带倾斜，OCR 常按行拆成几个事件、丢掉行首行尾的 `……` / `！`，所以按"事件被这一行解释了多少"算，不按整句相似度。"""
+OFF_SHORT = 3
+"""事件或剧本行归一后不到这么多字（含）时只认逐字相等：短的选项（`戻る`）、短读数在长行里到处都对得上。"""
+OFF_SHARE = 0.5
+"""一段（同一行、时间接得上的几个事件）读到的字数合起来至少是那一行字数的这么多：只读到一两个词的碎片
+（辩论屏里别的发言共用的 `ナノカの銃`）不算这一行上屏。"""
+OFF_SINGLE = 0.8
+"""只有一个事件的段，那个事件要被这一行解释到这么多（`OFF_COVER` 之上再紧一档）。"""
+
+
+def unit_spans(recs: list[dict], pad: float) -> dict[str, tuple[float, float]]:
+    """剧本单元（脚本文件）的时段：主轨认上这个单元的记录的最早起点到最晚终点，两头各放宽 `pad` 秒。
+    没有剧本锚点时刻的顺序剧本里，这是"这段录像播到了哪些单元"的唯一证据（同 `scriptmatch.unit_spans` 对文本包的用法）。"""
+    out: dict[str, list[float]] = {}
+    for r in recs:
+        if r["ref"]:
+            u = out.setdefault(r["ref"]["unit"], [r["start"], r["end"]])
+            u[0], u[1] = min(u[0], r["start"]), max(u[1], r["end"])
+    return {u: (a - pad, b + pad) for u, (a, b) in out.items()}
+
+
+def offband_items(doc: dict, lines: list[Line], recs: list[dict], taken: set[int]) -> list[dict]:
+    """不上字幕带的剧本行（选项、辩论屏、Toast，`OFF_BAND`）在主轨以外的事件里认出来，出叠加条目（同 `scriptmatch.choice_items` 的条目形状）。
+
+    1. 候选：带外、有中文的剧本行，所在单元这段录像播到了（`unit_spans`，±`scriptmatch.CHOICE_SPAN_PAD` 秒），事件时刻落在单元时段里。
+    2. 一个事件对一行：短的（`OFF_SHORT`）逐字等于这一行、或等于它按剧本换行切开的某一行（辩论屏多行发言开头的「ち、違う！」「……でも、」
+       单独成一行、OCR 也单独读成一块；只认整句时它们被丢掉，原文露在译文旁边，修之前 f5 −4° 的 325 块里 61 块），长的按事件被这一行解释了多少（`OFF_COVER`）。
+       等于某一行的分（`ROW_EXACT`）略低于等于整句：同屏投票打平时让给整句就是它的那一行（选项「ない」和辩论发言的末行「ない。」）。
+    3. 一个事件对得上好几行时（辩论屏的几句发言共用词），取同时在屏、也对得上的事件最多的那一行，再比解释了多少。
+    4. 同一行、时间接得上（隔不超过 1.5 个采样间隔）的事件并成一段，读到的字够多（`OFF_SHARE`；只有一个事件的另要 `OFF_SINGLE`）才出条目，
+       行框按事件分行（`scriptmatch.rows_of`）。
+    `taken`：正文 / extra / 译出了的名牌已经用掉的事件。"""
+    from flowocr.analyze import scriptmatch as SM
+    spans = unit_spans(recs, SM.CHOICE_SPAN_PAD)
+    units: dict[str, list[tuple[int, str, set[str], set[str]]]] = {}
+    for i, ln in enumerate(lines):
+        if ln.off and ln.cn and ln.unit in spans and (k := norm(ln.jp)):
+            units.setdefault(ln.unit, []).append((i, k, set(k), {r for x in ln.jp.split("\\N") if (r := norm(x))}))
+    live = sorted((spans[u], c) for u, c in units.items())
+    sm = SequenceMatcher(None, autojunk=False)
+    hits: list[tuple[dict, dict[int, float], int]] = []      # (事件, {行: 解释了多少}, 事件的字数)
+    n_roll = [0, 0]                                         # 剧本给了倾斜角的块、其中检测角差 > ROLL_DIFF 的
+    for e in doc["events"]:
+        if tracksio.in_main(e) or e["id"] in taken or not (q := norm(e["text"])):
+            continue
+        t = e["t_start"] / 1e6
+        got: dict[int, float] = {}
+        for (a, b), cands in live:
+            if a > t:
+                break
+            if t > b:
+                continue
+            for i, k, chars, rows in cands:
+                if len(q) <= OFF_SHORT or len(k) <= OFF_SHORT:
+                    if q == k or q in rows:
+                        got[i] = 1.0 if q == k else ROW_EXACT
+                    continue
+                if sum(c in chars for c in q) < OFF_COVER * len(q):
+                    continue
+                sm.set_seqs(q, k)
+                cov = sum(m.size for m in sm.get_matching_blocks()) / len(q)
+                if cov >= OFF_COVER:
+                    got[i] = max(got.get(i, 0.0), cov)
+        if got:
+            hits.append((e, got, len(q)))
+    hits.sort(key=lambda h: h[0]["t_start"])
+    starts = [h[0]["t_start"] for h in hits]
+    longest = max((h[0]["t_end"] - h[0]["t_start"] for h in hits), default=0)
+    chosen: dict[int, list[tuple[dict, float, int]]] = {}
+    for e, got, n in hits:
+        lo, hi = bisect.bisect_left(starts, e["t_start"] - longest), bisect.bisect_left(starts, e["t_end"])
+        mates = [h[1] for h in hits[lo:hi] if h[0] is not e and h[0]["t_end"] > e["t_start"]]
+        best = max(got, key=lambda i: (sum(i in m for m in mates), got[i], -i))
+        chosen.setdefault(best, []).append((e, got[best], n))
+    gap = doc["frame_us"] * 3 // 2
+    out = []
+    for i, evs in chosen.items():
+        ln, k = lines[i], norm(lines[i].jp)
+        seg: list[list[tuple[dict, float, int]]] = []
+        for h in sorted(evs, key=lambda h: h[0]["t_start"]):
+            if seg and h[0]["t_start"] <= max(x[0]["t_end"] for x in seg[-1]) + gap:
+                seg[-1].append(h)
+            else:
+                seg.append([h])
+        for part in seg:
+            if sum(n for _, _, n in part) < OFF_SHARE * len(k) or (len(part) == 1 and part[0][1] < OFF_SINGLE):
+                continue
+            ev = [x[0] for x in part]
+            rows, roll = off_rows(ev, ln)
+            out.append({"layer": "choice" if ln.off == "choice" else "offmain", "group": ln.off, "fill": False,
+                        "start_us": min(x["t_start"] for x in ev), "end_us": max(x["t_end"] for x in ev),
+                        "rows": rows, **({"roll": round(roll, 2)} if roll else {}),
+                        "events": [x["id"] for x in ev], "key": ln.key,
+                        "jp": ln.jp, "cn": ln.cn, **{f: v for f, v in (("jp_rich", ln.jp_rich), ("cn_rich", ln.cn_rich)) if v}})
+            if ln.roll:
+                det = tilt.block_roll(ev)
+                n_roll[0] += 1
+                n_roll[1] += det is not None and abs(det - ln.roll) > ROLL_DIFF
+    if n_roll[0]:
+        print(f"[带外] 剧本给了倾斜角的 {n_roll[0]} 块，检测角和剧本差 > {ROLL_DIFF:g}° 的 {n_roll[1]} 块（照剧本角转，行的位置和宽高取检测框）")
+    return sorted(out, key=lambda it: (it["start_us"], it["key"]))
+
+
+def covisible(evs: list[dict]):
+    """`evs` 按起点排好、二分查：返回一个函数，给一个事件，列出 `evs` 里和它同时在屏的（不含它自己）。"""
+    evs = sorted(evs, key=lambda e: e["t_start"])
+    starts = [e["t_start"] for e in evs]
+    longest = max((e["t_end"] - e["t_start"] for e in evs), default=0)
+
+    def at(e: dict) -> list[dict]:
+        lo, hi = bisect.bisect_left(starts, e["t_start"] - longest), bisect.bisect_left(starts, e["t_end"])
+        return [x for x in evs[lo:hi] if x is not e and x["t_end"] > e["t_start"]]
+    return at
+
+
+ROLL_DIFF = 2.0
+"""剧本给的倾斜角和检测角（`tilt.block_roll`）差得超过这么多度的带外块单独数出来（f5 辩论块 859 个里差 ≥ 2° 的 1 块）：照剧本角转，数只是给人看。"""
+
+ROW_EXACT = 0.99
+"""带外条目里短读数（`OFF_SHORT`）等于剧本某一行的分，略低于等于整句的 1.0：同屏投票打平时整句就是它的那一行赢。"""
+
+PLATE_SPEAKING = 0.5
+"""主轨外认出的名牌（`plate_events`）在屏的时间里，至少这么多要有认上的、正是这个人说的台词。"""
+
+
+def off_rows(evs: list[dict], ln: Line) -> tuple[list[list[float]], float]:
+    """带外条目的 `(行框, 整块倾斜角)`：事件按行分（`textbox.row_groups`），倾斜的整块摆正（`tilt.upright_groups`：宽高和中心取检测的转过的框，
+    没有的由外接正框反解），再按剧本那一行补上 OCR 漏读的头尾（`widen_rows`）。
+    角度：辩论屏的发言取剧本 `@printDebate` 的 `roll:`（没写就是不转），剧本为准（owner 2026-12-13）——行的中心绕整块中心按剧本角转回、
+    阶段 3 再按剧本角转回去，中心落回检测到的位置，只有行自己的倾斜取剧本的；选项、Toast 剧本不给角度，按检测（`tilt.roll_of`）。"""
+    from flowocr.analyze import textbox as TB
+    groups = TB.row_groups(evs)
+    roll = ln.roll if ln.off == "debate" else tilt.roll_of(evs, [b for b, _ in groups])
+    rows = tilt.upright_groups(groups, roll)
+    return widen_rows(rows, ["".join(e["text"] for e in sorted(m, key=lambda e: e["box"][0])) for _, m in groups], ln.jp), roll
+
+
+def widen_rows(rows: list[list[float]], texts: list[str], jp: str) -> list[list[float]]:
+    """OCR 行框按剧本对应那一行补宽：辩论屏的大字 OCR 常丢掉行首行尾的 `……` / `！`，行框就比原文短，
+    译文又常比原文短，底板盖不住的那截原文露在译文旁边（sara1 0:19「没错……！」后面露出「……！」）。
+    OCR 行和剧本的行（`\\N` 分开）一样多时才补：逐字（`textfold.fold` 折过、留标点）对齐，头一个对上的字之前、最后一个之后
+    剧本比 OCR 多出几个字，就按这一行 OCR 读数的平均字宽往那边补几个字宽。行数对不上不补。"""
+    lines = [x for x in jp.split("\\N") if x.strip()]
+    if len(lines) != len(rows):
+        return rows
+    sm = SequenceMatcher(None, autojunk=False)
+    out = []
+    for r, t, line in zip(rows, texts, lines):
+        a, b = [textfold.fold(c) for c in t.strip()], [textfold.fold(c) for c in line.strip()]
+        sm.set_seqs(a, b)
+        blocks = [m for m in sm.get_matching_blocks() if m.size]
+        if not a or not blocks:
+            out.append(r)
+            continue
+        first, last = blocks[0], blocks[-1]
+        lead = max(0, first.b - first.a)
+        trail = max(0, (len(b) - last.b - last.size) - (len(a) - last.a - last.size))
+        cw = (r[2] - r[0]) / len(a)
+        out.append([round(r[0] - lead * cw, 1), r[1], round(r[2] + trail * cw, 1), r[3]])
+    return out
+
+
+def plate_events(doc: dict, names: dict[str, tuple[str, str | None]], recs: list[dict], lines: list[Line]) -> list[tuple[dict, str, str]]:
+    """主轨以外、字是角色名的事件：(事件, 中文名, 名牌译名来源)。这一作的名牌是正文框左上方单独一块大字（字高约正文的三倍），
+    建轨不把它并进主轨的 cue，主轨里的开头行那条路（`scriptmatch.overlay_items`）一块都认不到（2026-12-13 量：f1–f5 整场名牌层 6 块）。
+
+    名字表（`name_table`）逐字查；查不到、只差一个字（`scriptmatch.one_char_apart`，至少 3 个字）且只像一个名字的也认（来源记 `fuzzy`）。
+    还要**正在说话**：这块在屏的时间里至少 `PLATE_SPEAKING` 有认上的台词，说话人正是这个名字。图鉴「人物」页上的角色名字形一样、
+    位置也在台词框左上方，关掉图鉴那一帧和下一句台词碰在一起时几何上挂得上（sara1 157 s），说话人对不上就挡掉。
+    剩下的是不是挂在台词上（名字、称号、没挂上）照常交给名牌分组（`scriptmatch.name_roles`）按几何判。
+    选项按钮上的字本身就是角色名的（`0101Trial07_Choice010`「桜羽エマ」等 5 行）不在这里认，留给带外条目（`offband_items`）——
+    选项在名牌之上，不为下层牺牲上层：字逐字等于这段录像播到了的单元里某个选项、同时在屏的还有别的选项、**又没挂在同屏的台词上**
+    （`tracksio.name_over_body`，和名牌分组同一个几何）的事件跳过（`button`）。只看字不行：同一单元里艾玛说话时的真名牌也逐字是「桜羽エマ」；
+    只看同屏也不行：选项出来时正文框常还留着上一句和它的名牌（`0101Trial07_Ema067` 后面紧跟着这组选项）。"""
+    from flowocr.analyze import script_align as SA
+    from flowocr.analyze import scriptmatch as SM
+    table = name_table(names)
+    spans = unit_spans(recs, SM.CHOICE_SPAN_PAD)
+    choices = {SA.norm(ln.jp) for ln in lines if ln.off == "choice" and ln.unit in spans}
+    menu = covisible([e for e in doc["events"] if not tracksio.in_main(e) and SA.norm(e["text"]) in choices])
+    body = covisible([e for e in doc["events"] if tracksio.in_main(e)])
+
+    def button(e: dict) -> bool:
+        if not menu(e):
+            return False
+        rows = [x["box"] for x in body(e)]
+        return not any(tracksio.name_over_body(e["box"], tracksio.block_head(tracksio.rows_below(rows, r), r)) for r in rows)
+    said: dict[str, list[tuple[int, int]]] = {}
+    for r in recs:
+        if r["ref"] and r["ref"].get("speaker_cn"):
+            said.setdefault(r["ref"]["speaker_cn"], []).append((int(r["start"] * 1e6), int(r["end"] * 1e6)))
+    out = []
+    for e in doc["events"]:
+        if tracksio.in_main(e) or not (k := SA.norm(e["text"])) or (k in choices and button(e)):
+            continue
+        if (cn := table.get(k)) is not None:
+            src = "speakers"
+        elif len(k) >= 3 and len(near := {v for n, v in table.items() if SM.one_char_apart(k, n)}) == 1:
+            cn, src = near.pop(), "fuzzy"
+        else:
+            continue
+        a, b = e["t_start"], e["t_end"]
+        if sum(max(0, min(b, y) - max(a, x)) for x, y in said.get(cn, ())) >= PLATE_SPEAKING * (b - a):
+            out.append((e, cn, src))
+    return out
 
 
 def fork_line(m: Matcher, res: list[tuple[int, float, float, str]], i: int, head: bool, text: str, taken: set[int]) -> tuple[int, float]:
@@ -660,6 +888,8 @@ def match(document: dict, context: dict, options: dict | None = None) -> dict:
         # 没有 `GA.Ref`：名牌的译名（名字表）和开头行要排掉的剧本台词（`head_script_lines`）由这里交进去
         items, ov_stats, textbox = SM.overlay_items(recs, document, evs_of, cues, speakers=name_table(names),
                                            script_lines=head_script_lines(lines, names),
+                                           plates=plate_events(document, names, recs, lines),
+                                           offband=lambda taken: offband_items(document, lines, recs, taken),
                                            layout=TB.layout_for(context.get("layout"), context.get("game"),
                                                                          context.get("viewport") or tracksio.recorded_viewport(document)))
     # 记录里的 `cues` 是 `main_cues` 的下标（契约，下游按它重投影）：上面一路用切开后的下标，这里映射回去

@@ -22,13 +22,15 @@
   参照换成这一刻的（模型只看得到底板外，周围没变时重补得不到新信息，只会把补丁换一块）；新补的补丁照上面的规则。修补器留着源头那一帧的引用：传进来的帧调用方不许原地改。
   时长类参数按调用的帧率换成帧数、四舍五入。有状态：要按帧序调用。
 * 打字机：调用时给要抹的部分（这一刻底板画出来的那段），只贴它；分组、推理、沿用仍按整块底板，还没有字露出来的组不补。
+* 转过的行：要抹的范围是凸多边形（`plates.Poly`），掩码按它填、只贴它里面的像素；分组、露字、外圈判据按它的外接矩形（多排除几个角上的像素）。
+  只有矩形时和改之前逐像素相同。
 * 非 1080p：组间隙、上下文宽、窗、缩小倍数都是在 1080p 上定的，别的高度先把整帧重采样到等效 1080p 再修补，补完重采样回来、只贴回要抹的部分；
   1080p 上这一步不做。
 * 推理：TensorRT fp16（两档的图都把激活整体缩小了 64 倍，免得 fp16 溢出出 NaN，见 `lamagraph.scaled`），出了 NaN 的那一窗用 fp32 重算，
   fp32 会话用到才建；没装 TensorRT 走 CUDA EP fp32，没有可用的 GPU 走 CPU EP fp32。
 
     inp = Inpainter(PRESETS["default"], session(PRESETS["default"]), fps=60)
-    out = inp(img_bgr, rects, shown)     # rects / shown：整数 (x0, y0, x1, y1)，视频像素
+    out = inp(img_bgr, rects, shown)     # rects / shown：整数 (x0, y0, x1, y1) 或 plates.Poly，视频像素
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ import cv2
 import numpy as np
 
 from flowocr.burn import lamagraph
+from flowocr.burn.plates import Poly, box_of
 
 OVERLAP = 128                               # 横向相邻窗的重叠
 GROUP_GAP = 32                              # 竖向间隙不超过这么多 px 的底板并成一组
@@ -139,7 +142,7 @@ def windows(x0: int, x1: int, width: int, tw: int) -> list[tuple[int, int, int]]
 
 def groups(rects: list, max_h: int) -> list[tuple[int, int, int, int]]:
     """把底板并成组，返回每组的外接矩形：竖向间隙 ≤ GROUP_GAP、横向重叠的并起来，并完不超过 max_h 高。按顺序贪心地并。"""
-    boxes = [list(r) for r in rects]
+    boxes = [list(box_of(r)) for r in rects]
     merged = True
     while merged:
         merged = False
@@ -274,13 +277,37 @@ def reveal_seam(p: np.ndarray, box, nm: np.ndarray, img: np.ndarray, mask: np.nd
     return seam(d, a, rv)
 
 
+def poly_mask(r: Poly, box) -> np.ndarray:
+    """多边形 r 在 box 范围里的布尔图。"""
+    m = np.zeros((box[3] - box[1], box[2] - box[0]), np.uint8)
+    cv2.fillPoly(m, [np.array([(x - box[0], y - box[1]) for x, y in r.pts], np.int32)], 1)
+    return m.view(bool)
+
+
+def fill(mask: np.ndarray, r) -> None:
+    """整帧的布尔图里把 r（矩形按切片，多边形按 `poly_mask`）标上。"""
+    if isinstance(r, Poly):
+        h, w = mask.shape
+        b = r.box
+        b = (max(0, b[0]), max(0, b[1]), min(w, b[2]), min(h, b[3]))
+        if b[2] > b[0] and b[3] > b[1]:
+            mask[b[1]:b[3], b[0]:b[2]] |= poly_mask(r, b)
+        return
+    x0, y0, x1, y1 = r
+    mask[y0:y1, x0:x1] = True
+
+
 def paste(dst: np.ndarray, src: np.ndarray, box, rects: list) -> None:
-    """把 src（box 范围内的图）里落在 rects 里的像素贴到 dst 的 box 范围；按切片拷，不走布尔索引。"""
+    """把 src（box 范围内的图）里落在 rects 里的像素贴到 dst 的 box 范围；矩形按切片拷，多边形只拷它里面的像素。"""
     x0, y0, x1, y1 = box
-    for a0, b0, a1, b1 in rects:
+    for r in rects:
+        a0, b0, a1, b1 = box_of(r)
         a0, b0, a1, b1 = max(a0, x0), max(b0, y0), min(a1, x1), min(b1, y1)
         if a1 > a0 and b1 > b0:
-            dst[b0:b1, a0:a1] = src[b0 - y0:b1 - y0, a0 - x0:a1 - x0]
+            if isinstance(r, Poly):
+                np.copyto(dst[b0:b1, a0:a1], src[b0 - y0:b1 - y0, a0 - x0:a1 - x0], where=poly_mask(r, (a0, b0, a1, b1))[..., None])
+            else:
+                dst[b0:b1, a0:a1] = src[b0 - y0:b1 - y0, a0 - x0:a1 - x0]
 
 
 def shift_bgr(patch: np.ndarray, mean: np.ndarray, d: np.ndarray) -> np.ndarray:
@@ -338,7 +365,11 @@ class Inpainter:
             return self.at_ref(img, rects, shown)
         k = REF_H / h                                                        # 别的高度：整帧换到等效 1080p 修补，再换回来只贴要抹的部分
         sw = round(w * k)
-        up = lambda r: (max(0, int(r[0] * k)), max(0, int(r[1] * k)), min(sw, -int(-r[2] * k)), min(REF_H, -int(-r[3] * k)))
+
+        def up(r):
+            if isinstance(r, Poly):
+                return Poly(tuple((round(x * k), round(y * k)) for x, y in r.pts))
+            return (max(0, int(r[0] * k)), max(0, int(r[1] * k)), min(sw, -int(-r[2] * k)), min(REF_H, -int(-r[3] * k)))
         big = cv2.resize(img, (sw, REF_H), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         fixed = cv2.resize(self.at_ref(big, [up(r) for r in rects], [up(r) for r in shown]), (w, h),
                            interpolation=cv2.INTER_AREA if k > 1 else cv2.INTER_CUBIC)
@@ -353,16 +384,22 @@ class Inpainter:
         if not rects:
             self.held, self.reveal = [], {}
             return out
-        clamp = lambda rs: [r for r in ((max(0, x0), max(0, y0), min(w, x1), min(h, y1)) for x0, y0, x1, y1 in rs)   # noqa: E731
-                            if r[2] > r[0] and r[3] > r[1]]                   # 整块出画的不要：负的终点会让切片标上一大片
+        def clamp(rs):              # 整块出画的不要：负的终点会让切片标上一大片；多边形按外接矩形判，顶点不动（填的时候裁）
+            out = []
+            for r in rs:
+                b = box_of(r)
+                c = (max(0, b[0]), max(0, b[1]), min(w, b[2]), min(h, b[3]))
+                if c[2] > c[0] and c[3] > c[1]:
+                    out.append(r if isinstance(r, Poly) else c)
+            return out
         rects, shown = clamp(rects), clamp(shown)
         if not rects:
             self.held, self.reveal = [], {}
             return out
         self.track_reveal(rects, shown)
         mask = np.zeros((h, w), bool)
-        for x0, y0, x1, y1 in rects:
-            mask[y0:y1, x0:x1] = True
+        for r in rects:
+            fill(mask, r)
         if self.keeps[0] != rects:
             self.keeps = (rects, {})
         todo, keep = [], []
@@ -370,7 +407,7 @@ class Inpainter:
                  if b[2] > b[0] and b[3] > b[1]]
         for box in boxes:
             old = next((x for x in self.held if x.box == box), None)
-            if not any(min(r[2], box[2]) > max(r[0], box[0]) and min(r[3], box[3]) > max(r[1], box[1]) for r in shown):
+            if not any(min(r[2], box[2]) > max(r[0], box[0]) and min(r[3], box[3]) > max(r[1], box[1]) for r in map(box_of, shown)):
                 if old is not None:                                           # 这一组还一个字都没打出来：不补，留着旧补丁
                     keep.append(old)
                 continue
@@ -471,7 +508,7 @@ class Inpainter:
         r = (max(0, u[0] - CARRY_CTX_PX), max(0, u[1] - CARRY_CTX_PX), min(w, u[2] + CARRY_CTX_PX), min(h, u[3] + CARRY_CTX_PX))
         valid = ~part(mask, (0, 0, w, h), r)
         for q in par.orects:
-            if (o := overlap(q, r)) is not None:
+            if (o := overlap(box_of(q), r)) is not None:
                 part(valid, r, o)[:] = False
         return bool(valid.any()) and bg_same(part(img, (0, 0, w, h), r), part(par.org, (0, 0, w, h), r), valid, self.cfg.diff_thr)
 
@@ -479,11 +516,12 @@ class Inpainter:
         """记每块底板里要抹的部分最后一次变的帧号（第一次出现不算变）。"""
         now, last = self.stats["frames"], self.reveal
         cur = {}
-        for r in rects:
-            part = tuple((max(q[0], r[0]), max(q[1], r[1]), min(q[2], r[2]), min(q[3], r[3])) for q in shown
+        for key in rects:
+            r = box_of(key)
+            part = tuple((max(q[0], r[0]), max(q[1], r[1]), min(q[2], r[2]), min(q[3], r[3])) for q in map(box_of, shown)
                          if min(q[2], r[2]) > max(q[0], r[0]) and min(q[3], r[3]) > max(q[1], r[1]))
-            old = last.get(r)
-            cur[r] = (part, now if old is not None and old[0] != part else (old[1] if old is not None else -1 << 30))
+            old = last.get(key)
+            cur[key] = (part, now if old is not None and old[0] != part else (old[1] if old is not None else -1 << 30))
         self.reveal = cur
 
     def corrected(self, old: Held, sig) -> np.ndarray:
@@ -515,7 +553,8 @@ class Inpainter:
         if not np.array_equal(m, old.rmask):                                  # 组里某块底板变了大小：先试接着用，不行再重补
             return "mask"
         skip = np.zeros_like(m)                                               # 正在露字的底板：整块不比
-        for r, (_, f) in self.reveal.items():
+        for key, (_, f) in self.reveal.items():
+            r = box_of(key)
             if self.stats["frames"] - f <= REVEAL_HOLD * self.n_age and r[2] > x0 and r[0] < x1 and r[3] > y0 and r[1] < y1:
                 skip[max(r[1], y0) - y0:min(r[3], y1) - y0, max(r[0], x0) - x0:min(r[2], x1) - x0] = True
         moved = dmax(img[y0:y1, x0:x1], old.ref) > STILL_DIFF

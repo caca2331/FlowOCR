@@ -21,7 +21,7 @@
 | [manual/quickstart/first-run.md](manual/quickstart/first-run.md) | 第一级·快速上手：第一次跑通（三步出效果与预览） | 规范 |
 | [manual/quickstart/workflows.md](manual/quickstart/workflows.md) | 第一级·快速上手：三种常见用法（SRT / 画面文字翻译 / 对上游戏原文） | 规范 |
 | [manual/guide/outputs.md](manual/guide/outputs.md) | 第二级·完整指南：输出格式、产物命名、6 个预设与逐轨导出 | 规范 |
-| [manual/guide/editing.md](manual/guide/editing.md) | 第二级·完整指南：字幕稿编辑、Aegisub 样式、底板与取色、竖排文字、时间疑点 | 规范 |
+| [manual/guide/editing.md](manual/guide/editing.md) | 第二级·完整指南：字幕稿编辑、Aegisub 样式、底板、竖排文字、时间疑点 | 规范 |
 | [manual/guide/matching.md](manual/guide/matching.md) | 第二级·完整指南：原文匹配（游戏文本包、Naninovel、显示组、名牌、分行与 Ruby） | 规范 |
 | [manual/guide/burn.md](manual/guide/burn.md) | 第二级·完整指南：烧进视频（底板烧录 vs `--inpaint` 抹原文、规格与离线 LaMa） | 规范 |
 | [manual/guide/tuning.md](manual/guide/tuning.md) | 第二级·完整指南：精度档位、GPU/CPU、TensorRT、小字、局部识别、多语言与离线模型 | 规范 |
