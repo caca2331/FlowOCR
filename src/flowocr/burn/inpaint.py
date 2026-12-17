@@ -28,6 +28,8 @@
   1080p 上这一步不做。
 * 推理：TensorRT fp16（两档的图都把激活整体缩小了 64 倍，免得 fp16 溢出出 NaN，见 `lamagraph.scaled`），出了 NaN 的那一窗用 fp32 重算，
   fp32 会话用到才建；没装 TensorRT 走 CUDA EP fp32，没有可用的 GPU 走 CPU EP fp32。
+  Apple silicon 上走 CoreML EP（`lamagraph` 的 CoreML 版图，窗是定死的，按 `extract.coreml_ep` 的规矩建：编译缓存、防静默降级门，过不了门走 CPU EP），
+  出了 NaN 的那一窗用同一张图的 CPU EP（fp32）会话重算，也是用到才建。
 
     inp = Inpainter(PRESETS["default"], session(PRESETS["default"]), fps=60)
     out = inp(img_bgr, rects, shown)     # rects / shown：整数 (x0, y0, x1, y1) 或 plates.Poly，视频像素
@@ -81,13 +83,18 @@ PRESETS = {
 # ---- 会话 ----
 
 def backend_of(want: str = "auto") -> tuple[str, str]:
-    """定推理后端：返回 (trt | cuda | cpu, 为什么不是更快的那个；是最快的就是空串)。
-    auto：装了 TensorRT 且和这份 onnxruntime 对得上就 trt，否则有可用的 GPU 就 cuda，再不然 cpu。指定了就照办（用不了建会话时报错）。"""
+    """定推理后端：返回 (trt | cuda | coreml | cpu, 为什么不是更快的那个；是最快的就是空串)。
+    auto：Apple silicon 上有 CoreML EP 就 coreml，否则 cpu（`ocr_args.gpu_ep`，只按平台）；别的平台装了 TensorRT 且和这份 onnxruntime 对得上就 trt，
+    否则有可用的 GPU 就 cuda，再不然 cpu。指定了就照办（用不了建会话时报错）。"""
     import onnxruntime as ort
     if want != "auto":
         return want, ""
     from flowocr import trt as T
     from flowocr.extract import ocr_args
+    if ocr_args.gpu_ep() == "coreml":
+        if "CoreMLExecutionProvider" not in ort.get_available_providers():
+            return "cpu", f"这份 onnxruntime（{ort.__version__}）没有 CoreML EP"
+        return "coreml", ""
     if "CUDAExecutionProvider" not in ort.get_available_providers():
         return "cpu", f"这份 onnxruntime（{ort.__version__}）没有 CUDA EP"
     if ocr_args.visible_gpu_count() == 0:
@@ -99,12 +106,40 @@ def backend_of(want: str = "auto") -> tuple[str, str]:
     return ("cuda", T.ort_compatible()) if T.ort_compatible() else ("trt", "")
 
 
+_COREML: dict = {}
+"""档的 (窗, act) -> 这一档的 CoreML 会话工厂（`coreml_factory`），一个进程里共用。"""
+
+
+def coreml_factory(cfg: Cfg):
+    """这一档的 CoreML 会话工厂（`extract.coreml_ep.Factory`，一个模型、一个定死的形状）：编译缓存在 `paths.coreml_root()` 下
+    （和阶段 1 的放一起，子目录名带模型内容的哈希），过不了防静默降级门、或 NaN 回退时用同一张图的 CPU EP 会话，用到才建。"""
+    import onnxruntime as ort
+    from flowocr import paths
+    from flowocr.extract import coreml_ep
+    key = (cfg.win, cfg.act)
+    if key not in _COREML:
+        model = lamagraph.path(*cfg.win, cfg.act, coreml=True)
+
+        def make_so():
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            return so
+        _COREML[key] = coreml_ep.Factory(
+            ort, {"lama": model}, {}, str(paths.coreml_root()), 1, make_so,
+            note=lambda m: print(f"[阶段 5] {m}", file=sys.stderr, flush=True),
+            make_cpu=lambda _: ort.InferenceSession(model, make_so(), providers=["CPUExecutionProvider"]),
+            dims={"lama": [1, 3, *cfg.win]})
+    return _COREML[key]
+
+
 def session(cfg: Cfg, backend: str = "trt", prec: str = "fp16"):
     """建推理会话。trt 的引擎缓存和阶段 1 的放在一起（`flowocr-trt remove` 一并删），缺了先建（每档约 1 分钟，只在第一次）。
-    cuda / cpu 一律 fp32。"""
+    cuda / cpu 一律 fp32。coreml 第一次编译每档约 2 s，过不了防静默降级门时返回 CPU EP 会话（原因打在 stderr 上）。"""
     import onnxruntime as ort
-    model = Path(lamagraph.path(*cfg.win, cfg.act))
     ort.set_default_logger_severity(3)      # 不然建 TRT 会话时打一行 "No registered plugin EP device found" 的警告
+    if backend == "coreml":
+        return coreml_factory(cfg).session_for("lama", (1, 3, *cfg.win))[0]
+    model = Path(lamagraph.path(*cfg.win, cfg.act))
     so = ort.SessionOptions()
     so.log_severity_level = 3
     if backend == "cpu":
@@ -346,7 +381,7 @@ class Inpainter:
     sess: object
     fps: float
     backend: str = "trt"
-    fallback: object = None                 # fp16 出 NaN 时用的 fp32 会话，用到才建
+    fallback: object = None                 # 出 NaN 时重算用的会话（trt：fp32 引擎；coreml：CPU EP），用到才建
     held: list[Held] = field(default_factory=list)
     stats: dict = field(default_factory=lambda: {"frames": 0, "groups": 0, "reused": 0, "still": 0, "tiles": 0, "nan_tiles": 0, "run_s": 0.0,
                                                          "carried": 0, "carried_incr": 0, "carry_seam_redo": 0,
@@ -565,16 +600,21 @@ class Inpainter:
         return "still"
 
     def run(self, imgs: np.ndarray, masks: np.ndarray) -> np.ndarray:
-        """推理一窗；出了 NaN 的窗都计数（`nan_tiles`），TensorRT fp16 的用 fp32 重算（fp32 会话用到才建，建会话不算进推理时间）。"""
+        """推理一窗；出了 NaN 的窗都计数（`nan_tiles`），TensorRT fp16 的用 fp32 重算、CoreML 的用 CPU EP 重算
+        （重算的会话用到才建，建会话不算进推理时间）。"""
         t0 = time.perf_counter()
         r = self.sess.run(None, {"image": imgs, "mask": masks})[0]
         dt = time.perf_counter() - t0
         bad = bool(np.isnan(r).any())
         self.stats["nan_tiles"] += bad
-        if bad and self.backend == "trt":
+        if bad and self.backend in ("trt", "coreml"):
             if self.fallback is None:
-                print("[阶段 5] fp16 推理出了 NaN，建 fp32 会话重算这样的窗", file=sys.stderr, flush=True)
-                self.fallback = session(self.cfg, "trt", "fp32")
+                if self.backend == "trt":
+                    print("[阶段 5] fp16 推理出了 NaN，建 fp32 会话重算这样的窗", file=sys.stderr, flush=True)
+                    self.fallback = session(self.cfg, "trt", "fp32")
+                else:
+                    print("[阶段 5] CoreML 推理出了 NaN，建 CPU EP（fp32）会话重算这样的窗", file=sys.stderr, flush=True)
+                    self.fallback = coreml_factory(self.cfg).cpu_session("lama")
             t0 = time.perf_counter()
             r = self.fallback.run(None, {"image": imgs, "mask": masks})[0]
             dt += time.perf_counter() - t0

@@ -1,6 +1,6 @@
 """叠加字幕的预览视频：阶段 2 的产物 -> 预设出叠加 ASS -> 截原视频的一段，字幕烧进去或作为字幕轨，可混入另下的音轨。
 
-    python dev_tools/preview.py out/v/v-tracks.json --preset default --out tmp/v-default.mp4
+    python dev_tools/preview.py out/v/v-tracks.json --out tmp/v.mp4                         # 默认预设 default_main
     python dev_tools/preview.py out/v/v-matched.json --preset dev --opt lang=cn \\
         --audio v.audio.webm --audio-offset 9.972 --out tmp/v-cn-dev.mp4
     python dev_tools/preview.py out/v/v-tracks.json --preset dev --mode ass --out tmp/v-dev.mkv   # 字幕轨，播放器里开关
@@ -11,8 +11,8 @@
   - `--mode ass`：画面不烧字，出 `.mkv`，把平移到片段时间轴的 ASS 作为字幕轨封进去（默认开）。
     字幕轨在所有事件的起止处切成同起同止的段（`slice_ass`）：VLC 3 碰上时间重叠的 ASS 事件会冻画面、漏画台词。
     两种出法是同一份 ASS、同一个时间窗；烧录由 ffmpeg 的 libass 画，字幕轨由播放器自己的渲染器画，样子可能有差别。
-- **产物**：`*-tracks.json` / `*-matched.json` 走 `flowocr.output.render` 同一套预设（`--preset`、`--opt` 同它）；
-  也可以直接给一份 `.ass`（原片时间轴）。
+- **产物**：`*-tracks.json` / `*-matched.json` 走 `flowocr.output.render` 同一套预设（`--preset`、`--opt` 同它），默认 `default_main`；
+  预览只用一份叠加 ASS，一次出多份的 `default` 不收。也可以直接给一份 `.ass`（原片时间轴）。
 - **视频**默认从产物的 provenance 找（matched -> 它的 tracks -> tracks 记的 `video`）；`--video` 可改。
 - **底板取色**（叠加预设、`plate_color` 开着时）：先不取色出整片 ASS、定时间窗，再只给窗里的行取色（`--video` 也交给它）；
   窗外的底板留近黑，预览用不到。
@@ -246,6 +246,8 @@ def render_ass(src: Path, preset: str, opts: dict, outdir: Path) -> tuple[Path, 
     """跑预设，返回 (它写出的那份 ASS, 字幕稿或 None)。叠加预设写两份（字幕稿 `*.script.ass` + 最终 ASS），预览最终那份；
     只写字幕稿的（`--preset script`）预览字幕稿本身（看的是 Aegisub 里打开的样子）。"""
     mod = extensions.load(preset, "preset")
+    if mod is extensions.load("default", "preset"):
+        raise SystemExit("预览只用一份叠加 ASS，--preset default 一次出三份：用 default_main / default_all / dev")
     doc = render.load_doc(src)
     render.check_accepts(mod, doc, preset)
     asses = [Path(p) for p in mod.render(doc, outdir, opts) if str(p).endswith(".ass")]
@@ -310,7 +312,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True, help="输出：burn 是 .mp4，ass 是 .mkv")
     ap.add_argument("--mode", choices=("burn", "ass"), default="burn",
                     help="burn = 字烧进画面（默认）；ass = 不烧，ASS 作为字幕轨封进 mkv")
-    ap.add_argument("--preset", default="default", help="同 flowocr.output.render（src 是 .ass 时不用）")
+    ap.add_argument("--preset", default="default_main",
+                    help="同 flowocr.output.render，但只收出一份叠加的（默认 default_main；一次出多份的 default 不收；src 是 .ass 时不用）")
     ap.add_argument("--opt", action="append", default=[], metavar="K=V", help="给预设的选项，可多次")
     ap.add_argument("--video", default="", help="原视频；默认按产物 provenance 找")
     ap.add_argument("--start", default="auto", help="窗起点（秒），auto = ASS 事件最密的窗（默认）")

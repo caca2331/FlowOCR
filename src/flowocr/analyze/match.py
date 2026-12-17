@@ -10,7 +10,7 @@
 建轨时给同一个匹配器的 `--matcher-ctx game=`（记在轨的 `provenance.matcher.ctx`）在这里继承，`--ctx game=` 给了以它为准：
 《魔裁》建轨写过 `game=mocai`，匹配就不用再写一次（版式文件按它找，owner 2026-11-10）。
 
-产物拿去阶段 3：`python -m flowocr.output.render <out.json> --preset matched_srt|default|dev`；
+产物拿去阶段 3：`python -m flowocr.output.render <out.json> [--preset default_main|default_all|default_srt|matched_srt|dev]`（不给是 `default`，三份一次出齐）；
 匹配器声明了推荐预设（`PRESET`，`extensions.recommendation`）时它记在产物的 `provenance.recommend`，不给 `--preset` 就照它渲
 （内置匹配器 `gametext` / `naninovel` 写的是 `flowocr-matched/8`；用户匹配器写自己的格式，配自己的预设）。
 ⚠ 换预设不重跑匹配、换匹配器不重跑提取——这就是三个阶段各写一份产物的意义。

@@ -2,6 +2,23 @@
 
 写给使用者：每条说用户看得见的变化，以及要不要做什么。
 
+## 1.3.0（2026-12-16）
+
+- **第 3 步不给 `--preset` 时一次出齐三份，文件名改了**：原来只出主轨的叠加，现在同时出主轨叠加 `<tag>.ass`（字幕稿 `<tag>.script.ass`）、画面全部文字的叠加 `<tag>-all.ass`（字幕稿 `<tag>-all.script.ass`）和主轨 SRT `<tag>.srt`，跑完终端列出每个文件是什么、交付用哪份。原来的 `default` 预设改名 `default_main`（各预设见[输出预设总览](https://github.com/caca2331/FlowOCR/blob/v1.3.0/docs/manual/guide/outputs.md#输出预设总览)）：
+  - 文件名只看取了什么、不再带预设名：`<tag>-default.*` → `<tag>.*`，`<tag>-default_all.*` → `<tag>-all.*`，`default_srt` 的 `<tag>-default.srt` → `<tag>.srt`；匹配产物带语种，`<tag>-cn-main.*` → `<tag>-cn.*`。`matched_srt` 改写 `<tag>-cn-flat.srt`（原 `<tag>-cn.srt`，现在是 `default_srt` 的名字）。第 5 步默认输出 `x.burn.mp4`（原 `x.mp4`），抹原文照旧 `x.inpaint.mp4`。
+  - 要改命令的：写了 `--preset default` 只要主轨叠加的改成 `--preset default_main`（`scriptmatch --ass` 的默认已经是它，给 `default` 会报错）；按旧文件名找产物的脚本跟着改。给 `--opt keep=main|all` 时只出那一份叠加。轨道文件没有主轨时（第 2 步提示没有主轨）不给预设只出 `<tag>-all.*`、没有主轨 SRT（原来直接报错）。
+  - 产物放在视频旁边、`--tag` 又和视频同名时，`<tag>.srt` / `<tag>.ass` 会被播放器当外挂字幕自动加载，也会覆盖那里已有的同名字幕。
+  - `--burn` 只烧主轨那份；`--burn inpaint|hq` 替带的 `plate_src=erase` 也只给它，全部文字那份照常带底板。
+  - 字幕稿已在时，第 3 步一个文件都不写，报错列出对改过的稿直接跑第 4、5 步的命令。
+  - 叠加预设、`script` 和 `matched_srt` 遇到不认识的 `--opt` 键改成报错（原来静默忽略）；选项 `tw_half` 删了：主轨外的字要读到过半截才判打字机，现在所有预设一样。轨道文件上 `default_main` 出的内容不变；匹配产物默认可见组里退回画的 OCR 原文，打字机判定可能变严（实测两份匹配产物上没变）；`script` 预设取全部（`keep=all` / `show=all`）时出的稿和 `default_all` 的稿变得一样。
+  - Naninovel 匹配产物不给 `--preset` 时也走这三份（加 `lang=cn`），原来只出 `matched_srt`；推荐记在匹配产物里，重跑 `flowocr-match` 之后才生效。要原来那份 SRT 加 `--preset matched_srt --opt lang=cn`。
+- **修正：用绝对路径跑过 `flowocr-match` 的匹配产物，第 3 步报找不到 tracks**：产物里记的路径（用户目录下写成 `~/…`）读的时候没有还原成本机路径，现在会还原。不用重跑匹配。
+- **Apple silicon 的 Mac 上用硬件加速**：macOS 14 及以上、M 系列芯片的 Mac 上装 `flowocr[cpu]`（它带的推理库自带 CoreML），不用加参数：第 1 步识别走 CoreML（GPU），解码走 VideoToolbox 硬解、默认两路分片；第 4 步底板取色走软解（Mac 上硬解反而慢）；第 5 步 `--inpaint` 的修补走 CoreML，编码默认仍是 `libx264`，`--codec hevc_videotoolbox` / `h264_videotoolbox` 可指定硬件编码（它的 `--quality` 是 1–100、越大画质越高，默认 72）。安装要原生 arm64 的 Homebrew 和 `ffmpeg-full`，步骤见[macOS（Apple silicon）安装](https://github.com/caca2331/FlowOCR/blob/v1.3.0/docs/manual/quickstart/install.md#macosapple-silicon安装)；Intel 芯片的 Mac 不在适配范围内。
+  M5 Pro 上（30 分钟测试集，6 段各 5 分钟）第 1 步 `--device cpu` 每段的处理时间是 CoreML 的 1.6–3.4 倍；文字读数和只用 CPU 相比在逐次运行的抖动量级（约 4 万行观测里 59 行有字不同，主轨逐条相同），两者的观测互相复用。第 5 步 `--inpaint`（10 分钟 1080p60，default 档）约 260 秒，`--device cpu` 约 950 秒。
+  代价：CoreML 第一次遇到每种输入尺寸要编译（每种约 4 秒），编译缓存连同 macOS 自己那层约 3 GB（数据目录的 `coreml/`，可随时删）；内存比只用 CPU 多，第 1 步整个进程树峰值约 5–6 GB。`--backend trt` / `cuda`、`--hwaccel cuda`、`--det-precision fp16` 在 Mac 上直接报错。新加 `--backend coreml`（Mac 上和 `auto` 一样）与 `--ort-coreml-static-max`（定死尺寸的模型最多编几个，默认 32）。
+- **使用手册加第三级「精确参考」，新增「让 AI Agent 替你调用」**：完整指南只留概念、选型和常用功能；精确的命令契约（产物命名、`flowocr-export`、完整显示组与回显、文本包指纹、`--viewport`、烧录编码与画质）、字幕稿程序化编辑规则（`fo:` 写法、竖排与字体）、`--regions` 的 JSON 格式、底层开关、环境变量总表和扩展接口挪进 `docs/manual/reference/`，供 Claude Code、Codex 等编码 Agent 按需读，也供查表。新页[让 AI Agent 替你调用 FlowOCR](https://github.com/caca2331/FlowOCR/blob/v1.3.0/docs/manual/guide/use-with-agent.md)讲怎么用 Prompt 让 Agent 代跑、批量翻字幕稿、写 `--regions` 和扩展，附 6 组可抄改的示例。命令和行为都没变。
+- **`--hwaccel` 的默认写成 `auto`**：按平台挑硬解，Windows / Linux 上就是原来的 `cuda`，已有的观测照旧复用，不用重跑。新加的取值 `videotoolbox` 只在 Apple silicon 上用。
+
 ## 1.2.0（2026-12-14）
 
 - **底板拆成三项，默认更不透**：第 4 步的底板改由 `plate_src`（原文：`cover` 盖住 / `keep` 不管 / `erase` 留给第 5 步 `--inpaint` 抹）、`plate_tr`（译文垫不垫底）、`plate_shape`（`rows` 逐行 / `tidy` 修整齐 / `block` 一整块）三项决定，另加 `plate_fill`（底色 `RRGGBB`）和 `plate_opacity`（不透明度 %），见[底板：原文、译文、形状、底色](https://github.com/caca2331/FlowOCR/blob/v1.2.0/docs/manual/guide/editing.md#底板原文译文形状底色)。单独一行在字幕稿里写 `;plate_tr=…`、`;plate_shape=…`。

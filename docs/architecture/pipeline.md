@@ -21,7 +21,7 @@
 | 环节 | 默认做法 |
 | --- | --- |
 | 进程 | 监督者起 1 个 worker（`--workers 1`）：管线进程（默认单路 ffmpeg 解码；`--decode-shards 2` 时另起只解码进程）+ 回抠进程 + 1 个共用 ORT 推理服务（det/rec 同服务）。硬解出错整棵树收尾退回软解 |
-| 解码 | ffmpeg（默认 NVDEC，失败回退软解；`--device cpu` 只切推理，强制软解另给 `--hwaccel=`）按时间桶输出采样帧与 540p 灰度辅助流（采样帧 ⊆ 辅助流），帧身份为真实 pts `t_us`（[帧身份与解码](README.md#帧身份与解码)） |
+| 解码 | ffmpeg（默认硬解 `--hwaccel auto`：NVDEC，Apple silicon 上 VideoToolbox；失败回退软解；`--device cpu` 只切推理，强制软解另给 `--hwaccel=`）按时间桶输出采样帧与 540p 灰度辅助流（采样帧 ⊆ 辅助流），帧身份为真实 pts `t_us`（[帧身份与解码](README.md#帧身份与解码)） |
 | 检测 | 每采样帧全屏 det（`PP-OCRv6_medium_det` 官方 fp32 ONNX，长边 960；GPU CUDA EP 下默认派生 fp16，TRT 与 CPU 走 fp32），`fast_det` 前处理 + `detpost` 后处理，攒批与后处理重叠；`--small-text auto` 在粗检出现漏小字证据时对有证据的切块（1080p 是 2×2）按原分辨率补检并合并（`finedet`） |
 | 框级复用 | `reuse_v2`：按文本类别分门、框宽门、链首跨空档；框内灰度相关过门则沿用文本、不送 rec，到期强制刷新；沿用错的由回补改写 |
 | 按旧框补读 | 链断 ≤ `--reuse-probe`（2）采样点、原位无 det 框、像素相关 ≥ `--reuse-probe-corr`（0.3）且 ≥3 字链时，按旧框重读并写 `probe: true` 行（链的文本还在途时等它定了再决定；读空的不写；不进复用链与回抠，仅作阶段 2 断链续接证据） |

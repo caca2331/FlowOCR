@@ -15,7 +15,8 @@
 WDDM 下看不到单进程显存，所以是整卡读数，桌面和别的程序的波动也在里面，只宜比同一批里的臂。采样进程在 Job 之外起，不算进 CPU 账。
 同一路采样还记**整卡有核在跑的时间**：`gpu_busy_sec` = 平均 `utilization.gpu` × 实际采样跨度（`gpu_sample_span_sec`；2026-10-16 前按每样本 0.25 s 累加，`-lms 250` 实际间隔长约 3%，忙秒偏低约 3%），即"这段时间里有没有核在跑"的比例累加，
 分不出小核和满核、含起动和别的程序（桌面空闲时约 5%）；和 `wall_sec` 相减就是 GPU 空着的秒数（owner 2026-10-12：先看硬件闲没闲）。
-不是 Windows、或 Job 建不起来时照样跑命令，旁注写 `{"error": …}`，退出码照传。
+macOS 上没有 Job Object，改按进程树采样（`dev_tools/macres.py`），字段同名、口径见那里（内存是 `phys_footprint` 的采样峰值，GPU 是 `ioreg` 的整颗读数）。
+别的系统、或 Job 建不起来时照样跑命令，旁注写 `{"error": …}`，退出码照传。
 """
 from __future__ import annotations
 
@@ -131,6 +132,8 @@ def main(argv: list[str]) -> int:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     out, cmd = Path(argv[0]), argv[2:]
+    if sys.platform == "darwin":
+        return _main_mac(out, cmd)
     gpu = _GpuMem()                                       # 先于 Job 起：采样进程不进 Job、不算 CPU
     try:
         account, k32, job = _job() if os.name == "nt" else (None, None, None)
@@ -172,6 +175,36 @@ def main(argv: list[str]) -> int:
             rc = 137
     elif res_err:
         rec["res"] = {"error": res_err}
+    rec.update(wall_sec=round(wall, 2), rc=rc, cmd=cmd)
+    out.write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
+    return rc
+
+
+def _main_mac(out: Path, cmd: list[str]) -> int:
+    """macOS：按进程树采样记账（`macres.MacTree`），旁注字段和 Windows 同名。"""
+    try:
+        import macres
+        stem = out.name[:-len(".cpu.json")] if out.name.endswith(".cpu.json") else out.stem
+        tree = macres.MacTree(out.with_name(stem + ".res.jsonl"))
+    except Exception as exc:                              # 采样起不来照样跑命令
+        tree, err = None, f"进程树采样不可用：{type(exc).__name__}: {exc}"
+    t0 = time.perf_counter()
+    try:
+        rc = subprocess.call(cmd)
+    except OSError as exc:
+        if tree is not None:
+            tree.stop()
+        out.write_text(json.dumps({"error": f"起不来：{exc}", "cmd": cmd}, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"[jobcpu] 起不来：{exc}", file=sys.stderr)
+        return 127
+    wall = time.perf_counter() - t0
+    if tree is None:
+        rec = {"error": err}
+    else:
+        rec, res = tree.stop()
+        rec["res"] = res
+        if res.get("killed") and rc == 0:                 # 被内存闸杀掉的不算跑完
+            rc = 137
     rec.update(wall_sec=round(wall, 2), rc=rc, cmd=cmd)
     out.write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
     return rc

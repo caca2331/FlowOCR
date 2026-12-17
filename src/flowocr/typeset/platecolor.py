@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 import cv2
 import numpy as np
 
+from flowocr import hwdecode, priority
 from flowocr.timeaxis import duration, origin, rebase
 from flowocr.typeset import assfile
 
@@ -51,10 +52,13 @@ CLIP_PAD = 16
 """裁 `\\clip` 链时格子两边各多算这么多 px（`\\blur` 的光晕伸出格子）。"""
 DARK_L = 62
 """底板中位色的 L 超过它就写深色字。"""
-HWACCEL = "cuda"
-"""解码先试 NVDEC：`fps` 在显存里丢帧、缩好再下传，ffmpeg 的 CPU 约省 7 倍（hsr 1080p60 h264 上 30 s：16.0 → 2.2 s）。
-开不了（没有 N 卡、ffmpeg 没带、编码不支持）就整趟软解；试解过了、中途某段解码失败的照常报错（不写半成品）。NVDEC 下传后转成 yuv420p 再出 BGR（和软解同一条转色路径），
-画面尺寸和字幕稿相同时两条路逐字节相同；直接从 nv12 出 BGR 会差约 1 级（hsr 上均值 0.9 / 255）。"""
+HWACCEL = "" if hwdecode.apple_silicon() else hwdecode.platform_default()
+"""解码先试的硬解；空串是只走软解。NVDEC 能用就用：`fps` 在解码面上丢帧、缩好再下传，墙钟和 CPU 都省（hsr 1080p60 h264 上 30 s：ffmpeg CPU 16.0 → 2.2 s）。
+开不了（没有 N 卡、ffmpeg 没带、编码不支持）就整趟软解；试解过了、中途某段解码失败的照常报错（不写半成品）。下传后转成 yuv420p 再出 BGR（和软解同一条转色路径），
+画面尺寸和字幕稿相同时两条路逐字节相同；直接从 nv12 出 BGR 会差约 1 级（hsr 上均值 0.9 / 255）。
+**Apple silicon 上只走软解**（owner 2026-12-15）：VideoToolbox 在 ffmpeg 里单会话只解约 365 帧/秒（1080p60 h264），整趟取色墙钟比软解慢 1.6–4.3 倍
+（5 分钟片段 wuwa-s2 28 → 44 s、yuka-f5 10 → 45 s），省下的 CPU 抵不过；`scale_vt` 还重采样色度，要逐字节同软解得下传后再用 CPU 缩。
+软解的 ffmpeg 吃满多核，降到低于正常的优先级（`flowocr.priority.child_kwargs`）。"""
 PREFETCH = 4
 """解码在后台线程里预读这么多帧：ffmpeg 解码、转色和取样并行（不预读时 NVDEC 那条路两边几乎串行，墙钟约等于两边 CPU 之和）。"""
 STYLE = "P"
@@ -160,6 +164,17 @@ SHOWINFO = re.compile(r"\] n:\s*(\d+) pts:\s*(-?\d+) pts_time:\s*(-?[\d.e+-]+)")
 FFMPEG_ERR = ("[error]", "[fatal]", "[panic]")
 
 
+def decode_cmd(video: str, p: float, q: float, e: float, w: int, h: int, hw: bool) -> list[str]:
+    """`_Decode` 的那条 ffmpeg 命令（守卫直接测它）。`hw`：走 `HWACCEL`，`fps` 在解码面上丢帧、解码面上缩放再下传。"""
+    chain = (f"fps={FPS},{hwdecode.scale_filter(HWACCEL, w, h)},hwdownload,format=nv12,format=yuv420p" if hw
+             else f"fps={FPS},scale={w}:{h}")
+    vf = rebase(origin(video), q) + "," + chain + ",showinfo"
+    return ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-loglevel", "level+info",
+            *(hwdecode.input_args(HWACCEL) if hw else []),
+            "-copyts", "-ss", "%.3f" % p, "-t", "%.3f" % (e - p), "-i", video,
+            "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+
+
 class _Decode:
     """一趟 ffmpeg：从相对秒 `p` 起解到 `e`，按 `FPS` 抽帧、缩放，stdout 出 BGR、stderr 的 showinfo 出每帧的输出时间戳。
     两路各一个后台线程读（stdout 预读 `PREFETCH` 帧）；`next()` 给 (输出的整数 pts，单位 1/`FPS` 秒、0 是相对秒 `q`；帧字节)，读完给 None。
@@ -168,14 +183,10 @@ class _Decode:
     `-fps_mode passthrough`：不然 muxer 那层按恒定帧率补帧（seek 落晚时从 0 补到第一帧），stdout 的帧和 showinfo 的行就对不上了。"""
 
     def __init__(self, video: str, p: float, q: float, e: float, w: int, h: int, hw: bool, quiet: bool):
-        vf = (rebase(origin(video), q) + ","
-              + (f"fps={FPS},scale_cuda={w}:{h},hwdownload,format=nv12,format=yuv420p" if hw else f"fps={FPS},scale={w}:{h}") + ",showinfo")
         self.n = w * h * 3
-        self.proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-loglevel", "level+info",
-                                      *(["-hwaccel", HWACCEL, "-hwaccel_output_format", HWACCEL] if hw else []),
-                                      "-copyts", "-ss", "%.3f" % p, "-t", "%.3f" % (e - p), "-i", video,
-                                      "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.proc = subprocess.Popen(decode_cmd(video, p, q, e, w, h, hw), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     **(priority.child_kwargs() if not hw and hwdecode.apple_silicon() else {}))
+        # Apple silicon 上取色只走软解、吃满多核，只降这个 ffmpeg（本进程照常取样；owner 2026-12-15）；别的平台照旧不降
         self.frames: queue.Queue = queue.Queue(PREFETCH)
         self.pts: queue.Queue = queue.Queue()
         self.threads = [threading.Thread(target=self._out, daemon=True), threading.Thread(target=self._err, args=(quiet,), daemon=True)]
@@ -221,7 +232,7 @@ class _Decode:
 
 def frames(video: str, s: float, e: float, w: int, h: int, hw: bool = False, quiet: bool = False):
     """[s, e) 里按 `FPS` 解码、缩到 `w`×`h`，逐帧给 (时刻, BGR)（后台预读 `PREFETCH` 帧）。
-    `hw`：走 NVDEC（`HWACCEL`）；`quiet`：ffmpeg 的报错不打出来（试解用）。
+    `hw`：走硬解（`HWACCEL`）；`quiet`：ffmpeg 的报错不打出来（试解用）。
 
     时刻是**相对秒**：减过容器的 `format.start_time`（S），和阶段 1 的 `t_us`、阶段 5 烧录、播放器同一把尺。
     `-ss` 给相对秒（ffmpeg 自己加上 S；不带 `-seek_timestamp`，带了按文件里的绝对时间戳算，起点不为 0 的片子整体错 S），
@@ -260,7 +271,9 @@ def frames(video: str, s: float, e: float, w: int, h: int, hw: bool = False, qui
 
 
 def hw_works(video: str, s: float, w: int, h: int) -> bool:
-    """NVDEC 在这个视频上开不开得了：从 s 起试解两帧。"""
+    """硬解（`HWACCEL`）在这个视频上开不开得了：从 s 起试解两帧。`HWACCEL` 是空串（只走软解）时不试。"""
+    if not HWACCEL:
+        return False
     try:
         return sum(1 for _ in frames(video, s, s + 2 / FPS, w, h, hw=True, quiet=True)) > 0
     except (RuntimeError, OSError):
@@ -556,7 +569,7 @@ class Result:
     sampled: int = 0                # 取到色、换成小格的底板行
     cells: int = 0                  # 写出的小格行
     grown: int = 0                  # 取样带加宽过的底板
-    hw: bool = False                # 解码走了 NVDEC
+    hw: bool = False                # 解码走了硬解（`HWACCEL`）
 
 
 def blocks_of(lines: list[str], kinds: list[str | None]) -> list[Block]:
@@ -584,7 +597,7 @@ def apply(lines: list[str], kinds: list[str | None], video: str, w: int, h: int,
           keep: set[str] | frozenset = frozenset()) -> Result:
     """`lines`：阶段 4 生成完的 `[Events]` 行，`kinds` 是逐行的种类（见 `blocks_of`）。返回换过底板和正文的行。
     `window`：只处理和 [s, e) 有交集的源行、只在 [s - 0.3, e + 0.3) 里取样（预览只出一段时用；原型对拍也用它）；
-    不给就处理全部，按底板的时段解码。`hw`：解码走不走 NVDEC，None 是先试解、开得了就走。
+    不给就处理全部，按底板的时段解码。`hw`：解码走不走硬解（`HWACCEL`），None 是先试解、开得了就走。
     `style`：小格用的样式名（调用方避开已占用的名字）；None 是没有样式可派生，小格留在原样式、自带 `\\an7\\bord0\\shad0`。
     `keep`：这些样式的正文不改字色、描边（颜色是人定的）。"""
     blocks = blocks_of(lines, kinds)

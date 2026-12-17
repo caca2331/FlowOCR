@@ -906,11 +906,25 @@ def t_runtime_backend() -> None:
     gpu, _ = run(("onnxruntime-gpu",))
     cpu, _ = run(("onnxruntime",))
     linux, warn = run(("onnxruntime",), "linux")
-    mac, mwarn = run(("onnxruntime",), "darwin")
     check("没装 onnxruntime -> 退出并说选哪个 extra；两个都装 -> 退出并说只留一个；只装一个 -> 照跑",
           "flowocr[nvidia]" in none and "flowocr[cpu]" in none and "只留一个" in both and gpu == cpu == "ok", (none, both, gpu, cpu))
-    check("非 Windows：打一行说明、照跑（不报错）；Linux 说只在 WSL2 上验证过，别的系统说没验证过",
-          linux == mac == "ok" and "WSL2" in warn and "⚠" not in warn and "⚠" in mwarn and "没验证过" not in warn, (linux, warn, mac, mwarn))
+    with mock.patch.object(ffcheck, "_apple_silicon", lambda: True), mock.patch.object(ffcheck.platform, "machine", lambda: "arm64"), \
+         mock.patch.object(ffcheck, "_macho_arch", lambda p: "arm64"):
+        mac, mwarn = run(("onnxruntime",), "darwin")
+    bsd, bwarn = run(("onnxruntime",), "freebsd")
+    check("非 Windows：照跑（不报错）；Linux 说只在 WSL2 上验证过，原生 arm64 的 Apple silicon 不打警告，别的系统说没验证过",
+          linux == mac == bsd == "ok" and "WSL2" in warn and "⚠" not in warn and mwarn == "" and "⚠" in bwarn and "没验证过" not in warn,
+          (linux, warn, mac, mwarn, bsd, bwarn))
+    W = ffcheck.mac_warnings
+    check("macOS 的警告：Intel Mac 说不支持；Apple silicon 上 Rosetta 下的 Python、x86_64 的 ffmpeg 各警告一条；认不出 ffmpeg 架构时不报",
+          len(W(False, "x86_64", "x86_64")) == 1 and "Intel" in W(False, "x86_64", None)[0]
+          and len(W(True, "x86_64", "x86_64")) == 2 and W(True, "arm64", None) == W(True, "arm64", "arm64") == []
+          and "ffmpeg" in W(True, "arm64", "x86_64")[0])
+    import shutil as _sh
+    ff = _sh.which("ffmpeg")
+    check("Mach-O 文件头认架构：本机 ffmpeg 认得出或返回 None，非 Mach-O 文件返回 None",
+          ffcheck._macho_arch(__file__) is None and ffcheck._macho_arch(None) is None
+          and (ff is None or ffcheck._macho_arch(ff) in ("arm64", "x86_64", None)))
     lines = {"ffmpeg version 6.1.1-3ubuntu5 Copyright": True, "ffmpeg version n7.1.2-1-gabc Copyright": True,
              "ffmpeg version 8.0.1-full_build-www.gyan.dev Copyright": False, "ffmpeg version n8.1.3-18-g46d899d7a0": False,
              "ffmpeg version N-121234-g5a1b2c3 Copyright": False, "ffmpeg version 2025-10-01-git-0123abcd": False, "": False}
@@ -963,7 +977,16 @@ def t_models_offline_pack() -> None:
 
 def t_trt_libs() -> None:
     """TensorRT 后端的库（TRT 后端计划第 3 步，`flowocr.trt`）：按算力挑成员、范围读 wheel、sha256 对不上不留文件、
-    `remove` 只删自己那两个子目录、引擎缓存名跟着精度 / profile 变。全离线（造一个小 zip 冒充 wheel）。"""
+    `remove` 只删自己那两个子目录、引擎缓存名跟着精度 / profile 变。全离线（造一个小 zip 冒充 wheel）。
+    没有 TensorRT 的平台（macOS）`MEMBERS` 是空表、成员名按 Windows 算：借 Windows 的表测同一套逻辑。"""
+    from unittest import mock
+
+    from flowocr import trt as T
+    with mock.patch.object(T, "MEMBERS", T.MEMBERS if T.PLATFORM in T.WHEELS else T.MEMBERS_BY["win32"]):
+        _trt_libs()
+
+
+def _trt_libs() -> None:
     print("TensorRT 库")
     import hashlib
     import io

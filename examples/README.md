@@ -11,7 +11,7 @@
 
 ## 开发者扩展模板（可复制修改）
 
-用法和入口协议见[自定义扩展](../docs/manual/guide/extensions.md)与各文件头部注释：
+用法和入口协议见[自定义扩展开发契约](../docs/manual/reference/extensions.md)与各文件头部注释：
 
 | 文件 | 扩展类型 | 说明 |
 | --- | --- | --- |

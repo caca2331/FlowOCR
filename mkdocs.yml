@@ -74,6 +74,7 @@ nav:
       - 第一次跑通: manual/quickstart/first-run.md
       - 三种常见用法: manual/quickstart/workflows.md
   - 完整指南:
+      - 用 AI Agent 调用 FlowOCR: manual/guide/use-with-agent.md
       - 输出格式与预设: manual/guide/outputs.md
       - 字幕稿编辑与特效排版: manual/guide/editing.md
       - 原文匹配: manual/guide/matching.md
@@ -81,6 +82,12 @@ nav:
       - 调优、加速与离线部署: manual/guide/tuning.md
       - 自定义扩展: manual/guide/extensions.md
       - 常见问题与排错: manual/guide/faq.md
+  - 精确参考（Agent）:
+      - Agent 操作入口: manual/reference/README.md
+      - CLI 协议、匹配与烧录规格: manual/reference/cli-and-matching.md
+      - 字幕稿程序化编辑与排版契约: manual/reference/script-ass-editing.md
+      - 局部识别、加速与环境参考: manual/reference/tuning-and-env.md
+      - 自定义扩展开发契约: manual/reference/extensions.md
   - 图文示例:
       - 示例导览: manual/examples/README.md
       - RPG 实况全流程: manual/examples/rpg-walkthrough.md

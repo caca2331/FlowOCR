@@ -15,7 +15,7 @@
 | --- | --- |
 | `pyrun.py` / `pyenv.sh` | 统一挑选本 checkout 或主 checkout 的 `.venv` 解释器并固定 `PYTHONPATH=$CODE/src`（`--which` 打印选用结果） |
 | `archive.py` | 解析开发素材根路径（`FLOWOCR_ARCHIVE` 或 `data/archive-root.txt`） |
-| `jobcpu.py` / `resmon.py` | Windows Job 整棵进程树 CPU 秒、提交内存峰值与 0.25 s 级按进程内存/显存画像（含 `gpu_bound_mb`） |
+| `jobcpu.py` / `resmon.py` / `macres.py` | 整棵进程树 CPU 秒、内存峰值与 0.25 s 级按进程内存/显存画像（含 `gpu_bound_mb`）：Windows 用 Job Object；macOS 用 `macres.py` 按进程树采样，字段同名，内存是 `phys_footprint` 的采样峰值、GPU 是 `ioreg` 的整颗读数 |
 | `residue_scan.py` | 探索前后快照与 diff，查项目目录外残留 |
 | `ocr_progress.py` | 从 `obs.jsonl` 尾部 `t_us` 与 mtime 读长任务进度（不读块缓冲日志） |
 

@@ -11,7 +11,7 @@ audit-4 C6（`--srt-only` 绕过了输出过滤）在结构上不可能再发生
 建轨（阶段 2）只写 tracks.json，不写 SRT（owner 2026-12-04）：SRT 文件都从这里出；程序里要主轨的 cue 用 `tracksio.main_cues`，不必落文件。
 
 叠加字幕（把字压回原位）分两步：阶段 3 的字幕稿在 `flowocr.output.script`，阶段 4 的特效在 `flowocr.typeset`，
-入口是 `render` 的预设（`script`，以及两步连跑的 `default` / `default_all` / `dev`；script-fx 计划）。
+入口是 `render` 的预设（`script`，以及两步连跑的 `default_main` / `default_all` / `dev`，和一次出齐三份的 `default`；script-fx 计划）。
 """
 from __future__ import annotations
 

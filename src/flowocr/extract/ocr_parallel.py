@@ -91,6 +91,20 @@ CHILD_ARGS = ["--workers", "1", "--decode-shards", "0"]
 原样传下去就会每个子进程再开 N 路，`--workers 3` 成了 6~9 个解码上下文（2026-09-24 审计）。所以由父进程显式关掉；它们在 SCHEDULING 里，不改复用判据。"""
 
 
+def add_counts(parts: list[dict]) -> dict:
+    """几份 `{键: 次数}` 逐键相加，按次数从多到少排（`_meta.ort.<模型>.shape_calls`：主连接 + 旁路连接、各段）。"""
+    out: dict = {}
+    for d in parts:
+        for k, v in (d or {}).items():
+            out[k] = out.get(k, 0) + v
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+
+def coreml_total(c: dict) -> int:
+    """CoreML 计数（`_meta.ort.<模型>.coreml`，服务端累计）的总量：几份里挑最新的那份用。"""
+    return sum(c.get(k, 0) for k in ("static", "rejected", "dyn_calls", "cpu_calls"))
+
+
 def merge_metas(metas: list[dict], base: dict, *, wall: float, cuts_sec: list[float],
                 gap_has_frames=None) -> dict:
     """各段的 `_meta` → 整体的 `_meta`。`base` 是父进程按同一组参数建的那份（video / config / 模型…）。
@@ -160,10 +174,18 @@ def merge_metas(metas: list[dict], base: dict, *, wall: float, cuts_sec: list[fl
             for k in ("trt_oop", "trt_err"):
                 if st.get(k):
                     srv[k] = max(srv.get(k, 0), st[k])
+            if st.get("coreml"):                  # CoreML 的计数同理是服务端累计的：同一个服务取最新（计数最大）的那份
+                if coreml_total(st["coreml"]) >= coreml_total(srv.get("coreml") or {}):
+                    srv["coreml"] = st["coreml"]
+            if st.get("shape_calls"):             # 每个形状的调用次数是客户端自己数的：各段相加
+                got["shape_calls"] = add_counts([got.get("shape_calls"), st["shape_calls"]])
             if st.get("trt_err_first") and "trt_err_first" not in got:
                 got["trt_err_first"] = st["trt_err_first"]
     for (tag, _), srv in per_srv.items():
         for k, v in srv.items():
+            if k == "coreml":                     # 几个服务（不共享时）各列一份，不相加
+                trt_ort[tag]["coreml"] = v if "coreml" not in trt_ort[tag] else {"mixed": [*trt_ort[tag]["coreml"].get("mixed", [trt_ort[tag]["coreml"]]), v]}
+                continue
             trt_ort[tag][k] = trt_ort[tag].get(k, 0) + v
     if any(trt_ort.values()):
         m["ort"] = {**(m.get("ort") or {}), **{t: v for t, v in trt_ort.items() if v}}

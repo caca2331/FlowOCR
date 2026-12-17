@@ -1,7 +1,7 @@
 # 采纳规则与当前默认值
 
 这一页只放两样高频内容：**改动凭什么进默认**（全仓唯一正本），以及**现行关键默认值的按阶段速查**。
-完整的逐条决策日志（1.1–1.97）、量过没采纳的实验（§3）、历史待定项（§4）与全局教训（§5）按需查 [默认值决策日志](defaults-log.md)（代码、测试、运行时输出与历史记录里的 `defaults §1.x` / `defaults.md 1.x` / `§n` 都指日志中的同号节）。
+完整的逐条决策日志（1.1–1.107）、量过没采纳的实验（§3）、历史待定项（§4）与全局教训（§5）按需查 [默认值决策日志](defaults-log.md)（代码、测试、运行时输出与历史记录里的 `defaults §1.x` / `defaults.md 1.x` / `§n` 都指日志中的同号节）。
 
 ## 采纳规则：改动凭什么进默认
 
@@ -23,6 +23,7 @@
    - 须写清"更合理"在哪和代价是什么，第 2 条证据照旧要有——放宽的只是"必须有提升"。
 5. **默认值全局统一，不按素材分叉**：
    - 按设备（GPU / CPU）或运行结构（是否共用服务，owner 2026-10-05）定的不改读数的调度差异不算分叉（[1.17](defaults-log.md#117-rec-池同时两个在途--rec-inflight-22026-09-23decode-buffer)、[1.27](defaults-log.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)、[1.42](defaults-log.md#142-宽识别批封顶多组只起一个-ort-服务2026-10-05resource-计划)）。
+   - 按平台挑加速路径也不算分叉，哪怕改读数（owner 2026-12-14）：Apple silicon 上默认走 VideoToolbox 与 CoreML、NVIDIA 机器上走 NVDEC 与 CUDA / TensorRT，同一段素材在两边的产物不逐字一致——和有卡、没卡的机器本来就不一样是同一类。前提是每条路径各自过正确性门（第 2 条），产物靠复用判据区分（`hwaccel` 记解析后的平台值；推理后端按 owner 定的噪声级互相复用，见 [obs 复用判据](README.md#obs-复用判据)）。
    - 按游戏特化走按游戏补丁（owner 2026-09-11）；不为单个病例加特判；决定式是第一道，视觉大模型只可选地裁建轨挑出的难例。
 6. **写下来**：
    - 翻了的默认在 [defaults-log.md](defaults-log.md) 记一节（依据、验证规模、代价、回退）并同步本页速查表；量过没采纳的记进 [§3 未采纳实验](defaults-log.md#3-量过之后没有采纳的)；报 A/B 只写臂名（[A/B 的规矩](../dev-guide/verification.md#ab-的规矩)）。
@@ -38,15 +39,15 @@
 | 旋钮 / 行为 | 现行默认 | 一句话依据 | 日志 |
 | --- | --- | --- | --- |
 | 帧身份与取帧 | pts `t_us` + 时间桶（`δ = 1000.5 µs`） | 不依赖平均帧率，VFR / 缺口录像不撞号 | [1.79](defaults-log.md#179-帧身份是帧自己的时间戳按时间桶取帧2026-11-23-owner-定帧身份计划) |
-| 解码器与硬解 | ffmpeg + `--hwaccel cuda`（失败回退软解） | 唯一解码器，av1 提速 3.4×；硬解主要省 CPU | [1.2](defaults-log.md#12-解码器是-ffmpeg2026-09-10-改原-cv2owner-决定全局统一)、[1.8](defaults-log.md#18---hwaccel-cuda2026-09-20owner-定理由是-cpu不是墙钟) |
-| 解码分片 `--decode-shards` | 单组 `1`（关）；多组共用广播解码时没给就按 2 路（`run_groups.GROUP_DECODE_SHARDS`） | 资源换墙钟：quick 墙钟 +3.3%，整树 CPU −22.9%、提交内存每段约 −2.2 GB | [1.18](defaults-log.md#118-解码分片--decode-shards默认关2026-09-24-默认开-2-路2026-12-10-owner-改回默认关) |
+| 解码器与硬解 | ffmpeg + `--hwaccel auto`（按平台解析：Apple silicon 上 `videotoolbox`，其余 `cuda`；config 记解析后的值；失败回退软解） | 唯一解码器，av1 提速 3.4×；硬解主要省 CPU | [1.2](defaults-log.md#12-解码器是-ffmpeg2026-09-10-改原-cv2owner-决定全局统一)、[1.8](defaults-log.md#18---hwaccel-cuda2026-09-20owner-定理由是-cpu不是墙钟) |
+| 解码分片 `--decode-shards` | 单组 `1`（关）；多组共用广播解码时没给就按 2 路（`run_groups.GROUP_DECODE_SHARDS`）；Apple silicon 上推理走 GPU 时 2 路 | 资源换墙钟：quick 墙钟 +3.3%，整树 CPU −22.9%、提交内存每段约 −2.2 GB；Mac 上 VideoToolbox 单会话卡 vp9 的墙钟，两路 −28% ~ −35% | [1.18](defaults-log.md#118-解码分片--decode-shards默认关2026-09-24-默认开-2-路2026-12-10-owner-改回默认关)、[1.104](defaults-log.md#1104-apple-silicon-上默认两路分片硬解--decode-shards-没给就取-22026-12-16owner-定mac-accel-计划) |
 | 精度档位 `--quality` | `default`（开发/基线用 `high`） | `default` 降辅助流帧率换速度；`high` 保留满精度 | [1.37](defaults-log.md#137-精度档位---quality-highdefaultfast2026-10-05-owner-定overlay-quality-lang-计划) |
 | 小字补检 `--small-text` | `auto` | 粗检有漏小字证据时原分辨率切块补检 | [1.89](defaults-log.md#189-小字补检---small-text-auto缩图检测漏掉的小字按证据用原分辨率切块补检2026-12-07owner-定翻默认的规则) |
 | 框级复用与在线回抠 | `--reuse-v2` + `--refine-fused` + `--reuse-cache-mb 32` | 省 ~32% rec 调用；回抠随主解码在线量证据，不重开视频 | [1.3](defaults-log.md#13---reuse-v2----refine-fused2026-09-17-owner-决定没走五部头对头)、[1.56](defaults-log.md#156-回补缓存---reuse-cache-mb-322026-10-11rec-reads-计划) |
 | 按旧框补读 `--reuse-probe` | `2`（相关 ≥ 0.3，≥3 字链） | 给阶段 2 断链续接提供"字还在"的证据 | [1.92](defaults-log.md#192-断链续接与按旧框补读2026-12-07owner-定方向和验收判据) |
-| 推理后端 `--backend` | `auto`（装 TRT 走 TRT fp32，否则 CUDA EP；GPU CUDA EP 下 `--det-precision` 默认 fp16，CPU 一律 fp32） | TRT 显著降 rec 核时间与墙钟；CUDA EP det fp16 提速且噪声级等价 | [1.58](defaults-log.md#158-det-的半精度--det-precision-默认-fp162026-10-16-owner-定rec-workload-计划)、[1.60](defaults-log.md#160-tensorrt-后端--backend-auto--trt-precision-fp32rec-池-1-个det-profile-上限批-42026-10-16-owner-定trt-后端计划) |
+| 推理后端 `--backend` | `auto`（装 TRT 走 TRT fp32，否则 CUDA EP；GPU CUDA EP 下 `--det-precision` 默认 fp16，CPU 一律 fp32）。Apple silicon 上默认走 CoreML（GPU），det fp32，每个形状一个定死的 session、`--ort-coreml-static-max 32`（暂定）、rec 批维梯子 `4,16`（[1.103](defaults-log.md#1103-apple-silicon-上-rec-批维梯子默认-416--ort-batch-ladder-没给就取2026-12-16暂按建议执行mac-accel-计划)），见[CoreML 后端](README.md#coreml-后端apple-silicon) | TRT 显著降 rec 核时间与墙钟；CUDA EP det fp16 提速且噪声级等价；CoreML 定死形状比动态快约 5 倍 | [1.58](defaults-log.md#158-det-的半精度--det-precision-默认-fp162026-10-16-owner-定rec-workload-计划)、[1.60](defaults-log.md#160-tensorrt-后端--backend-auto--trt-precision-fp32rec-池-1-个det-profile-上限批-42026-10-16-owner-定trt-后端计划) |
 | CPU 推理的进程优先级 | 走 CPU 推理时整棵进程树降到低于正常；GPU 路径不降 | 只在 CPU 被争用时让路；没有 GPU 上的活等它 | [1.101](defaults-log.md#1101-吃满-cpu又没有-gpu-的活在等的步骤降到低于正常的优先级2026-12-13owner-定范围暂按建议执行) |
-| 推理显存与调度 | `--ort-share-mem` + `--ort-arena-extend same` + `--ort-cublas-ws :4096:1` + `--ort-spin off` | 控制显存在 6.5 GB 预算内，消除无谓自旋 | [1.13](defaults-log.md#113---ort-share-mem2026-09-23-夜owner自由探索分批提交decode-buffer)、[1.27](defaults-log.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)、[1.41](defaults-log.md#141-ort-显存arena-按需扩---ort-arena-extend-samecublas-工作区---ort-cublas-ws-409612026-10-05resource-计划) |
+| 推理显存与调度 | `--ort-share-mem` + `--ort-arena-extend same` + `--ort-cublas-ws :4096:1` + `--ort-spin off`；`--ort-warm` 开，Apple silicon 上关（[1.102](defaults-log.md#1102-apple-silicon-上默认不预热--ort-warm-没给就关2026-12-15暂按建议执行mac-accel-计划)，CoreML 建 session 持 GIL、预热和推理抢） | 控制显存在 6.5 GB 预算内，消除无谓自旋 | [1.13](defaults-log.md#113---ort-share-mem2026-09-23-夜owner自由探索分批提交decode-buffer)、[1.27](defaults-log.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)、[1.41](defaults-log.md#141-ort-显存arena-按需扩---ort-arena-extend-samecublas-工作区---ort-cublas-ws-409612026-10-05resource-计划) |
 | 异步 rec 与并发 | `--rec-window 4 --rec-async --rec-inflight auto`（单组 GPU 2、CPU 或多组/`--workers` 共用服务时自动 1）；多组共用一服务 | 读数回来即结算，GPU 上双在途吃吞吐、CPU 与多组共用时避免互挤 | [1.15](defaults-log.md#115-异步-rec--rec-window-4---rec-async---rec-knee-12026-09-23-夜decode-buffer)、[1.17](defaults-log.md#117-rec-池同时两个在途--rec-inflight-22026-09-23decode-buffer)、[1.42](defaults-log.md#142-宽识别批封顶多组只起一个-ort-服务2026-10-05resource-计划) |
 
 ### 阶段 2：建轨、聚类与匹配（`build_tracks` / `match`）
@@ -67,12 +68,13 @@
 
 | 旋钮 / 行为 | 现行默认 | 一句话依据 | 日志 |
 | --- | --- | --- | --- |
+| 不给预设时出什么 | `default`：主轨叠加 `<stem>.ass`（+ 字幕稿）、全部轨叠加 `<stem>-all.ass`（+ 字幕稿）、主轨 SRT `<stem>.srt`；文件名只看取了什么（stem 是 `<tag>[-<lang>]`）；`--burn` 只烧主轨那份，出 `x.burn.mp4`；打字机的半截门按条目性质、所有预设一样；naninovel 推荐 `default` + `lang=cn` | 用户不用先知道有哪些预设，主轨外的字也出；同名即同一批条目 | [1.107](defaults-log.md#1107-不给预设时一次出齐主轨全部轨与-srt文件名只看内容2026-12-16owner-定) |
 | 译文分行、摆行与字号 | 照剧本换行 + 文本框画像折行/摆行/定字号；条目证据优先于区域画像；英文按英文版 `latin_em` | 还原目标语言版真实排版，不按原文框数硬切词 | [1.75](defaults-log.md#175-叠加的正文译文照剧本换行按匹配器量的文本框画像折行摆行定字号2026-11-09-owner-定方向)、[1.76](defaults-log.md#176-英文译文按这款游戏英文版的字宽定字号折行2026-11-10owner-交给维护者按已有决策思路推)、[1.91](defaults-log.md#191-叠加排版条目自己的证据和区域画像矛盾时按条目算2026-12-07owner-定) |
 | 竖排与拉丁字体 | 竖排自动识别、按列聚排；横排拉丁默认随包 `Barlow Condensed` | 支持竖排原文，窄体避免英文冲出原列宽 | [1.80](defaults-log.md#180-竖排文字竖条框两种读法都读列按列聚和排静态-ui-要同一句一直在2026-11-23owner-要的功能)、[1.87](defaults-log.md#187-竖排列排成横排时的拉丁字体随包的-barlow-condensed2026-12-05) |
 | 倾斜的字 | 默认开：事件带检测四点框的 `rbox`，整块按它的角度（长边平方加权）转；首尾高差（最长那行的长边 × tan 角度，取绝对值）不到 max(6 px, 0.2 × 行高) 的当 0；行框摆正、底板跟着转并每边多扩 2 px，打字机行用 `\fscx` 随字变长；阶段 5 抹"转过的矩形 ∩ 外接正框"的多边形；竖排列整组转；《魔裁》辩论屏照剧本角；正文 / extra 不转 | 检测器原生给角度；假倾斜（大号首字、大写和下伸字母把框带斜）的首尾高差只占行高一小部分、和行长无关，真倾斜随行长涨；转过的底板多扩 2 px 后漏字和外接正框一样；多边形擦除在绝区零 s3 上抹的面积是外接正框的 0.66 | [1.99](defaults-log.md#199-倾斜的字按检测框的角度转默认对所有素材开2026-12-13owner-定方向阈值暂按建议执行)、[1.100](defaults-log.md#1100-倾斜的门槛按行高定转过的底板多扩随字变长阶段-5-按多边形抹2026-12-13owner-定数值暂按建议执行) |
 | 底板、边距、打字机与取色 | 底板近黑、不透明度 94%，盖原文和译文、逐行；`plate_src=erase` 时只记擦除范围、译文不垫底（开时 30%）；边距 `2 px + 0.05×字号`；主轨外过半截才判打字机；`plate_color` 默认关 | 94% 透出的原文不碍读；抹过原文后底下没有要遮的字；边距随字号缩放；取色开销高且默认近黑底已够用 | [1.61](defaults-log.md#161-叠加底板取画面背景色plate_color默认关2026-10-22-定默认开2026-10-31-owner-改回默认关)、[1.97](defaults-log.md#197-底板拆成原文--译文--形状默认不透明度-94抹原文后译文底板默认关2026-12-12owner-定)、[1.77](defaults-log.md#177-底板边距按字号2-px--005-个字宽2026-11-10-owner-定)、[1.86](defaults-log.md#186-主轨外的字要读到过半截才判打字机2026-12-05owner-定范围和方向) |
 | 阶段 5 的进程优先级 | 整步不碰 GPU 时整步降到低于正常；用到 GPU 时只降搜质量值的纯 CPU 子进程 | 吃满 CPU 的让路，喂 GPU 的那一路不让 | [1.101](defaults-log.md#1101-吃满-cpu又没有-gpu-的活在等的步骤降到低于正常的优先级2026-12-13owner-定范围暂按建议执行) |
-| 阶段 5 烧录与修补 | 默认底板烧录；`--inpaint` 用 LaMa 整块窄底板（速度档 / `hq` 档）；编码自动顺序 `H.265 硬件 → H.264 硬件 → libx264`（硬件 CQ 26 / libx264 CRF 14，≥30 min 按 VMAF 95 搜） | 换模型与只抹字形均未胜过整块窄底板 + LaMa | [1.70](defaults-log.md#170-阶段-5-的默认烧录路线编码质量修补两档2026-10-31)、[3.2](defaults-log.md#32-阶段-5-的修补换模型换抹的范围2026-12-05不采纳) |
+| 阶段 5 烧录与修补 | 默认底板烧录；`--inpaint` 用 LaMa 整块窄底板（速度档 / `hq` 档）；编码自动顺序 `H.265 硬件 → H.264 硬件 → libx264`（NVENC CQ 26 / libx264 CRF 14，≥30 min 按 VMAF 95 搜）。Apple silicon 上 `auto` 落到 libx264，VideoToolbox 只能指定（`-q:v` 72，越大画质越高）；修补走 CoreML | 换模型与只抹字形均未胜过整块窄底板 + LaMa；VideoToolbox 同画质文件比 libx264 大、CoreML 修补和 CPU EP 在两把尺上读数相同 | [1.70](defaults-log.md#170-阶段-5-的默认烧录路线编码质量修补两档2026-10-31)、[3.2](defaults-log.md#32-阶段-5-的修补换模型换抹的范围2026-12-05不采纳)、[1.105](defaults-log.md#1105-apple-silicon-上阶段-5-默认仍用-libx264videotoolbox-编码只能指定-qv-默认-722026-12-16owner-定mac-accel-计划)、[1.106](defaults-log.md#1106-apple-silicon-上阶段-5-的修补走-coreml2026-12-16暂按建议执行mac-accel-计划) |
 
 ---
 

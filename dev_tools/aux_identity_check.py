@@ -6,7 +6,7 @@
 量法：合成视频每帧一块均匀灰度（灰度 = 20 + 帧序号 × 3），10 fps、60 帧、删掉一段帧且保留原 pts（缺口），像素直接说出"这是第几帧"，
 帧序号 × 100 ms 就是它的 t_us。走生产路径 `framesource.make_source`（带辅助流），辅助流推进一个只记录的假帧环。
 
-    python dev_tools/pyrun.py dev_tools/aux_identity_check.py [--hwaccel cuda]
+    python dev_tools/pyrun.py dev_tools/aux_identity_check.py [--hwaccel auto|cuda|videotoolbox]
 
 判据：①每个采样帧的画面 == 它的 t_us；②环里每个键的画面 == 那个 t_us；③所以同一个键必同画面；
 ④环里的键 / 采样帧正好是 Python 按时间桶（`framegrid`）在源文件的 pts 上模拟出的那一批（缺口里的源里没有）。
@@ -27,12 +27,13 @@ sys.path.insert(0, str(CODE / "dev_tools"))
 sys.path.insert(0, str(CODE / "src"))   # 正式包（没装 flowocr 的 venv 里也能跑）
 from flowocr.extract import framesource  # noqa: E402
 from flowocr.extract.framegrid import AuxClock, Axis, Clock, SampleClock, Window  # noqa: E402
-from flowocr import paths  # noqa: E402
+from flowocr import hwdecode, paths  # noqa: E402
 os.chdir(paths.data_root())
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--hwaccel", default="", help="给 cuda 就连硬解一起验（要 GPU）")
+ap.add_argument("--hwaccel", default="", help="给了就连硬解一起验：auto（按平台）/ cuda（要 N 卡）/ videotoolbox（Apple silicon）；默认空 = 只验软解")
 a = ap.parse_args()
+a.hwaccel = hwdecode.resolve(a.hwaccel)
 
 FPS, N = 10.0, 60
 Y0, DY = 20, 3                     # 亮度 = 20 + 帧号 × 3：避开 YUV 有限范围 16 以下那段（会被压成 0、分不出帧）

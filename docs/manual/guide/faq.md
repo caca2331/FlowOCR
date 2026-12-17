@@ -40,6 +40,28 @@ TensorRT 没用上（常见原因：没装 TensorRT、升级 FlowOCR 后配对�
 
 ---
 
+## Apple silicon（Mac）
+
+### 报 `--backend trt：TensorRT 只支持 NVIDIA 显卡` 或 `--hwaccel cuda 在 Apple silicon 上用不了`
+命令是照 Windows 上的写法抄来的。Mac 上 GPU 只有 CoreML、硬解只有 VideoToolbox，不写这两个参数就是它们（`--backend auto`、`--hwaccel auto`）；`--det-precision fp16`、`--device gpu:1` 同理会报错。要全走 CPU 就 `--device cpu --hwaccel=`。
+
+### 第一次跑特别慢，之后正常
+CoreML 在给每种输入尺寸编译模型（每种约 4 秒），编好存进缓存，下一次直接用。升级 FlowOCR 或 macOS 之后的第一次跑也会重编。缓存在哪、占多大、能不能删，见[精确参考·Apple silicon（CoreML）底层细节](../reference/tuning-and-env.md#apple-siliconcoreml底层细节与校验)。
+
+### 磁盘被 `coreml` 目录或 `com.apple.e5rt.e5bundlecache` 占了几个 GB
+前者是 FlowOCR 的 CoreML 编译缓存（数据目录下），后者是 macOS 自己另存的一层（`~/Library/Caches/<进程名>/` 下，进程名通常是 `python`）。两处都可以直接删，代价是下一次跑要重新编译。
+
+### 打印 `--device auto 退回 CPU：…没有 CoreMLExecutionProvider`，或开头那行 `[后端]` 不是 `coreml`
+装的推理库不带 CoreML，或 Python 不是 arm64 的。按[macOS（Apple silicon）安装](../quickstart/install.md#macosapple-silicon安装)核一遍：终端里 `uname -m` 要是 `arm64`、装的是 `flowocr[cpu]`。
+
+### 解码打印试解没过、改用软解
+VideoToolbox 解不了的视频（比如 10 bit 的）会自动退回 CPU 软解，结果照常可用，只是 CPU 占得多。如果所有视频都这样，多半是 ffmpeg 不对：要 `/opt/homebrew` 下的 `ffmpeg-full`（带 `scale_vt` 滤镜、arm64），见[安装步骤](../quickstart/install.md#1-安装-homebrewuv-和-ffmpeg)。
+
+### 第 5 步在 Mac 上用的哪个编码器，能不能用硬件编码
+默认 `libx264`（CPU）。Mac 的硬件编码器同画质下文件明显更大，所以不进自动选择；想让烧录时 CPU 空闲一些，用 `--codec hevc_videotoolbox` 指定，画质参数的方向见[精确参考·烧录精确规格](../reference/cli-and-matching.md#烧录精确规格flowocr-burn)。
+
+---
+
 ## 提取、建轨与旧版观测文件
 
 ### 第 2 步退出：`帧身份是旧的帧号，重跑阶段 1`
@@ -52,7 +74,7 @@ TensorRT 没用上（常见原因：没装 TensorRT、升级 FlowOCR 后配对�
 观测文件太旧，或第 1 步关掉了回抠。此时字幕起止时刻停留在采样点（默认 0.5 秒一格），需要帧级精度请用默认设置重跑第 1 步。
 
 ### 第 2 步输出里没有 `←主轨`（提示没有主轨）
-不代表没读到字，通常是因为字幕位于画面上半部分，而主轨默认只从画面中下部挑。改用 `--preset default_all`，或用 `flowocr-export` 导出后查看 `v-offmain-speech.srt` 和逐区域 SRT（见[没有主轨怎么办](outputs.md#提示没有主轨怎么办)）。
+不代表没读到字，通常是因为字幕位于画面上半部分，而主轨默认只从画面中下部挑。第 3 步不给 `--preset` 时会只出全部区域的 `v-all.ass` / `v-all.script.ass`（没有主轨 SRT），或用 `flowocr-export` 导出后查看 `v-offmain-speech.srt` 和逐区域 SRT（见[没有主轨怎么办](outputs.md#提示没有主轨怎么办)）。
 
 ---
 
@@ -79,8 +101,8 @@ TensorRT 没用上（常见原因：没装 TensorRT、升级 FlowOCR 后配对�
 
 ## 字幕稿、特效排版与烧录
 
-### 第 3 步报错：`… 已经在（可能是改过的字幕稿），不覆盖`
-为了防止不小心冲掉你在 Aegisub 里改过的字幕稿，第 3 步默认不覆盖已有 `.script.ass`。确认要重出请加 `--force`（改过的稿先另存），或用 `--outdir` 写到别的目录。
+### 第 3 步报错：`字幕稿已经在（可能是改过的），不覆盖`
+为了防止不小心冲掉你在 Aegisub 里改过的字幕稿，第 3 步默认不覆盖已有 `.script.ass`，一个文件都不写（默认预设的两份稿任一已在就整个拒绝）。改过的稿要出成品，照报错里列的命令对它直接跑第 4、5 步（`flowocr-typeset <稿>`、`flowocr-burn <x.ass>`）；确认要从产物重出请加 `--force`（会冲掉稿里的改动，改过的稿先另存），或用 `--outdir` 写到别的目录。
 
 ### 第 5 步报找不到源视频
 源视频移动或改名了，在命令里补上 `--video <新视频路径>` 即可。
@@ -88,7 +110,7 @@ TensorRT 没用上（常见原因：没装 TensorRT、升级 FlowOCR 后配对�
 ### 第 5 步 `--inpaint` 报 `invalid choice`
 `--inpaint` 写到了 ASS 路径前面。正确写法是把 `--inpaint` 放在 ASS 后面：
 ```powershell
-flowocr-burn out\v\v-cn-main.ass --inpaint
+flowocr-burn out\v\v-cn.ass --inpaint
 ```
 
 ### 第 5 步 `--inpaint` 报底板取过色，或找不到打了标的底板

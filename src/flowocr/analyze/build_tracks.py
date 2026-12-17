@@ -3274,7 +3274,7 @@ def clear_stale_products(outdir: Path, tag: str) -> int:
 
 
 def ui_drop_report(doc: dict) -> list[tuple[str, list[str], int, int]]:
-    """剔 UI 的导出（SRT、匹配器、`default` 叠加）在每条区域轨 / 主轨上剔掉了什么：`(轨 id, 判为 UI 的行, 剔掉的行数, 整条剔空的 cue 数)`。
+    """剔 UI 的导出（SRT、匹配器、`default_main` 叠加）在每条区域轨 / 主轨上剔掉了什么：`(轨 id, 判为 UI 的行, 剔掉的行数, 整条剔空的 cue 数)`。
     **删了什么要打出来**：加常驻 UI 剔除的那一版一行日志都不打，于是 105 个剔空的区域 SRT 在磁盘上躺了一整夜没人看见
     （methodology-audit-2 报告）。只数常驻 UI / 框位 UI / 注音的剔除，cue 里藏起的半截行和杂行（`hide`）两边都不算。"""
     out = []
@@ -3942,7 +3942,7 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--main-band-h", type=float, nargs=2, default=[0.7, 1.4],
                     help="主带判据：一条 run 和主带的字高比区间")
     ap.add_argument("--ruby-mark", action=argparse.BooleanOptionalAction, default=True,
-                    help="按几何标振り仮名（紧贴含汉字正文上方、字高约一半、全假名），事件打 ruby 标；SRT、匹配器、default 叠加不给，全部文字的叠加照画（默认开）")
+                    help="按几何标振り仮名（紧贴含汉字正文上方、字高约一半、全假名），事件打 ruby 标；SRT、匹配器、主轨叠加（default_main）不给，全部文字的叠加照画（默认开）")
     ap.add_argument("--seg-skip-footprint", action=argparse.BooleanOptionalAction, default=True,
                     help="切 cue 之前把框位门标了的常驻 UI run 拿出来（默认开）：区域轨里它们单独成 cue，主轨里直接不要。"
                          "不拿的话只含水印的空段会并进下一条 cue、把 cue 起点提前")
@@ -4330,7 +4330,7 @@ def main() -> int:
     ruby = ruby_runs(runs) if args.ruby_mark else set()
     if ruby:
         print(f"振り仮名：{len(ruby)} / {len(runs)} 条 run（紧贴含汉字正文上方、字高 {RUBY_H[0]}–{RUBY_H[1]} 倍、全假名）")
-    # 剔 UI 的导出（SRT、匹配器、`default` 叠加）不给框位 UI 和注音，靠事件上的标（`tracksio.cue_lines`），和开关无关；
+    # 剔 UI 的导出（SRT、匹配器、`default_main` 叠加）不给框位 UI 和注音，靠事件上的标（`tracksio.cue_lines`），和开关无关；
     # `seg_apart` 是切 cue 之前和正文分开切的，框位 UI 那一半跟着 --seg-skip-footprint 走
     seg_apart = (ui_fp if args.seg_skip_footprint else set()) | ruby
 
@@ -4373,7 +4373,7 @@ def main() -> int:
     main_track = ""
     if main:
         # **主轨总是另建一条聚合轨（`kind=main`），不动逐区域轨**：用途 1 要的是分开的块（名牌 / 正文 / 称号是屏幕上三个位置），
-        # 主轨只是给匹配器、主轨 SRT、`default` 叠加用的那一份投影。
+        # 主轨只是给匹配器、主轨 SRT、`default_main` 叠加用的那一份投影。
         # **框位门标了的常驻 UI、振り仮名在切分之前拿掉**（`--seg-skip-footprint`，默认开）：投影时反正要剔，
         # 留着切分的话，只含水印的空段会并进下一条 cue、把 cue 起点提前（wuwa-s2 8 条、最多早 3.7 s）。
         # 标是全局按框位 / 几何定的，切分前已知。主轨不给它们单独成 cue（主轨的叠加本来就不画 UI）；拿掉的分组时进 `ui`，不进 `near_main`

@@ -1,6 +1,6 @@
 # 开发指南
 
-怎么搭环境、跑管线、做日常验证、在 worktree 里并行开发以及遵守长任务纪律。
+怎么搭环境、跑管线、做日常验证、让使用手册跟上改动、在 worktree 里并行开发以及遵守长任务纪律。
 
 | 主题 | 文档 |
 | --- | --- |
@@ -23,7 +23,7 @@
 - **`PATH` 上的 `ffmpeg` / `ffprobe`**：完整构建（见 [使用手册·安装与环境](../manual/quickstart/install.md#系统要求)）。
 
 ```powershell
-uv sync --frozen --extra nvidia --group dev     # 建 / 更新 .venv（锁是 uv.lock；CPU 机器用 --extra cpu）
+uv sync --frozen --extra nvidia --group dev     # 建 / 更新 .venv（锁是 uv.lock；CPU 机器与 Apple silicon 用 --extra cpu）
 ```
 
 ### 运行时与模型要点
@@ -33,6 +33,7 @@ uv sync --frozen --extra nvidia --group dev     # 建 / 更新 .venv（锁是 uv
 - **换 ORT 版本做 A/B**：设 `FLOWOCR_ORT_PYTHON=<另一 venv 的 python>` 将 ORT worker 钉到指定解释器。
 - **模型管理**：OCR 的 ONNX 模型全用官方发布版（owner 2026-09-22；阶段 5 的 LaMa 是例外，采用 Hugging Face 上第三方转换版，owner 2026-10-31），由 `flowocr.models` 按钉死的 commit + sha256 取到数据根 `models/`（缺了管线自动取，也可手动 `python -m flowocr.models fetch`）。许可与改动说明见 `LICENSES/`。
 - **TensorRT（可选，不进 `pyproject.toml`）**：`flowocr-trt install` 将版本与 sha256 钉死在 `src/flowocr/trt.py` 的库及引擎缓存装入数据根 `trt/<版本>/`（`FLOWOCR_TRT` 可改，worktree 共用主 checkout）。装好后 GPU 默认走 TRT，A/B 比 CUDA EP 加 `--backend cuda`；升级 ORT 时核对 `flowocr.trt.ORT_TRT`（[推理服务](../architecture/README.md#推理服务)）。
+- **CoreML（Apple silicon）**：编译缓存在数据根 `coreml/`（`FLOWOCR_COREML` 可改，worktree 共用主 checkout），每个 session 一个子目录、随时可删；macOS 另在 `~/Library/Caches/<进程名>/com.apple.e5rt.e5bundlecache`（进程名通常是 `python`） 存一层、不随它删。A/B 量墙钟别拿冷缓存那趟比（首次编译每个形状约 4 s），见[CoreML 后端](../architecture/README.md#coreml-后端apple-silicon)。
 - **游戏文本包（`gtd-bundle/1`）**：默认在数据根 `gametext/`；未建该目录且旁边克隆了 `game-text-data` 时，`explore/env.sh` / `env.ps1` 自动将 `FLOWOCR_GAMETEXT` 指到其 `out/`。
 
 ### 探索候选的隔离环境
@@ -73,11 +74,11 @@ python -m flowocr.artifacts.tracksio <tracks.json> main_track                   
 
 # 阶段 4：字幕稿 -> 最终叠加 ASS（可反复重跑；--restore 还原字幕稿）
 python dev_tools\pyrun.py -m flowocr.typeset <x.script.ass> [--preset dev] [--fx <扩展效果>]
-python dev_tools\pyrun.py -m flowocr.output.render <tracks.json> --preset dev --outdir <dir>    # 3+4 连跑（默认预设 default）
+python dev_tools\pyrun.py -m flowocr.output.render <tracks.json> --preset dev --outdir <dir>    # 3+4 连跑（不给预设是 default：主轨、全部轨两份叠加加主轨 SRT）
 
 # 阶段 5：叠加 ASS -> 视频（默认底板烧录；--inpaint [hq] 先抹原文；--start/--end 烧一段）
 python dev_tools\pyrun.py -m flowocr.burn <x.ass> [--inpaint] [--start <秒> --end <秒>]
-python dev_tools\pyrun.py -m flowocr.output.render <tracks.json> --burn inpaint --outdir <dir>  # 3+4+5 连跑
+python dev_tools\pyrun.py -m flowocr.output.render <tracks.json> --burn inpaint --outdir <dir>  # 3+4+5 连跑（默认预设只烧主轨那份）
 ```
 
 用户扩展（匹配器 / 输出预设 / 阶段 4 特效）入口契约见 `src/flowocr/extensions.py` 文件头，模板在 `examples/`；内置与用户扩展走同一条加载路径。
@@ -103,8 +104,19 @@ python dev_tools/preview.py <tracks|matched.json> --preset dev [--opt lang=cn] [
 
 ### CI 与发版
 
-- **CI**（`.github/workflows/ci.yml`）：Windows + CPU 与 Linux + CPU 两个 job（Linux 用 BtbN ffmpeg 8.1 静态构建，不打包、不查文档）。除守卫与文档检查外，依次跑 `dev_tools/ci_smoke.py`、`uv build` + `twine check`、`dev_tools/ci_extensions.py`（全新非 editable venv 加载 `examples/` 扩展；本地复现可 `uv build --wheel` 之后 `--no-deps` 装进临时 venv）。另有一个 `docs-site` job 只做文档站的严格构建（`mkdocs build --strict`，命令同 `docs.yml`、不部署）：它在发布闸门里，死链、坏锚点在推 `main` 之前就拦住。
+- **CI**（`.github/workflows/ci.yml`）：Windows + CPU、Linux + CPU、Apple silicon 的 macOS + CPU 三个 job（Linux 用 BtbN ffmpeg 8.1 静态构建，macOS 用 Homebrew 的 `ffmpeg-full`；这两个不打包、不查文档，macOS 也不跑装成包那一步）。除守卫与文档检查外，依次跑 `dev_tools/ci_smoke.py`、`uv build` + `twine check`、`dev_tools/ci_extensions.py`（全新非 editable venv 加载 `examples/` 扩展；本地复现可 `uv build --wheel` 之后 `--no-deps` 装进临时 venv）。另有一个 `docs-site` job 只做文档站的严格构建（`mkdocs build --strict`，命令同 `docs.yml`、不部署）：它在发布闸门里，死链、坏锚点在推 `main` 之前就拦住。
 - **发版**（`.github/workflows/release.yml`，手动派发）：从 `main` 或 tag 构建并在全新 venv 跑离线冒烟（含一段 inpainting）；`target=release` 时建 GitHub Release 并传 PyPI。
+
+---
+
+## 使用手册跟着改
+
+使用手册分三级。改了 CLI 参数或用户看得见的行为时，按级落：
+
+- **精确参考**（`docs/manual/reference/`）是参数取值、默认值、文件格式与契约的准，先改这里。
+- **完整指南**（`docs/manual/guide/`）写概念、怎么选和最常用的写法，完整规格链接到参考页；写到的事实要和参考页一致，两处都有的一起改。
+- **快速上手**（`docs/manual/quickstart/`）只放最短路径，新参数一般不进。
+- 新加参考页时，同步 `mkdocs.yml` 的导航、[文档地图](../README.md)和参考入口页的[按任务找参考页](../manual/reference/README.md#按任务找参考页)表。
 
 ---
 

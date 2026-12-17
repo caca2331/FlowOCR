@@ -362,7 +362,7 @@ def tracks_items(doc: dict, keep: str, per_event: bool = False) -> list[Item]:
     if keep == "main":
         main = tracksio.main_track(doc)
         if main is None:
-            raise ValueError("这份产物没有主轨（provenance.main_track 为空），`default` 没有可叠的")
+            raise ValueError("这份产物没有主轨（provenance.main_track 为空），`default_main` 没有可叠的")
         trs, drop = [main, *(t for t in doc["tracks"] if t["kind"] == "nameplate")], True
     else:
         trs, drop = [t for t in doc["tracks"] if t["kind"] == "region"], False
@@ -784,7 +784,7 @@ HALF_LEAD_IN = 0.5
 
 
 def needs_half(it: Item, doc: dict) -> bool:
-    """这一条要中间读数真读到过半截字（`half_read`）才判打字机——只在 `tw_half=on`（`default_all` / `dev` 两个预设）时问：
+    """这一条要中间读数真读到过半截字（`half_read`）才判打字机——门按条目的性质开，所有预设一样（owner 2026-12-16）：
     画 OCR 原文的条目里，主轨上的看 UI（UI 行要、正文不要），主轨外的看区域标签（`HALF_FREE_LABELS` 以外的要，不论 UI）。
     12-05 在 gi1 / hsr 上按区域标签分层（主轨成员记 `main`，UI 行另加 `+ui`）抽查打字时长 ≥ 0.5 s 的条目，收紧的是抽样里假的过半的层；
     非 UI 的主轨条目全是真的逐字打出，`subtitle` 层没过门，`subtitle+ui` 没抽到（defaults-log.md 1.86）。剧本译文（`translated`）没量过，照旧。
@@ -848,7 +848,7 @@ def half_read(it: Item, doc: dict, pool: list[dict] | None = None) -> bool:
 
 
 def effect_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, pool: list[dict] | None = None,
-                 half: bool = False) -> tuple[int, int, int]:
+                 half: bool = True) -> tuple[int, int, int]:
     """(打字机时长, 淡入, 淡出)，单位 µs；不做的是 0。只有不动的 `line` 才做。
 
     * 显出的时刻（打字机、淡入）只从 `effect_events` 取（一行被 det 切出来的碎片、退场那一帧的重读不算；`pool` 是判重读用的整条事件，按行算时传）；
@@ -858,8 +858,8 @@ def effect_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, po
       "字确实没有生长"那种（离散度 ≤ `INSTANT_MAX_SPREAD`）才不做，判不清的、没判定（样本 < 8）的按逐条的门走；没被回抠的（没回抠的产物、没认领到证据的条目、或开发探针按 `labels` / `regions` 只挑了部分区域）
       用采样级的 `t_full_sampled`。按事件判、不按整份产物判：只回抠了部分区域时，其余区域照样有采样级的效果。
       两种都要 ≥ `TW_MIN_FRAMES` 帧（回抠按原生帧、采样级和"全字没量出来"的回抠值按采样间隔）。
-      `half`（选项 `tw_half=on`，只有 `default_all` / `dev` 两个预设打开）：主轨上的 UI 行、主轨外除 `subtitle` 以外的（`needs_half`）
-      另要每一行的中间读数读到过半截字（`half_read`），没有就不做，按下面的淡入走。
+      `half`（半截读数的门，不是选项：默认开；关着只用来算"不关门时会给多少"，`row_times` 的上限、`item_effects` 的首行淡入、`effect_why`）：主轨上的 UI 行、
+      主轨外除 `subtitle` 以外的（`needs_half`）另要每一行的中间读数读到过半截字（`half_read`），没有就不做，按下面的淡入走。
     * 淡出：`t_full_end`（回抠）到条目结束，不足一帧的不做——回抠会把没淡出的也填上，夹在结尾前一点。
       成员里有**开放边界**（`t_end_how = open`：没看到它消失）、末段在动（`moving`：终点留在采样级、不填 `t_full_end`）
       或停着一跳跳走的（`hop`：整块离开，没有淡出）的整条不做——
@@ -903,7 +903,7 @@ def effect_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, po
     return tw, min(fin, FADE_IN_MAX_US), fout
 
 
-def row_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, half: bool = False) -> list[tuple[int, int]] | None:
+def row_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, half: bool = True) -> list[tuple[int, int]] | None:
     """句条目的逐行时刻 `(首字, 全字)`，毫秒、相对条目起点（阶段 4 按行显字，`fo` 的 `rowt`）。打不打字**按行判**：
     每行单独套 `effect_times` 的整套门（素材判"字没有生长"、回抠按原生帧 / 采样级按采样间隔、≥ `TW_MIN_FRAMES`），
     不打字的行写成全字 = 首字。首字取这一行的事件和半截行（`row_leads`）里最早的起点，用事件自己的时刻（不像 `grow` 往前放一个采样间隔）。
@@ -924,7 +924,7 @@ def row_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, half:
         # （逐行按原生帧计 `TW_MIN_FRAMES`，整条可能按采样间隔计，外审 hsr 00:44:02），留下的行也不打得比原来整条久
         # （一行回抠、一行只有采样级时，逐行会改用更晚的采样级全字）：按相对条目起点的**打完时刻**限，
         # 到上限时还没出现的行就在它自己的起显时刻整行出现
-        cap = effect_times(it, doc, frame_us, typewriter)[0]
+        cap = effect_times(it, doc, frame_us, typewriter, half=False)[0]
         if not cap:
             return None
     out = []
@@ -936,24 +936,22 @@ def row_times(it: Item, doc: dict, frame_us: int, typewriter: bool = True, half:
     return out
 
 
-def effect_modes(o: dict) -> tuple[bool, bool, bool]:
-    """`typewriter`（off / on / dim，dim 在阶段 3 等于 on）、`fade`（off / on）、`tw_half`（off 默认 / on）三个选项 → (判打字机, 判淡入淡出, 半截读数的门)；
-    写错了报错。`tw_half=on` 由 `default_all` / `dev` 两个预设替用户给（`presets._overlay.PRESETS`），见 `needs_half`。
-    `render_script` 和时间疑点检测（`timing_check`）共用，两边对选项的读法一致。"""
-    typewriter, fade, half = str(o.get("typewriter", "on")), str(o.get("fade", "on")), str(o.get("tw_half", "off"))
+def effect_modes(o: dict) -> tuple[bool, bool]:
+    """`typewriter`（off / on / dim，dim 在阶段 3 等于 on）、`fade`（off / on）两个选项 → (判打字机, 判淡入淡出)；写错了报错。
+    `render_script` 和时间疑点检测（`timing_check`）共用，两边对选项的读法一致。半截读数的门（`needs_half`）不是选项：按条目的性质开。"""
+    typewriter, fade = str(o.get("typewriter", "on")), str(o.get("fade", "on"))
     if typewriter not in TYPEWRITER_MODES:
         raise ValueError(f"typewriter 只能取 {list(TYPEWRITER_MODES)}：{typewriter!r}")
     if fade not in ("off", "on"):
         raise ValueError(f"fade 只能是 off / on：{fade!r}")
-    if half not in ("off", "on"):
-        raise ValueError(f"tw_half 只能是 off / on：{half!r}")
-    return typewriter != "off", fade == "on", half == "on"
+    return typewriter != "off", fade == "on"
 
 
-def item_effects(it: Item, doc: dict, frame_us: int, typewriter: bool = True, fade: bool = True, half: bool = False
+def item_effects(it: Item, doc: dict, frame_us: int, typewriter: bool = True, fade: bool = True, half: bool = True
                  ) -> tuple[int, int, int, list[tuple[int, int]] | None]:
     """字幕稿里这一条实际写的效果：(打字机时长, 淡入, 淡出, 逐行时刻)，前三个是 µs，逐行时刻同 `row_times`。
-    `export_script` 和时间疑点检测（`timing_check`）都走这里，两边看到的是同一组时刻。
+    `export_script` 和时间疑点检测（`timing_check`）都走这里，两边看到的是同一组时刻。`half=False` 关掉半截读数的门（`needs_half`），
+    只给 `effect_why` 算"不关门时会给多少"。
 
     有逐行时刻时按行显字：整条的打字机时长是最后一行打完的时刻（一行都不打字就是 0）；淡入只在条目起点、只看第一行，有行在打字就不做。"""
     if it.kind == "block":
@@ -967,7 +965,7 @@ def item_effects(it: Item, doc: dict, frame_us: int, typewriter: bool = True, fa
         # 门拦下的逐行打字机不会因此在条目起点多出一段淡入（gi1 0:07:39 外审例），只是不打字
         fin = 0 if typed else effect_times(replace(it, rows=it.rows[:1], lines=it.lines[:1], events=it.row_events[0],
                                                    row_events=[], row_leads=it.row_leads[:1]),
-                                           doc, frame_us, typewriter, it.events)[1]
+                                           doc, frame_us, typewriter, it.events, half=False)[1]
     if not fade:
         fin = fout = 0
     return tw_us, fin, fout, rowt
@@ -1044,7 +1042,7 @@ def row_typing(eff: tuple, n: int) -> list[int]:
     return [b - a for a, b in rowt] if rowt else [tw // 1000] * max(1, n)
 
 
-def effect_why(it: Item, doc: dict, tw: int, fin: int, fout: int, typewriter: bool = True, half: bool = False) -> str | None:
+def effect_why(it: Item, doc: dict, tw: int, fin: int, fout: int, typewriter: bool = True) -> str | None:
     """效果判定的依据，一句话（只有 `why=on` 写进字幕稿，`dev` 审计用）。`tw` 是 `item_effects` 给的（逐行显字时是最后一行打完的时刻）；
     半截读数的门拦下了打字机时，写出不关这道门时 `item_effects` 会给的打字时长。"""
     if it.kind != "line" or not it.events:
@@ -1060,9 +1058,9 @@ def effect_why(it: Item, doc: dict, tw: int, fin: int, fout: int, typewriter: bo
     # 半截读数那道门拦下的打字机（`needs_half` / `half_read`）：同一套 `item_effects`（含逐行）关门、不关门各算一次，
     # 有哪一行打得比不关门时少就写出来（整条最晚打完的时刻可能不变，外审 gi1 00:23:16.97），带上不关门时的时长
     gate = ""
-    if half and typewriter and needs_half(it, doc):
+    if typewriter and needs_half(it, doc):
         fr = native_frame_us(doc)
-        shut, open_ = item_effects(it, doc, fr, True, True, True), item_effects(it, doc, fr, True, True)
+        shut, open_ = item_effects(it, doc, fr, True, True), item_effects(it, doc, fr, True, True, half=False)
         if any(s < o for s, o in zip(row_typing(shut, len(it.rows)), row_typing(open_, len(it.rows)))):
             gate = (f"没读到半截字、不判打字机 {open_[0] / 1e6:.2f}s" if not shut[0]
                     else f"没读到半截字的行不打字（不关门 {open_[0] / 1e6:.2f}s）")
@@ -1321,8 +1319,7 @@ def stacks(it: Item) -> bool:
 
 
 def export_script(path: Path, items: list[Item], doc: dict, typewriter: bool = True, fade: bool = True,
-                  why: bool = False, info: dict | None = None, fills: dict[str, str] | None = None,
-                  half: bool = False) -> tuple[Counter, dict]:
+                  why: bool = False, info: dict | None = None, fills: dict[str, str] | None = None) -> tuple[Counter, dict]:
     """把条目写成字幕稿。返回（计数：各种类、打字机 / 淡入淡出条数、对齐；量好的字宽——连跑阶段 4 时交给它，不用再量一遍）。
 
     * 字号：正文译文按 `layout.body_size`（一字宽跟原文、宽过文本框才缩），别的按 `layout.fit_line`（原文只按框，选项、名牌的译文有保底、不超画面）；
@@ -1371,7 +1368,7 @@ def export_script(path: Path, items: list[Item], doc: dict, typewriter: bool = T
         got = "\n".join(styled_lines(it, it.lines) or ()) if it.kind != "block" else ""
         n["styled"] += richtext.select(got, ruby=False) != richtext.plain(got)
         n["ruby"] += len(richtext.ruby_spans(got))
-        tw_us, fin, fout, rowt = item_effects(it, doc, frame_us, typewriter, fade, half)
+        tw_us, fin, fout, rowt = item_effects(it, doc, frame_us, typewriter, fade)
         n["typewriter"] += tw_us > 0
         n["fade"] += bool(fin or fout)
         if it.kind != "block":
@@ -1383,7 +1380,7 @@ def export_script(path: Path, items: list[Item], doc: dict, typewriter: bool = T
                            tw_us if rowt is None else max(1, it.end_us - it.start_us))
                 if it.kind != "block" else None)
         n["stacked"] += axis is not None
-        reason = effect_why(it, doc, tw_us, fin, fout, typewriter, half) if why else None
+        reason = effect_why(it, doc, tw_us, fin, fout, typewriter) if why else None
         if d is None:
             lines_out.append(draft_line(it, size, W, H, widths, tw_us, fin, fout, reason, font, grow, rowt, axis))
             continue
@@ -1430,23 +1427,21 @@ def events_fingerprint(doc: dict) -> str:
     return hashlib.sha256(blob).hexdigest()[:12]
 
 
-def build_items(document: dict, options: dict | None, align: bool = True,
-                marks: placeholders.Marks | None = None) -> tuple[list[Item], dict, str, str, str]:
-    """按预设的选项构造条目，不写文件：返回 `(条目, tracks 产物, 文件名前缀 base, 说明, 来源)`。
-    matched 译文里的占位标成 `` [`编号:值] ``；要图例、要打提示就传一个 `placeholders.Marks(document.get("fills"), lang)` 进来，用完它记着编号。`render_script` 写字幕稿、
-    `default_srt` 写 SRT 都走这里，所以两者一条对一条。`align=False` 不查 `regions[].align`、也不查 matched 的文本框画像（`need_textbox`）：SRT 用不到对齐和摆行，较早的产物照样能出。
+def tracks_file(document: dict, options: dict | None) -> str:
+    """matched 对应的 tracks 文件：`tracks` 选项给了就原样用；没给是 `provenance.subs`——它是 `provenance.portable()` 记的
+    （用户目录下记成 `~/…`、数据根下记成相对数据根），按 `provenance.local()` 还原成本机路径再开。都没有是空串。"""
+    given = (options or {}).get("tracks")
+    if given:
+        return str(given)
+    sub = matchedio.tracks_path(document)
+    return str(provenance.local(sub)) if sub else ""
 
-    options（字符串，`render --opt` 原样给的）：
-    * tracks：`keep`（`main` 默认 / `all`）；
-    * matched：`show` / `hide`（逗号分隔的组名、`fill`，`show` 另认 `all`；显示协议，`matched_visible`）、`lang`（jp 默认 / cn / en）、
-      `tracks`（产它的那份 `*-tracks.json`，默认按 `provenance.subs` 找）、`style`（`on` 默认 / `off`：剧本里的粗体 / 斜体 / 下划线 /
-      删除线 / 字色带不带，`STYLE_MODES`）、`ruby`（`on` 默认 / `off`：剧本里的 Ruby 写不写成标记，`RUBY_MODES`）——tracks 上没有剧本，
-      这两个取值照核、不起作用。`keep` / `layers` 传了就报错。
 
-    matched 的条目：可见、有 `lang` 文本的叠加条目（`project_items`），再加 OCR 原文（`ocr_items`）——
-    `unmatched` 组可见时画 `matchedio.fed_rest` 给的 unmatched 事件和**可见、但没有 `lang` 文本**的条目的事件（已被画出的条目用到的除外），
-    `unfed` 组可见时画 unfed 事件；正文条目原文整块借来的事件（`borrowed`，在那个条目的底板下）两组都不画。退回画的名牌（名牌层的事件、带建轨名牌标的事件）一律是 `stray_name`。"""
-    o = dict(options or {})
+def tracks_of(document: dict, options: dict | None, align: bool = True, tracks_doc: dict | None = None) -> tuple[dict, str]:
+    """核取条目的选项（`build_items` 认的那些），找到这份产物的 tracks：返回 `(tracks 产物, 它的路径)`，不建条目、不写文件。
+    tracks 产物就是它自己（路径是空串）；matched 读 `tracks` 选项或 `provenance.subs` 指的那份——`tracks_doc` 给了就不再读
+    （`default` 预设先核一遍，读到的交给后面几份复用）。`align` 同 `build_items`：查对齐判定，matched 另查文本框画像。"""
+    o = options or {}
     style = str(o.get("style", "on"))
     if style not in STYLE_MODES:
         raise ValueError(f"style 只能是 {' / '.join(STYLE_MODES)}：{style!r}")
@@ -1455,18 +1450,112 @@ def build_items(document: dict, options: dict | None, align: bool = True,
         raise ValueError(f"ruby 只能是 {' / '.join(RUBY_MODES)}：{ruby!r}")
     if document.get("schema") == matchedio.SCHEMA:
         matchedio.validate(document, need_overlay=True)
+        matched_visible(document, o)
+        matchedio.need_lang(document, str(o.get("lang", "jp")))
+        tracks = tracks_file(document, o)
+        if tracks_doc is None:
+            if not tracks or not Path(tracks).is_file():
+                raise FileNotFoundError(
+                    f"找不到这份匹配产物对应的 tracks（provenance.subs = {matchedio.tracks_path(document)!r}）；"
+                    f"叠加和 SRT 都要它的事件和时刻，用 options['tracks'] 指过去；只要 SRT 用 --preset matched_srt（不读 tracks）")
+            tracks_doc = tracksio.load(Path(tracks))
+        if align:
+            need_align(tracks_doc, tracks)
+            need_textbox(document)
+        return tracks_doc, tracks
+    bad = [k for k in ("show", "hide", "layers") if k in o]
+    if bad:
+        raise ValueError(f"tracks 产物没有 {' / '.join(bad)} 选项（show / hide 按匹配器声明的组选，只对匹配产物）；取哪些用 keep=main|all")
+    keep = str(o.get("keep", "main"))
+    if keep not in KEEPS:
+        raise ValueError(f"keep 只能取 {list(KEEPS)}：{keep!r}")
+    if align:
+        need_align(document, str(document.get("tag") or "这份 tracks"))
+    return document, ""
+
+
+def stem_of(document: dict, lang: str = "jp", tracks_doc: dict | None = None, tracks: str = "") -> str:
+    """阶段 3 文件名的 stem：tracks 产物是 `<tag>`，matched 是 `<tag>-<lang>`（字幕稿、最终 ASS、SRT 都从它起名，`draft_path`）。
+    matched 的 tag：有 tracks 产物（`tracks_doc`，读自路径 `tracks`）就取它的 `tag`，没有 `tag` 退回那个路径的文件名
+    （去 `-refined`、`-tracks`）；没有 tracks 产物（`matched_srt` 不读它）才看 `provenance.subs` 的文件名（只去 `-tracks`，没有路径是 `matched`）。"""
+    if document.get("schema") != matchedio.SCHEMA:
+        return str(document.get("tag") or "tracks")
+    if tracks_doc is not None:
+        path = tracks or matchedio.tracks_path(document)
+        tag = tracks_doc.get("tag") or Path(path).stem.removesuffix("-refined").removesuffix("-tracks")
+    else:
+        tag = Path(matchedio.tracks_path(document) or "matched").stem.removesuffix("-tracks")
+    return f"{tag}-{lang}"
+
+
+def wide_of(document: dict, options: dict | None) -> bool:
+    """这次取的是不是全部：tracks 看 `keep=all`，matched 看 `show` 里有没有 `all`（文件名的 `-all` 按它，`draft_path`）。"""
+    o = options or {}
+    if document.get("schema") == matchedio.SCHEMA:
+        return "all" in matchedio.names(o.get("show"))
+    return str(o.get("keep", "main")) == "all"
+
+
+NAME_EXTS = (".script.ass", ".ass", ".srt")
+"""`name` 选项给了这些扩展名就剥掉，剩下的是 stem（`name_stem`）。"""
+
+
+def name_stem(name: str) -> str:
+    """`name` 选项 → stem：`x` / `x.ass` / `x.script.ass` / `x.srt` 都是 `x`；剥完是空串（`name=.ass` 之类）报错。"""
+    name = stem = str(name)
+    for ext in NAME_EXTS:
+        if name.lower().endswith(ext):
+            stem = name[:-len(ext)]
+            break
+    if not stem:
+        raise ValueError(f"name 剥掉扩展名后是空的：{name!r}（name 是文件名的 stem，如 name=v）")
+    return stem
+
+
+def out_stem(document: dict, options: dict | None, variant: str = "", tracks_doc: dict | None = None, tracks: str = "") -> str:
+    """一份阶段 3 产出（字幕稿、最终 ASS、SRT）的 stem：给了 `name` 就只用它（`name_stem`，不接 `-all`、不接 `variant`）；
+    没给是 `stem_of` 接上按实际取哪些（`wide_of`）的 `-all`，或者 `variant`（`dev` 的 `-dev`，替代 `-all`：`dev` 本来就取全部）。
+    文件名只看内容、不看预设名：`default_main --opt keep=all` 也写 `<stem>-all.*`。"""
+    o = options or {}
+    if o.get("name"):
+        return name_stem(o["name"])
+    return stem_of(document, str(o.get("lang", "jp")), tracks_doc, tracks) + (variant or ("-all" if wide_of(document, o) else ""))
+
+
+def draft_path(document: dict, output_dir, options: dict | None, variant: str = "", tracks_doc: dict | None = None) -> Path:
+    """字幕稿写在哪：`<output_dir>/<out_stem>.script.ass`。`render_script` 和 `default` 预设写之前的预检都走这一处。
+    matched 要 tracks 的 `tag` 起名：`tracks_doc` 没给就读一次（`tracks_of`）。"""
+    tracks = ""
+    if document.get("schema") == matchedio.SCHEMA:
+        tracks = tracks_file(document, options)
+        if tracks_doc is None:
+            tracks_doc, tracks = tracks_of(document, options, align=False)
+    return Path(output_dir) / f"{out_stem(document, options, variant, tracks_doc, tracks)}.script.ass"
+
+
+def build_items(document: dict, options: dict | None, align: bool = True,
+                marks: placeholders.Marks | None = None, tracks_doc: dict | None = None
+                ) -> tuple[list[Item], dict, str, str, str]:
+    """按预设的选项构造条目，不写文件：返回 `(条目, tracks 产物, 文件名的 stem（`stem_of`）, 说明, 来源)`。
+    matched 译文里的占位标成 `` [`编号:值] ``；要图例、要打提示就传一个 `placeholders.Marks(document.get("fills"), lang)` 进来，用完它记着编号。`render_script` 写字幕稿、
+    `default_srt` 写 SRT 都走这里，所以两者一条对一条。`align=False` 不查 `regions[].align`、也不查 matched 的文本框画像（`need_textbox`）：SRT 用不到对齐和摆行，较早的产物照样能出。
+
+    options（字符串，`render --opt` 原样给的）：
+    * tracks：`keep`（`main` 默认 / `all`）；
+    * matched：`show` / `hide`（逗号分隔的组名、`fill`，`show` 另认 `all`；显示协议，`matched_visible`）、`lang`（jp 默认 / cn / en）、
+      `tracks`（产它的那份 `*-tracks.json`，默认按 `provenance.subs` 找）、`style`（`on` 默认 / `off`：剧本里的粗体 / 斜体 / 下划线 /
+      删除线 / 字色带不带，`STYLE_MODES`）、`ruby`（`on` 默认 / `off`：剧本里的 Ruby 写不写成标记，`RUBY_MODES`）——tracks 上没有剧本，
+      这两个取值照核、不起作用。`keep` / `layers` 传了就报错。选项先过 `tracks_of`（`tracks_doc` 给了就不再读 tracks）。
+
+    matched 的条目：可见、有 `lang` 文本的叠加条目（`project_items`），再加 OCR 原文（`ocr_items`）——
+    `unmatched` 组可见时画 `matchedio.fed_rest` 给的 unmatched 事件和**可见、但没有 `lang` 文本**的条目的事件（已被画出的条目用到的除外），
+    `unfed` 组可见时画 unfed 事件；正文条目原文整块借来的事件（`borrowed`，在那个条目的底板下）两组都不画。退回画的名牌（名牌层的事件、带建轨名牌标的事件）一律是 `stray_name`。"""
+    o = dict(options or {})
+    style, ruby = str(o.get("style", "on")), str(o.get("ruby", "on"))
+    doc, tracks = tracks_of(document, o, align, tracks_doc)
+    if document.get("schema") == matchedio.SCHEMA:
         vis = matched_visible(document, o)
         lang = str(o.get("lang", "jp"))
-        matchedio.need_lang(document, lang)
-        tracks = str(o.get("tracks") or matchedio.tracks_path(document))
-        if not tracks or not Path(tracks).is_file():
-            raise FileNotFoundError(
-                f"找不到这份匹配产物对应的 tracks（provenance.subs = {matchedio.tracks_path(document)!r}）；"
-                f"叠加和 SRT 都要它的事件和时刻，用 options['tracks'] 指过去")
-        doc = tracksio.load(Path(tracks))
-        if align:
-            need_align(doc, tracks)
-            need_textbox(document)
         drawn: set[int] = set()
         bare: set[int] = set()
         marks = marks if marks is not None else placeholders.Marks(document.get("fills"), lang)
@@ -1492,18 +1581,10 @@ def build_items(document: dict, options: dict | None, align: bool = True,
                     x.kind = matchedio.STRAY_NAME
                 items.append(x)
             note += "，另画 OCR 原文：" + "、".join(f"{g} {len(ids)} 个事件" for g, ids in raw.items() if g in vis.groups)
-        tag = doc.get("tag") or Path(tracks).stem.removesuffix("-refined").removesuffix("-tracks")
-        return items, doc, f"{tag}-{lang}", note, f"{tag} {matchedio.SCHEMA}"
-    bad = [k for k in ("show", "hide", "layers") if k in o]
-    if bad:
-        raise ValueError(f"tracks 产物没有 {' / '.join(bad)} 选项（show / hide 按匹配器声明的组选，只对匹配产物）；取哪些用 keep=main|all")
+        stem = stem_of(document, lang, doc, tracks)
+        return items, doc, stem, note, f"{stem.removesuffix('-' + lang)} {matchedio.SCHEMA}"
     keep = str(o.get("keep", "main"))
-    if keep not in KEEPS:
-        raise ValueError(f"keep 只能取 {list(KEEPS)}：{keep!r}")
-    doc = document
-    if align:
-        need_align(doc, str(doc.get("tag") or "这份 tracks"))
-    base = str(doc.get("tag") or "tracks")
+    base = stem_of(doc)
     note = f"OCR 原文，{'主轨 + 名牌' if keep == 'main' else '全部区域轨'}"
     items = tracks_items(doc, keep)
     return mark_names(offmain_names(items) if keep == "all" else items), doc, base, note, f"{base} {tracksio.SCHEMA}"
@@ -1515,10 +1596,43 @@ OVERWRITE = contextvars.ContextVar("flowocr_script_overwrite", default=True)
 
 
 class ScriptExists(FileExistsError):
-    """`OVERWRITE` 关着时要写的字幕稿已经在：一个文件都还没写。"""
+    """`OVERWRITE` 关着时要写的字幕稿已经在：一个文件都还没写。`drafts` 是已经在的稿；`commands` 是每份稿改完出成品的命令
+    （阶段 4、5 各一行）。阶段 3 只知道稿在哪，给通用的 `flowocr-typeset <稿>`；叠加预设知道样子和阶段 4 的选项，接住后换上自己的
+    （`presets._overlay.retype_cmd`）。"""
+
+    def __init__(self, drafts, commands: list[list[str]] | None = None):
+        self.drafts = [Path(p) for p in drafts]
+        self.commands = commands or [finish_cmds(p) for p in self.drafts]
+        super().__init__(str(self))
+
+    def __str__(self) -> str:
+        lines = ["字幕稿已经在（可能是改过的），不覆盖、这次一个文件都没写：", *(f"  {p}" for p in self.drafts),
+                 "改过的稿要出成品，对它直接跑阶段 4、5：", *(f"  {c}" for cs in self.commands for c in cs),
+                 "要从产物重出就加 --force（会冲掉稿里的改动，改过的先另存一份），或用 --outdir 写到别处"]
+        return "\n".join(lines)
 
 
-def render_script(document: dict, output_dir, options: dict | None, suffix: str = ""
+def finish_cmds(draft, typeset: str | None = None) -> list[str]:
+    """一份字幕稿出成品的两行命令：阶段 4（`typeset`，默认通用的 `flowocr-typeset <稿>`）和阶段 5（烧阶段 4 默认写出的最终 ASS）。"""
+    from flowocr.typeset.core import default_out
+    draft = Path(draft)
+    return [typeset or f"flowocr-typeset {subprocess.list2cmdline([str(draft)])}",
+            f"flowocr-burn {subprocess.list2cmdline([str(default_out(draft))])}"]
+
+
+def check_script(document: dict, options: dict | None, tracks_doc: dict | None = None) -> dict:
+    """`render_script` 写文件之前会核的选项，先核一遍、不写文件：效果（`effect_modes`）、`why`、取条目的（`tracks_of`，含对齐判定和语种）。
+    返回读到的 tracks 产物，交给后面的 `render_script` 复用（`default` 预设的预检）。"""
+    o = options or {}
+    effect_modes(o)
+    if str(o.get("why", "off")) not in ("off", "on"):
+        raise ValueError(f"why 只能是 off / on：{o.get('why')!r}")
+    if o.get("name"):
+        name_stem(str(o["name"]))                      # 剥完是空串的先报
+    return tracks_of(document, o, True, tracks_doc)[0]
+
+
+def render_script(document: dict, output_dir, options: dict | None, variant: str = "", tracks_doc: dict | None = None
                   ) -> tuple[Path, Counter, list[Item], dict]:
     """阶段 3 的实现：吃 tracks（叠 OCR 原文）或 matched（叠剧本译文），写一份字幕稿。
 
@@ -1526,39 +1640,35 @@ def render_script(document: dict, output_dir, options: dict | None, suffix: str 
     * `keep`（tracks）/ `show` / `hide` / `lang` / `tracks` / `style` / `ruby`（matched）：取哪些条目、带不带剧本的样式和 Ruby，见 `build_items`；
     * `why`：`on` 把效果判定的依据写进每行的 `fo`（dev 审计用）；
     * `typewriter`（off / on / dim，dim 在这里等于 on）、`fade`（off / on）：off 就不判、不写；
-    * `tw_half`（off 默认 / on）：主轨上的 UI 行、主轨外除 `subtitle` 以外的条目要中间读数读到过半截字才判打字机（`needs_half`）；
-      `default_all` / `dev` 两个叠加预设替用户打开；
-    * `name`：文件名（默认 `<tag>[-<lang>]-<suffix>.script.ass`；叠加预设给的 `suffix` 是预设名，不给时 tracks 是 `keep`，
-      matched 是 `all`（`show` 里有 `all`）或 `main`）。
+    * `name`：文件名的 stem（`.script.ass` / `.ass` / `.srt` 剥掉，`name_stem`），写 `<stem>.script.ass`；
+      不给时是 `<tag>[-<lang>]`，取全部（tracks 的 `keep=all`、matched 的 `show` 里有 `all`）时接 `-all`，`variant`（`dev` 的 `-dev`）替代它（`draft_path`）。
+    `tracks_doc`：matched 对应的 tracks 产物已经读过的（`check_script` 返回的），不再读一遍。
 
     字幕稿已经在、`OVERWRITE` 又关着时报 `ScriptExists`，什么都不写（叠加预设先写字幕稿，所以最终 ASS 也不动）。"""
     o = dict(options or {})
-    if not suffix:
-        suffix = (("all" if "all" in matchedio.names(o.get("show")) else "main") if document.get("schema") == matchedio.SCHEMA
-                  else str(o.get("keep", "main")))
-    typewriter, fade, half = effect_modes(o)
+    typewriter, fade = effect_modes(o)
     why = str(o.get("why", "off"))
     if why not in ("off", "on"):
         raise ValueError(f"why 只能是 off / on：{why!r}")
     marks = placeholders.Marks(document.get("fills"), str(o.get("lang", "jp")))
-    items, doc, base, note, source = build_items(document, o, marks=marks)
+    items, doc, _stem, note, source = build_items(document, o, marks=marks, tracks_doc=tracks_doc)
     out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    p = out / str(o.get("name") or f"{base}-{suffix}.script.ass")
+    p = draft_path(document, out, o, variant, doc)
     if p.exists() and not OVERWRITE.get():
-        raise ScriptExists(f"{p} 已经在（可能是改过的字幕稿），不覆盖：要重出就加 --force（改过的先另存一份），或用 --outdir 写到别处")
+        raise ScriptExists([p])
+    out.mkdir(parents=True, exist_ok=True)
     info = {"FlowOCR Source": f"{source} events-sha256:{events_fingerprint(doc)}",
             "FlowOCR Code": provenance.git_head(), "FlowOCR Note": note, **marks.legend()}
     if (doc.get("provenance") or {}).get("video"):
         info["FlowOCR Video"] = doc["provenance"]["video"]          # 阶段 4 的底板取色读它（已是 portable 的写法）
-    n, widths = export_script(p, items, doc, typewriter, fade, why == "on", info, name_fills(document), half)
+    n, widths = export_script(p, items, doc, typewriter, fade, why == "on", info, name_fills(document))
     kinds = "、".join(f"{k} {n[k]}" for k in ("line", "name", "title", "plain_name", "stray_name", "choice", "offmain", "block") if n[k])
     aligns = "、".join(f"{a} {n['align_' + a]}" for a in tracksio.ALIGNS if n["align_" + a])
     styled = (f"、剧本样式 {n['styled']} 条" if n["styled"] else "") + (f"、Ruby {n['ruby']} 处" if n["ruby"] else "") \
         + (f"、称号跟名字对齐 {n['stacked']} 条" if n["stacked"] else "")
     print(f"-> {p}（字幕稿，{len(items)} 条：{kinds}；对齐 {aligns}；打字机 {n['typewriter']} 条、淡入淡出 {n['fade']} 条{styled}；{note}）")
     from flowocr.output import timing_check             # 它 import 本模块，放这里免得循环
-    sus = timing_check.check(items, doc, typewriter, fade, half)
+    sus = timing_check.check(items, doc, typewriter, fade)
     n["timing_suspects"] = len(sus)
     if sus:
         # 选项照这次实际生效的给（预设会替用户加 show=all / keep=all），照抄就是同一组条目

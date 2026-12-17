@@ -39,21 +39,21 @@ for L in C D E; do
   v="${L}_ARGS"
   [ -n "${!v+set}" ] && ARMS+=("$L")
 done
-declare -A ARGS_OF=()
 # 开发一律 `--quality high`（owner 2026-10-05），放在臂的参数**前面**：argparse 取最后一个值，臂给的才盖得住它。
-# 加在这里（各臂参数串的源头），arm_check、ocr_complete --argv 和真正的调用用的是同一份——只加在调用上会按新默认误报撞臂
+# 加在这里（各臂参数串的源头），arm_check、ocr_complete --argv 和真正的调用用的是同一份——只加在调用上会按新默认误报撞臂。
+# ARG_LIST 和 ARMS 按下标对应（不用关联数组：macOS 自带的 bash 是 3.2）
+ARG_LIST=()
 for L in "${ARMS[@]}"; do
-  v="${L}_ARGS"; ARGS_OF[$L]="--quality high ${!v:-}"
+  v="${L}_ARGS"; ARG_LIST+=("--quality high ${!v:-}")
 done
+args_of () { local i; for i in "${!ARMS[@]}"; do [ "${ARMS[$i]}" = "$1" ] && printf '%s' "${ARG_LIST[$i]}"; done; }
 # 臂撞没撞要比**解析之后的生效配置**，不是参数字面（2026-09-17 审计：默认值一翻，
 # `B_ARGS="--reuse-v2 --reuse-corr 0.8 --refresh-every 32"` 就和 A 的空参数完全相等了）
-ARG_LIST=()
-for L in "${ARMS[@]}"; do ARG_LIST+=("${ARGS_OF[$L]}"); done
 "$PY" "$CODE"/dev_tools/arm_check.py "${ARG_LIST[@]}" || exit 2
 MANIFEST="data/samples.json"
 DIR="tmp/ab/$TAG"
 mkdir -p "$DIR"
-{ for L in "${ARMS[@]}"; do printf '%s_ARGS=%s\n' "$L" "${ARGS_OF[$L]}"; done
+{ for L in "${ARMS[@]}"; do printf '%s_ARGS=%s\n' "$L" "$(args_of "$L")"; done
   printf 'PAIRS=%s\nSET=%s\n' "$PAIRS" "$SET"; } > "$DIR/arms.txt"
 
 IDS=${*:-$("$PY" -c "
@@ -62,7 +62,8 @@ d=json.load(open(sys.argv[2],encoding='utf-8'))
 print(' '.join(s['id'] for s in d['samples'] if sys.argv[1] in s['sets']))" "$SET" "$MANIFEST")}
 
 run_arm () {   # run_arm <id> <臂> <k> <video> <start> <end>
-  local out="$DIR/$1-$2-$3.jsonl" extra=${ARGS_OF[$2]}
+  local out="$DIR/$1-$2-$3.jsonl" extra
+  extra=$(args_of "$2")
   local args=("$4" --out "$out" --start "$5" --end "$6" $extra --progress-every 100000)
   local why
   if why=$("$PY" -m flowocr.extract.ocr_complete "$out" --argv "${args[@]}"); then

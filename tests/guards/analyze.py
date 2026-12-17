@@ -3612,7 +3612,7 @@ def t_rejoin_split() -> None:
                         "t_start": 0, "t_end": 1_000_000}],
             "tracks": [{"id": "r00", "kind": "region", "region": 0, "ui_lines": [], "cues": [{"id": "c0", "events": [0, 1]}]}],
             "regions": [{"index": 0, "label": "subtitle"}], "provenance": {}}
-    check("振り仮名：全部区域叠加（dev / default_all）照画、按 UI 标；主轨叠加（default）不画",
+    check("振り仮名：全部区域叠加（dev / default_all）照画、按 UI 标；主轨叠加（default_main）不画",
           [(it.events[0]["id"], it.ui) for it in OVL.tracks_items(rdoc, "all")] == [(0, True), (1, False)]
           and [it.events[0]["id"] for it in OVL.tracks_items(with_main({**rdoc, "events": [dict(e) for e in rdoc["events"]]}), "main")] == [1])
     from flowocr.artifacts import tracksio as TIO

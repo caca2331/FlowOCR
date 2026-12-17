@@ -158,7 +158,7 @@ text_effect? : 回抠整段效果统计（samples, verdict?（instant / typewrit
 
 1. **判定留在 JSON，导出只做投影**：切分、常驻 UI 判定、主轨挑选、匹配器各层覆盖块均在阶段 2 落盘，导出器不重判（回抠也走同一个导出器）。阅读面板层（`readable_items`）按帧单遍读 obs，依赖 obs 按 `t_us` 非递减（乱序当场报错）。*持续关注项*（owner 要求）：选项/阅读面板/名牌的判定规则是按预览摆帧长出来的，名牌判据会认进键位和 UI，需保持可测特征化，避免按单帧堆特判。
 2. **过滤不删事件、只打标**：文本 UI（逐轨 `tracks[].ui_lines`，事件标 `ui_filtered`；同一行在区域轨里够比例、并进主轨后不一定够）、框位 UI（全局 `ui_footprint`）、名牌（`nameplate`）、注音（全局 `ruby`）作用域不同，不可混成一个 flag（混了导出器会把区域轨里判的 UI 带进主轨）。用途 1 要留、用途 2 要剔，同一份数据。
-   - 注音（`ruby`：紧贴含汉字正文上方、约半字高、全假名，按几何判）不是 UI，但同样只打标：剔 UI 的投影（`cue_lines` 默认 `drop_filtered=True`、SRT、匹配器、`default` 叠加）不给；全部文字的视图（`drop_filtered=False`、`dev` / `default_all`）照给、按 UI 标——几何判据会误标，误标的字要读得回来。
+   - 注音（`ruby`：紧贴含汉字正文上方、约半字高、全假名，按几何判）不是 UI，但同样只打标：剔 UI 的投影（`cue_lines` 默认 `drop_filtered=True`、SRT、匹配器、`default_main` 叠加）不给；全部文字的视图（`drop_filtered=False`、`dev` / `default_all`）照给、按 UI 标——几何判据会误标，误标的字要读得回来。
    - 框位 UI 与注音在切 cue 前与正文分离：区域轨里它们自成 cue，主轨不收。
    - 非区域轨只装区域轨 cue 中已有事件（`tracksio.validate` 每次 `load` 校验）；同一条 run 在自己的区域里被切分筛掉的，主轨切分里留下来也拿掉（`build_tracks.within_regions`）。
    - "在不在主轨"按事件 `main` 标判（`tracksio.in_main`），不按区域判（同一区域可以只有部分事件进主轨）。
@@ -187,20 +187,22 @@ text_effect? : 回抠整段效果统计（samples, verdict?（instant / typewrit
 
 ```powershell
 python -m flowocr.output.export <tracks.json>                                        # 逐轨 SRT
-python -m flowocr.output.render <tracks.json> --outdir tmp\ov                        # 默认预设 default（写字幕稿 + 最终 ASS）
+python -m flowocr.output.render <tracks.json> --outdir tmp\ov                        # 默认预设 default（主轨、全部轨各一份字幕稿 + 最终 ASS，加主轨 SRT）
 python -m flowocr.output.render <tracks.json> --preset dev --outdir tmp\ov           # 开发视图（全部区域 + 区域号）
 python -m flowocr.output.render <tracks.json> --preset script --opt keep=all --outdir tmp\ov  # 只写字幕稿
 python -m flowocr.typeset tmp\ov\<tag>-all.script.ass [--preset dev]                 # 改稿后重生成最终 ASS
 ```
 
-- **防覆盖保护**（owner 2026-11-11：字幕稿是人改的那一层）：`render` 遇同名字幕稿已存在即报错退出、一个文件都不写（加 `--force` 覆盖）；库调用（驱动、`script.render_script`）默认照写，开关是 `script.OVERWRITE`。
+- **防覆盖保护**（owner 2026-11-11：字幕稿是人改的那一层）：`render` 遇同名字幕稿已存在即报错退出、一个文件都不写（加 `--force` 覆盖），报错列出每份已在的稿出成品的阶段 4、5 命令（`script.ScriptExists`）；库调用（驱动、`script.render_script`）默认照写，开关是 `script.OVERWRITE`。
+- **文件名**（`script.draft_path` / `out_stem`，owner 2026-12-16）：stem 是 `<tag>[-<lang>]`（matched 的 tag 取对应 tracks 的 `tag`，`script.stem_of`）；只看实际取了哪些、不看预设名——主轨 `<stem>.*`，取全部（tracks `keep=all`、matched `show` 含 `all`）接 `-all`，`dev` 接 `-dev`。字幕稿 `.script.ass`、最终 ASS `.ass`、SRT `.srt` 共用 stem。`name` 选项是 stem（剥掉 `.script.ass` / `.ass` / `.srt`），单个预设原样用。预设对不认识的选项报错。
 - **常用预设**：
-  - `default`（默认）：tracks 留主轨 + 名牌轨，matched 按显示协议默认可见组；近黑底板，不透明度 94%（α 0x0F，[1.97](defaults-log.md#197-底板拆成原文--译文--形状默认不透明度-94抹原文后译文底板默认关2026-12-12owner-定)）。
+  - `default`（默认，不给 `--preset` 时）：一次出齐 `default_main`、`default_all` 两份叠加和 `default_srt`，返回 `[主轨最终 ASS, 主轨稿, 全部轨最终 ASS, 全部轨稿, SRT]`；选项按各份认的分，三份都不认的键在写任何文件之前报错；tracks 给了 `keep`、matched 的 `show` 含 `all` 时只出对应的一份叠加，tracks 没有主轨时只出 `default_all` 一份叠加（都不出 SRT，`start` / `echo` 剔掉不报错）；写之前先核完选项、样子、对齐与语种，两份稿任一已在（不给 `--force`）就整个拒绝；`--burn` 只烧主轨那份、替带的 `plate_src=erase` 只给它（`presets._overlay.BURN_PLATE`）。
+  - `default_main`：tracks 留主轨 + 名牌轨，matched 按显示协议默认可见组；近黑底板，不透明度 94%（α 0x0F，[1.97](defaults-log.md#197-底板拆成原文--译文--形状默认不透明度-94抹原文后译文底板默认关2026-12-12owner-定)）。
   - `default_all`：tracks 全区域（含 UI），matched 等价 `show=all`（含填位与 `unmatched`/`unfed` 原文）。
   - `dev`：同 `default_all`，UI 黄字 `#ffe033`、非主轨浅蓝 `#73d7ff`、底板内侧右上角红字 `#ff2d2d` 区域号、底板 α 0x80、写效果判定依据。
-  - `script`：仅写 `*.script.ass`。
-  - `default_srt`：写 `<tag>[-<lang>]-default.srt`（`keep=all`、matched 的 `show` 含 `all` 时为 `-default_all.srt`）；不用 `<tag>-main.srt`，那是 `flowocr-export --main` 的文件名，同名渲到建轨目录会把驱动喂给匹配器的主轨 SRT 悄悄换掉。
-  - `matched_srt`：写 `<tag>-<lang>.srt`，只出主认领（规则见[显示协议](#显示协议displayflowocr-matched6-起)）。
+  - `script`：仅写 `*.script.ass`，和同一取法的叠加预设的稿同名、逐字节相同。
+  - `default_srt`：写 `<stem>.srt`（取全部时 `<stem>-all.srt`）；不用 `<tag>-main.srt`，那是 `flowocr-export --main` 的文件名，同名渲到建轨目录会把驱动喂给匹配器的主轨 SRT 悄悄换掉。
+  - `matched_srt`：写 `<tag>-<lang>-flat.srt`，只出主认领（规则见[显示协议](#显示协议displayflowocr-matched6-起)）；`-flat` 和 `default_srt` 在同一份产物上写的 `<tag>-<lang>.srt` 分开（SRT 不受防覆盖保护）。
 
 ---
 

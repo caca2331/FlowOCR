@@ -926,7 +926,7 @@ class Typesetter:
             out = got.lines
             self.count("底板取色", got.sampled)
             self.count("底板小格", got.cells)
-            self.count("底板取色·NVDEC" if got.hw else "底板取色·软解")
+            self.count("底板取色·硬解" if got.hw else "底板取色·软解")
             if got.plates > got.sampled:
                 self.notes.append((0, f"{got.plates - got.sampled} 块底板在视频结尾之后、没取到样，保留近黑底板"))
             if got.cells and base is not None:
@@ -1818,7 +1818,7 @@ def report(out: Path, ts: Typesetter) -> None:
           f"打字机 {c.get('typewriter', 0)} 条（底板跟着字长 {c.get('plate_grow', 0)} 条）、淡入淡出 {c.get('fade', 0)} 条"
           + (f"、Ruby {c['ruby']} 处" if c.get("ruby") else "")
           + (f"、竖排列 {c['col']} 条（竖排 {c.get('col_v', 0)}、横排 {c.get('col_h', 0)}）" if c.get("col") else "")
-          + (f"；底板取色 {c['底板取色']} 块、{c.get('底板小格', 0)} 格（{'NVDEC 解码' if c.get('底板取色·NVDEC') else '软解'}）"
+          + (f"；底板取色 {c['底板取色']} 块、{c.get('底板小格', 0)} 格（{'硬解' if c.get('底板取色·硬解') else '软解'}）"
              if c.get("底板取色") else "") + "）")
     if ts.fills:
         print("  占位：" + "；".join(f"{tag} -> {v or '（空，删掉）'} {n} 处" for (tag, v), n in ts.fills.items()))

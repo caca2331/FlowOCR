@@ -3,7 +3,7 @@
 用法：
     python -m flowocr.output.render out/x/x-tracks.json --preset examples/preset_srt_oneline.py --outdir tmp/x
 
-`default_srt` 的条目和 `default` 的字幕稿是同一批（`flowocr.output.script.build_items`），`script.srt_blocks` 把它们投成 SRT 的块；
+`default_srt` 的条目和 `default_main` 的字幕稿是同一批（`flowocr.output.script.build_items`），`script.srt_blocks` 把它们投成 SRT 的块；
 `text` 参数是"一个条目 → 几行字"的规则，换掉它就能改 SRT 的样子（拼成一行、加说话人前缀……），条目怎么挑不用重写。
 匹配产物上画哪些按显示协议（`--opt show=…` / `hide=…`，同内置预设；`build_items` 里算），同一句的同时回显 / 记录面板回显默认不出，
 `--opt echo=keep` 放回来（同 `default_srt`）。

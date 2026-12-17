@@ -1,4 +1,4 @@
-# 公开仓库的 CI：Windows + CPU、Linux + CPU 两个 job（GitHub 的托管机没有 NVIDIA 显卡，GPU 路径测不了，不阻塞，靠用户反馈），另加文档站的严格构建。
+# 公开仓库的 CI：Windows + CPU、Linux + CPU、Apple silicon 的 macOS + CPU 三个 job（GitHub 的托管机没有可用的 GPU，CUDA / CoreML / VideoToolbox 路径测不了，不阻塞，靠用户反馈），另加文档站的严格构建。
 # dev_tools/publish.py 发布时先推到 ci-gate 分支，这个工作流全绿才把同一个提交推上 main（.publish.toml 的 ci_gate）。
 name: CI
 
@@ -99,6 +99,33 @@ jobs:
           uv venv tmp/pkgvenv
           uv pip install --python tmp/pkgvenv/bin/python "$(ls tmp/dist/*.whl)[cpu]"
           tmp/pkgvenv/bin/python dev_tools/ci_extensions.py --tracks tmp/ci-smoke/out/smoke-tracks.json
+
+  # Apple silicon 的 macOS + CPU：守卫、三步冒烟。托管机是 arm64 的虚拟机，硬解和 CoreML 用不了（硬解试解不过会退回软解）。
+  macos-arm64-cpu:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # 和安装手册一致用 ffmpeg-full（带 libass、libvmaf、scale_vt）；它是 keg-only，要自己放进 PATH
+      - name: ffmpeg
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+          "$(brew --prefix ffmpeg-full)/bin/ffmpeg" -hide_banner -version | head -1
+
+      - name: 安装（CPU extras + dev 工具）
+        run: uv sync --frozen --extra cpu --group dev
+
+      - name: 守卫
+        run: .venv/bin/python -m pytest
+
+      - name: 三步冒烟（CPU）
+        run: .venv/bin/python dev_tools/ci_smoke.py --device cpu
 
   # 文档站严格构建（只构建、不部署）：和 docs.yml 同一条命令。部署在推 main 之后才跑，放进闸门才能在推 main 之前拦住死链、坏锚点。
   docs-site:

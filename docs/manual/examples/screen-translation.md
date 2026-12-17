@@ -21,7 +21,7 @@ flowocr-tracks out\all\clip.jsonl --outdir out\all --tag clip
 flowocr-render out\all\clip-tracks.json --preset default_all
 ```
 
-打开生成的 `out\all\clip-default_all.script.ass`，按 Actor 列扫一遍：
+打开生成的 `out\all\clip-all.script.ass`，按 Actor 列扫一遍：
 - `r0`：底部对白与名牌
 - `scene/r04`、`scene/r05`、`scene/r07`：居中的 3 个选项按钮
 - `scene/r06`：左侧拾取提示横幅
@@ -32,8 +32,8 @@ flowocr-render out\all\clip-tracks.json --preset default_all
 在 Aegisub 里把不想动的水印/任务栏/按键提示直接删掉，把其余几处原文改成中文保存（改好的成品字幕稿可以参考仓库里的 [`clip-all-translated.script.ass`](https://github.com/caca2331/FlowOCR/blob/main/examples/walkthrough-rpg/outputs/clip-all-translated.script.ass)），然后出特效并抹原文烧录：
 
 ```powershell
-flowocr-typeset out\all\clip-default_all.script.ass --opt plate_src=erase
-flowocr-burn out\all\clip-default_all.ass --inpaint
+flowocr-typeset out\all\clip-all.script.ass --opt plate_src=erase
+flowocr-burn out\all\clip-all.ass --inpaint
 ```
 
 对白、名牌、选项按钮、拾取提示和路牌都贴回各自原来的位置（下图是 18 秒处：选项按钮已经出来，拾取提示已经消失）：
@@ -58,7 +58,7 @@ flowocr-tracks out\vert\vertical.jsonl --outdir out\vert --tag vertical
 flowocr-render out\vert\vertical-tracks.json --preset default_all
 ```
 
-打开生成的 `out\vert\vertical-default_all.script.ass`（仓库里现成的在 [`vertical-default_all.script.ass`](https://github.com/caca2331/FlowOCR/blob/main/examples/screen-translation/outputs/vertical-default_all.script.ass)），你会看到右侧两列竖排被自动合成了带 `;col;` 标记的一行，按从右到左的阅读顺序用 `\N` 分列：
+打开生成的 `out\vert\vertical-all.script.ass`（仓库里现成的在 [`vertical-all.script.ass`](https://github.com/caca2331/FlowOCR/blob/main/examples/screen-translation/outputs/vertical-all.script.ass)），你会看到右侧两列竖排被自动合成了带 `;col;` 标记的一行，按从右到左的阅读顺序用 `\N` 分列：
 
 ```text
 Dialogue: 0,0:00:00.60,0:00:07.40,Body,scene/r00,0,0,0,fo:ev=0 1;box=1694 143 1764 506|1574 143 1636 576;col;fit=src;plate;...,{\an5\pos(1669,360)\fs69\bord5.5\fad(0,33)}今夜の特集\N星灯りの灯台
@@ -88,4 +88,4 @@ flowocr-burn out\vert\vertical-en.ass --inpaint
 
 ![日文竖排原画面、中文竖排回填与英文自动横排对比](../../assets/vertical-text-demo.png)
 
-> 如果想强制竖排或横排、更换横排英文字体，或者查看 mpv 预览随包字体的设置，请看[字幕稿编辑与特效排版·竖排文字](../guide/editing.md#竖排文字日文综艺--竖排说明字)。
+> 如果想强制竖排或横排，见[字幕稿编辑与特效排版·竖排文字](../guide/editing.md#竖排文字日文综艺--竖排说明字)；更换横排英文字体及 mpv 预览随包字体的设置，见[精确参考·竖排文字底层细节](../reference/script-ass-editing.md#竖排文字col字体微调与限制)。

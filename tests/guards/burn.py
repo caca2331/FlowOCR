@@ -49,6 +49,36 @@ def t_burn_encode() -> None:
               and E.resolve("libx265", "cpu") == "libx265")
     with patch.object(E, "usable", only()):
         check("一个能用的编码器都没有：报带说明的 ValueError（不是光秃秃的 StopIteration）", raises(lambda: E.resolve("auto"), ValueError))
+    with patch.object(E, "usable", only("hevc_videotoolbox", "h264_videotoolbox", "libx264")):
+        check("VideoToolbox（Apple silicon）不进自动选择：auto 挑 libx264，指定了照用，--device cpu 时指定报错",
+              E.resolve("auto") == "libx264" and E.resolve("auto", "cpu") == "libx264"
+              and E.resolve("hevc_videotoolbox") == "hevc_videotoolbox" and E.resolve("h264_videotoolbox") == "h264_videotoolbox"
+              and raises(lambda: E.resolve("h264_videotoolbox", "cpu"), ValueError))
+    check("自动选择的先后：H.265 硬件（NVENC、QSV、AMF）→ H.264 硬件（同）→ libx264",
+          E.AUTO == ("hevc_nvenc", "hevc_qsv", "hevc_amf", "h264_nvenc", "h264_qsv", "h264_amf", "libx264"), E.AUTO)
+    vt = E.venc("hevc_videotoolbox", 70)
+    check("VideoToolbox 的参数：-q:v 带质量值、显式 -allow_sw 0（不悄悄换软件编码）、H.265 标 hvc1；只有它们标着质量越大画质越高",
+          vt == ["-c:v", "hevc_videotoolbox", "-q:v", "70", "-allow_sw", "0", "-tag:v", "hvc1"]
+          and E.venc("h264_videotoolbox", 70) == ["-c:v", "h264_videotoolbox", "-q:v", "70", "-allow_sw", "0"]
+          and {n for n, e in E.ENCODERS.items() if e.get("up")} == {"hevc_videotoolbox", "h264_videotoolbox"}, vt)
+
+    def searched(enc, score, target=95.0):
+        """搜索换成假的打分（分数只随 q 变），看选中的值和试过的值。"""
+        pr = object.__new__(E.Prober)
+        pr.encoder, pr.cache, pr.extract_s = enc, {}, 0.0
+        with patch.object(E.Prober, "probe", lambda self, q: self.cache.setdefault(q, {"q": q, "vmaf": score(q), "kbps": 1, "s": 0.0})):
+            return pr.search(target)
+    down = searched("hevc_nvenc", lambda q: 101 - 0.25 * q)                  # 达标 ⇔ q ≤ 24
+    up = searched("hevc_videotoolbox", lambda q: 70 + 0.4 * q)              # 达标 ⇔ q ≥ 63（62.5 往上取整）
+    check("质量值搜索按编码器的方向找文件最小的达标值：NVENC 的 cq 往大找（试的顺序同原来），VideoToolbox 的 -q:v 往小找",
+          (down["q"], down["met"], down["tried"]) == (24, True, [26, 18, 24, 25]) and (up["q"], up["met"]) == (63, True)
+          and up["vmaf"] >= 95 > 70 + 0.4 * 62, (down, up))
+    never, always = searched("hevc_videotoolbox", lambda q: 50.0), searched("hevc_videotoolbox", lambda q: 99.0)
+    never_nv = searched("hevc_nvenc", lambda q: 50.0)
+    check("达不到目标就取画质最高的一端（VideoToolbox 是上限、NVENC 是下限，met 为假）；怎么都达标就取最省体积的一端",
+          (never["q"], never["met"], always["q"], never_nv["q"], never_nv["met"])
+          == (E.ENCODERS["hevc_videotoolbox"]["range"][1], False, E.ENCODERS["hevc_videotoolbox"]["range"][0],
+              E.ENCODERS["hevc_nvenc"]["range"][0], False), (never, always, never_nv))
 
     class R:
         def __init__(self, avg, nom):
@@ -61,9 +91,10 @@ def t_burn_encode() -> None:
             got.append(f())
     check("源帧率：平均和标称相差不到 0.01% 取标称的（录像的 59.9998 -> 60），59.94 对 60 和真可变帧率取平均的，只记一个就用那个",
           got == [60, Fraction(24000, 1001), 45, Fraction(60000, 1001), 30], got)
-    check("默认质量值按同一画质保守取：硬件 26、libx264 14；目标 VMAF 95、不短于 30 分钟才默认搜",
+    check("默认质量值按同一画质保守取：NVENC 26、libx264 14、VideoToolbox 72；目标 VMAF 95、不短于 30 分钟才默认搜",
           E.ENCODERS["hevc_nvenc"]["q"] == E.ENCODERS["h264_nvenc"]["q"] == 26 and E.ENCODERS["libx264"]["q"] == 14
-          and E.TARGET == 95 and E.AUTO_MIN_S == 1800)
+          and E.TARGET == 95 and E.AUTO_MIN_S == 1800
+          and E.ENCODERS["hevc_videotoolbox"]["q"] == E.ENCODERS["h264_videotoolbox"]["q"] == 72)
     check("抽样段数：每分钟一段，4–10 段", [E.n_samples(x) for x in (30, 299, 301, 3600)] == [4, 5, 6, 10])
 
     calls = []
@@ -87,8 +118,8 @@ def t_burn_encode() -> None:
           j.quality == 26 and not calls and j.notes and raises(lambda: plan(60, "auto", vmaf=False), ValueError))
     check("范围不对（终点不在起点之后、读不出时长）报错", raises(lambda: plan(60, None, 30, 10), ValueError)
           and raises(lambda: plan(float("inf"), None), ValueError))
-    check("输出名：x.ass -> x.mp4，inpainting 是 x.inpaint.mp4，和 ASS 放在一起",
-          P.default_out(Path("d/x.ass"), False) == Path("d/x.mp4") and P.default_out(Path("d/x.ass"), True) == Path("d/x.inpaint.mp4"))
+    check("输出名：x.ass -> x.burn.mp4（产物在视频旁、tag 同视频名时不撞源视频），inpainting 是 x.inpaint.mp4，和 ASS 放在一起",
+          P.default_out(Path("d/x.ass"), False) == Path("d/x.burn.mp4") and P.default_out(Path("d/x.ass"), True) == Path("d/x.inpaint.mp4"))
 
 
 def t_burn_plate() -> None:
@@ -148,8 +179,9 @@ def t_burn_plate() -> None:
         before = (d / "a.mp4").read_bytes()
         same = d / "a.ass"
         same.write_text(ass.read_text(encoding="utf-8"), encoding="utf-8")
-        check("输出就是源视频（ASS 和视频同名同目录时的默认输出名）或 ASS：报错，源视频一个字节不动",
-              raises(lambda: P.plan(same, str(d / "a.mp4"), None, False, None, None, None, None, "libx264", None, 95.0), ValueError)
+        check("输出就是源视频或 ASS：报错，源视频一个字节不动；ASS 和视频同名同目录时默认输出名带 .burn，不撞源视频",
+              raises(lambda: P.plan(same, str(d / "a.mp4"), d / "a.mp4", False, None, None, None, None, "libx264", None, 95.0), ValueError)
+              and P.default_out(same, False) == d / "a.burn.mp4"
               and raises(lambda: P.plan(ass, str(d / "a.mp4"), ass, False, None, None, None, None, "libx264", None, 95.0), ValueError)
               and (d / "a.mp4").read_bytes() == before)
         (d / "o.mp4").unlink()
@@ -185,6 +217,102 @@ def t_burn_lamagraph() -> None:
             other = L.path(320, 768, 64)
         check("派生图：第一次做、没变不重做；ORT 版本变了重做；做法版本变了另起一个文件名重做",
               n_same == 1 and n_ort == 2 and len(made) == 3 and other != first and Path(first).is_file(), (n_same, n_ort, len(made)))
+
+
+
+def t_burn_lamagraph_coreml() -> None:
+    """LaMa 的 CoreML 版图（`lamagraph.for_coreml`）：取实虚部的 Gather 换成通道步长 Slice、带 output_padding 的 ConvTranspose
+    换成不带 pads 的再裁，CPU EP 上输出逐位相同；图里不再有这两种写法（小图上核，真模型 200 MB）。"""
+    print("阶段 5：LaMa 的 CoreML 版图")
+    import numpy as np
+    import onnx
+    import onnxruntime as ort
+    from onnx import TensorProto, helper, numpy_helper
+    from flowocr.burn import lamagraph as L
+    rng = np.random.default_rng(0)
+    w = numpy_helper.from_array(rng.standard_normal((2, 3, 3, 3)).astype(np.float32), "w")
+    b = numpy_helper.from_array(rng.standard_normal(3).astype(np.float32), "b")
+    shp = numpy_helper.from_array(np.array([1, -1, 2, 3, 5], np.int64), "shp")
+    i0, i1 = (numpy_helper.from_array(np.array(k, np.int64), f"i{k}") for k in (0, 1))
+    nodes = [helper.make_node("Relu", ["x"], ["r"], name="u_fu_flat/relu"),
+             helper.make_node("Reshape", ["r", "shp"], ["r2"], name="u_fu_flat/r2"),
+             helper.make_node("Gather", ["r2", "i0"], ["re"], name="u_fu_flat/Re", axis=2),
+             helper.make_node("Gather", ["r2", "i1"], ["im"], name="u_fu_flat/Im", axis=2),
+             helper.make_node("Sub", ["re", "im"], ["d"], name="d"),
+             helper.make_node("ConvTranspose", ["d", "w", "b"], ["y"], name="up", kernel_shape=[3, 3], strides=[2, 2],
+                              pads=[1, 1, 1, 1], output_padding=[1, 1])]
+    m = helper.make_model(helper.make_graph(nodes, "g", [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 4, 3, 5])],
+                                            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 3, 6, 10])], [w, b, shp, i0, i1]),
+                          opset_imports=[helper.make_opsetid("", 17)])
+    m.ir_version = 8
+    x = {"x": rng.standard_normal((1, 4, 3, 5)).astype(np.float32)}
+    run = lambda g: ort.InferenceSession(g.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, x)[0]   # noqa: E731
+    before = run(m)
+    cm = L.for_coreml(onnx.ModelProto.FromString(m.SerializeToString()))
+    after = run(cm)
+    ops = [n.op_type for n in cm.graph.node]
+    check("CoreML 版图：CPU 上逐位相同、输出尺寸不变；没有 Gather、ConvTranspose 不带 output_padding；没人用的 Reshape 和常量删掉",
+          before.shape == after.shape == (1, 3, 6, 10) and np.array_equal(before, after) and "Gather" not in ops and "Reshape" not in ops
+          and not any(a.name == "output_padding" for n in cm.graph.node for a in n.attribute)
+          and not {"shp", "i0", "i1"} & {t.name for t in cm.graph.initializer}, (ops, float(np.abs(before - after).max())))
+    check("图和预期不同（没有可换的写法）时报错，不悄悄给出原图",
+          raises(lambda: L.for_coreml(helper.make_model(helper.make_graph(
+              [helper.make_node("Relu", ["x"], ["y"])], "g", [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+              [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])]))), ValueError))
+
+
+def t_inpaint_coreml() -> None:
+    """修补器的 CoreML 后端（Apple silicon）：按平台挑后端（Windows / Linux 不变）；CoreML 出 NaN 时用 CPU EP 重算；
+    过不了防降级门时整步按 CPU 记。"""
+    print("阶段 5：修补器的 CoreML 后端")
+    import numpy as np
+    import onnxruntime as ort
+    from flowocr.burn import inpaint as I
+    from guards.extract import on_platform
+    have = lambda *eps: patch.object(ort, "get_available_providers", lambda: [*eps, "CPUExecutionProvider"])   # noqa: E731
+    with on_platform("Darwin", "arm64"), have("CoreMLExecutionProvider"):
+        mac = (I.backend_of("auto"), I.backend_of("cpu"))
+    with on_platform("Darwin", "arm64"), have():
+        mac_no = I.backend_of("auto")
+    with on_platform("Windows", "AMD64"), have("CoreMLExecutionProvider"):
+        win_no = I.backend_of("auto")
+    check("Apple silicon 上 auto 走 coreml、--device cpu 走 cpu、这份 ORT 没有 CoreML EP 时走 cpu 并说明；Windows 上不看 CoreML EP（照旧要 CUDA EP）",
+          mac == (("coreml", ""), ("cpu", "")) and mac_no[0] == "cpu" and "CoreML" in mac_no[1]
+          and win_no[0] == "cpu" and "CUDA" in win_no[1], (mac, mac_no, win_no))
+
+    class Out:
+        def __init__(self, v):
+            self.v, self.n = v, 0
+
+        def run(self, _, feed):
+            self.n += 1
+            return [np.full_like(feed["image"], self.v)]
+    cpu = Out(7.0)
+
+    class Fac:
+        def cpu_session(self, name):
+            made.append(name)
+            return cpu
+    made = []
+    cfg = I.PRESETS["default"]
+    TH, TW = cfg.win
+    imgs, masks = np.zeros((1, 3, TH, TW), np.float32), np.zeros((1, 1, TH, TW), np.float32)
+    with patch.object(I, "coreml_factory", lambda c: Fac()):
+        inp = I.Inpainter(cfg, Out(np.nan), 30.0, "coreml")
+        r = [inp.run(imgs, masks) for _ in range(2)]
+        ok = I.Inpainter(cfg, Out(3.0), 30.0, "coreml")
+        r_ok = ok.run(imgs, masks)
+    from flowocr.burn import pipeline as P
+    job = lambda codec: P.Job(Path("x.ass"), "v.mp4", Path("o.mp4"), 0, 1, (64, 36), None, codec, 1)   # noqa: E731
+    with patch.object(I, "backend_of", lambda d: ("coreml", "")):
+        g = [P.gpu_free(job("libx264"), False), P.gpu_free(job("hevc_videotoolbox"), False), P.gpu_free(job("libx264"), True)]
+    with patch.object(I, "backend_of", lambda d: ("cpu", "")):
+        g.append(P.gpu_free(job("libx264"), True))
+    check("降不降优先级：VideoToolbox 编码、CoreML 修补都算用 GPU（不降）；软件编码 + 不修补或修补走 CPU 才降",
+          g == [True, False, False, True], g)
+    check("CoreML 出 NaN：那一窗用同一张图的 CPU EP 会话重算（用到才建、只建一次），计进 nan_tiles；没出 NaN 不建",
+          all(float(x.max()) == 7.0 for x in r) and made == ["lama"] and cpu.n == 2 and inp.stats["nan_tiles"] == 2
+          and float(r_ok.max()) == 3.0 and ok.fallback is None, (made, cpu.n, inp.stats["nan_tiles"]))
 
 
 ASS_HEAD = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\n"
@@ -358,6 +486,17 @@ def t_burn_inpaint() -> None:
         with patch.object(P, "audio_args", lambda v: ([], None)), patch.object(P.timeaxis, "rebase", lambda S, o: "no_such_filter"):
             failed = raises(lambda: burn(), RuntimeError)       # 解码的 ffmpeg 一启动就出错退出
         check("解码失败：报错，不留成品也不留 .part", failed and not out.exists() and not Path(str(out) + ".part").exists())
+
+        class Rejected(Zero):                                # 过不了防降级门时 session() 给的是 CPU EP 会话
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+        import io
+        log = io.StringIO()
+        with patch.object(I, "backend_of", lambda b: ("coreml", "")), patch.object(I, "session", lambda *a: Rejected()), \
+                contextlib.redirect_stdout(log):
+            burn()
+        check("coreml 的会话过不了防降级门（拿到的是 CPU EP）：整步按 cpu 记", "default 档，cpu；" in log.getvalue(), log.getvalue()[-300:])
+        out.unlink()
 
         class Boom:
             def run(self, _, feed):
@@ -1146,7 +1285,8 @@ def t_inpaint_carry() -> None:
 
 
 def t_burn_chain() -> None:
-    """`flowocr-render --burn`：叠加预设写完接着烧；只配叠加预设；inpainting 替用户带 plate=src、拒收取色（出文件之前就报）。"""
+    """`flowocr-render --burn`：叠加预设写完接着烧（新 `default` 烧主轨那份）；只配叠加预设和 `default`；
+    inpainting 替要烧的那份带 plate_src=erase、拒收取色（出文件之前就报）。"""
     print("阶段 5：阶段 3 的 --burn 连跑")
     import numpy as np
     from flowocr.artifacts import tracksio
@@ -1176,15 +1316,29 @@ def t_burn_chain() -> None:
                                    "-of", "csv=p=0", str(p)], capture_output=True, text=True).stdout.strip()
         rc = R.main([str(tp), "--outdir", str(d / "a"), "--burn", "plate"])
         made = sorted(p.name for p in (d / "a").iterdir())
-        check("--burn plate：字幕稿、最终 ASS、烧好的视频（按源尺寸）都在，底板默认按预设（不改成 plate=src）",
-              rc == 0 and made == ["tracks-default.ass", "tracks-default.mp4", "tracks-default.script.ass"] and dims(d / "a" / "tracks-default.mp4") == "320,180"
-              and "plate=src" not in (d / "a" / "tracks-default.ass").read_text(encoding="utf-8-sig"), made)
+        check("--burn plate：default 的五个文件都写、烧的是主轨那份（tracks.burn.mp4，按源尺寸），底板默认按预设（不改成 plate=src）",
+              rc == 0 and made == ["tracks-all.ass", "tracks-all.script.ass", "tracks.ass", "tracks.burn.mp4", "tracks.script.ass", "tracks.srt"]
+              and dims(d / "a" / "tracks.burn.mp4") == "320,180"
+              and "plate=src" not in (d / "a" / "tracks.ass").read_text(encoding="utf-8-sig"), made)
+
+        def typeset_info(p):
+            txt = p.read_text(encoding="utf-8-sig")
+            return txt, next(ln for ln in txt.splitlines() if ln.startswith("FlowOCR Typeset:")).split()
         rc = R.main([str(tp), "--outdir", str(d / "b"), "--burn", "inpaint"])
-        final = (d / "b" / "tracks-default.ass").read_text(encoding="utf-8-sig")
-        info = next(ln for ln in final.splitlines() if ln.startswith("FlowOCR Typeset:")).split()
-        check("--burn inpaint：没给 plate / plate_src 时带上 plate_src=erase（不画底板、写擦除标记），出 .inpaint.mp4",
+        final, info = typeset_info(d / "b" / "tracks.ass")
+        wide, info_all = typeset_info(d / "b" / "tracks-all.ass")
+        check("--burn inpaint：没给 plate / plate_src 时给主轨那份带上 plate_src=erase（不画底板、写擦除标记），烧它、出 tracks.inpaint.mp4；"
+              "全部轨那份照常带底板、不带擦除模式",
               rc == 0 and "erase" in info and "plate=none" in info and "\nComment:" in final and "fo-fx|erase" in final
-              and "fo-fx|plate" not in final and (d / "b" / "tracks-default.inpaint.mp4").is_file(), sorted(p.name for p in (d / "b").iterdir()))
+              and "fo-fx|plate" not in final and (d / "b" / "tracks.inpaint.mp4").is_file()
+              and "erase" not in info_all and "fo-fx|erase" not in wide, sorted(p.name for p in (d / "b").iterdir()))
+        rc = R.main([str(tp), "--outdir", str(d / "e"), "--burn", "plate", "--opt", "plate_src=erase"])
+        both = [typeset_info(d / "e" / n)[1] for n in ("tracks.ass", "tracks-all.ass")]
+        check("用户自己给 plate_src=erase 加 --burn plate：两份叠加都是擦除模式（用户给的选项两份都给）",
+              rc == 0 and all("erase" in i for i in both) and (d / "e" / "tracks.burn.mp4").is_file(), both)
+        rc = R.main([str(tp), "--outdir", str(d / "f"), "--preset", "default_all", "--burn", "inpaint"])
+        check("单个叠加预设加 --burn inpaint：照旧给它带 plate_src=erase、烧它",
+              rc == 0 and "erase" in typeset_info(d / "f" / "tracks-all.ass")[1] and (d / "f" / "tracks-all.inpaint.mp4").is_file())
         check("--burn 配非叠加预设、inpainting 配 plate_color=on：报错，一个文件都不写",
               raises(lambda: R.main([str(tp), "--outdir", str(d / "c"), "--preset", "script", "--burn", "plate"]), SystemExit)
               and raises(lambda: R.main([str(tp), "--outdir", str(d / "c"), "--burn", "hq", "--opt", "plate_color=on"]), SystemExit)

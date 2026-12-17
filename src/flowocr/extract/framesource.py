@@ -18,9 +18,10 @@
 3. **nv12 而不是 bgr24**：管道带宽减半；NV12→BGR 用 OpenCV 自己那套转换。
 4. **pts 从 `showinfo` 的 stderr 逐帧读**：管道里是裸像素、没有时间戳。
 5. **读到 EOF**：窗口尾靠输入端 `-t` 加 `select` 的范围收口，不按预计帧数（VFR 上预计不了）。
-6. **默认走 `-hwaccel cuda`**（2026-09-20，owner 定；理由是 **CPU 不是墙钟**，docs/architecture/defaults-log.md §1.8）。
-   * NVDEC 在**有前摇的 av1**（首包 pts 为负）上少交付头 1~3 帧：`-ignore_editlist 1` + 整数刻度 `setpts` 平移回原时间轴（`av1_preroll_ticks`）；
-   * 辅助流跟着硬解一起走：辅路在显存里 `scale_cuda` 缩完再 `hwdownload`；
+6. **默认走硬解**（2026-09-20，owner 定；理由是 **CPU 不是墙钟**，docs/architecture/defaults-log.md §1.8）：`--hwaccel auto` 按平台
+   解析成 `cuda`（NVDEC）或 `videotoolbox`（Apple silicon），两者的 ffmpeg 写法在 `flowocr.hwdecode`，下面的机制对两者一样。
+   * NVDEC 在**有前摇的 av1**（首包 pts 为负）上少交付头 1~3 帧：`-ignore_editlist 1` + 整数刻度 `setpts` 平移回原时间轴（`av1_preroll_ticks`，对任何硬解都套用）；
+   * 辅助流跟着硬解一起走：辅路在解码面上缩（`scale_cuda` / `scale_vt`）完再 `hwdownload`；
    * 开跑前试解（`hwaccel_blocker`）先看两路是否正常结束、再把硬解和软解的 pts 列表逐个比，不一致就整段改软解；
      NVDEC 解码面超限建不起解码器时减解码线程重试一次（`-threads:v`，`surface_retry_threads`）；中途按时间桶核对（`FfmpegSource` 的 ① ②）。
 """
@@ -38,7 +39,7 @@ from fractions import Fraction
 from queue import Queue
 from typing import Any, NamedTuple
 
-from flowocr import timeaxis
+from flowocr import hwdecode, timeaxis
 from flowocr.extract import timeline as _tl   # --timeline（decode-buffer）；只有标准库
 from flowocr.extract.framegrid import AuxClock, Axis, SampleClock, Window, rate_of
 
@@ -378,7 +379,8 @@ def build_ffmpeg_cmd(video: str, *, window: Window, axis: Axis, pix: str = "nv12
       时 `-t` 从首个负 pts 起算）。`seek` 早于 `Window.seek_sec` 时（mpegts 上 seek 落晚、往前退过，`window_seek`），窗口之前的帧由 `select` 的范围挡掉。
     * 解码分片的块 `block = (lo, hi)`（整数 pts；`decode_shards`）：`lo` 不是 None 就精确 seek 到那个关键帧前半毫秒、从它起解；
       块终点 `hi` 给了时 `-t` 读到它之后 `BLOCK_PAD_SEC`。
-    * `hwaccel`（**生产默认 `cuda`**）：`-hwaccel X -hwaccel_output_format X`，滤镜链里插 `hwdownload,format=nv12`——丢弃发生在 hwdownload 之前。
+    * `hwaccel`（解析过的名字，`cuda` / `videotoolbox`；**生产默认按平台二选一**）：`-hwaccel X -hwaccel_output_format <X 的解码面格式>`
+      （`hwdecode.input_args`：cuda 是 `cuda`、videotoolbox 是 `videotoolbox_vld`），滤镜链里插 `hwdownload,format=nv12`——丢弃发生在 hwdownload 之前。
     * `aux`（两遍合一遍，flowocr.extract.edge_refine）：`{"clock": AuxClock.as_list(), "scale", "url", "w", "h"}` 给了就**同一次解码分两路**
       （`split`）：采样帧照旧走 stdout，辅助流（`AuxClock` 的条件、缩到 scale、灰度）走 `url`（本机 TCP）。两路各挂一个 showinfo。
     * `preroll_ticks`（`av1_preroll_ticks` 给的）> 0：`-ignore_editlist 1` + 滤镜图最前面（辅路 `split` 之前）`setpts=PTS-刻度`；只配从文件头起解。
@@ -396,7 +398,7 @@ def build_ffmpeg_cmd(video: str, *, window: Window, axis: Axis, pix: str = "nv12
     # `-nostats`：进度行 `frame=… \r` 不换行，会把紧跟着的 showinfo 行粘住（见 SHOWINFO_RE 的说明）
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "info", "-nostdin"]
     if hwaccel:
-        cmd += ["-hwaccel", hwaccel, "-hwaccel_output_format", hwaccel]
+        cmd += hwdecode.input_args(hwaccel)
     if hw_threads is not None:
         cmd += ["-threads:v", str(hw_threads)]
     if preroll_ticks:
@@ -432,13 +434,13 @@ def build_ffmpeg_cmd(video: str, *, window: Window, axis: Axis, pix: str = "nv12
         # **辅路和主路用同一套帧身份**：同一个范围、同一个"上一帧"规则；采样桶换了也选，所以采样帧一定在辅助流里
         b = [f"select='{rng}*{ac.changed(axis)}'"]
         if hwaccel:
-            # **辅助流跟着硬解一起走**（2026-09-20）：在**显存里**缩到小图再下传。
-            # ⚠ `scale_cuda` 不吃 `trunc(iw*r/2)*2` 这种表达式，所以宽高由调用方算好传进来。
+            # **辅助流跟着硬解一起走**（2026-09-20）：在**解码面上**缩到小图再下传（`scale_cuda` / `scale_vt`）。
+            # ⚠ 这两个都不吃 `trunc(iw*r/2)*2` 这种表达式，所以宽高由调用方算好传进来。
             # ⚠ 缩放器和 CPU 那条（swscale）不是同一套：`edge` 数值会差，所以软硬解的 obs 互不复用
             if aux["scale"] < 1.0:
                 if not (aux.get("w") and aux.get("h")):
-                    raise ValueError("硬解的辅路要 aux['w'] / aux['h']：scale_cuda 不吃 trunc(iw*r/2)*2 这种表达式")
-                b.append(f"scale_cuda={aux['w']}:{aux['h']}")
+                    raise ValueError("硬解的辅路要 aux['w'] / aux['h']：解码面上的缩放器不吃 trunc(iw*r/2)*2 这种表达式")
+                b.append(hwdecode.scale_filter(hwaccel, aux["w"], aux["h"]))
             b += ["hwdownload", "format=nv12"]
         elif aux["scale"] < 1.0:
             b.append(f"scale=trunc(iw*{aux['scale']}/2)*2:trunc(ih*{aux['scale']}/2)*2")
@@ -838,7 +840,7 @@ class FfmpegSource:
                 else:
                     self.aux = AuxReader(width=Ws, height=Hs, sink=c["sink"], pts_q=Queue()).start()
                     url = self.aux.url
-                # `w`/`h` 是给 `scale_cuda` 的（硬解那条路），表达式它不吃；软解那条仍按比例算，两边同一组数
+                # `w`/`h` 是给解码面上的缩放器的（硬解那条路），表达式它不吃；软解那条仍按比例算，两边同一组数
                 aux = {"clock": c["clock"], "scale": c["scale"], "url": url, "w": Ws, "h": Hs}
             cmd = build_ffmpeg_cmd(self.video, window=w, axis=axis, pix=self.pix, aux=aux, hwaccel=self.hwaccel,
                                    preroll_ticks=self.preroll_ticks, block=self.block, hw_threads=self.hw_threads, seek=self.seek)

@@ -445,18 +445,30 @@ def ort_server_args(args, device: str) -> list[str]:
     from flowocr.extract import recort
     warm = ",".join(f"{b}x{w}" for b, w in recort.warm_shapes(max(1, args.rec_bucket or 1)))
     cpu = device == "cpu"
+    cuda = not cpu and ocr_args.gpu_ep() == "cuda"   # Apple silicon 的 GPU 是 CoreML：共用 arena / 权重、cuBLAS、TensorRT 都是 CUDA 那边的
     # CPU 上**不按形状分 session、也不预热**（2026-09-25，defaults §1.27）：按形状分 session 是 CUDA EP 每换形状就重规划的对策，CPU EP 没有这个坑，
     # 23 个预热 session 只是白建（每个一池线程 + 一份权重）——gi-s1 60 s `--device cpu` 47.6 / 48.0 → 43.5 / 44.0 s（两个时间点）
-    return ((["--share-mem", "1"] if args.ort_share_mem else [])
+    return ((["--share-mem", "1"] if args.ort_share_mem and (cpu or cuda) else [])
             + (["--warm", f"rec={warm}"] if args.ort_warm and not cpu else [])
             + (["--per-shape", "0"] if cpu else [])
             + ([] if args.ort_spin == "on" else ["--spin", "0"])      # 默认不自旋（owner 2026-09-25，defaults §1.27）
             # 显存两件（defaults §1.41）：arena 按需扩、cuBLAS 工作区 4 MB；CPU 上没有这两样
-            + (["--arena-extend", args.ort_arena_extend] if args.ort_arena_extend != "pow2" and not cpu else [])
-            + (["--cublas-ws", args.ort_cublas_ws] if args.ort_cublas_ws not in ("", "off") and not cpu else [])
-            + ([] if cpu else trt_plan(args)["server_args"])
+            + (["--arena-extend", args.ort_arena_extend] if args.ort_arena_extend != "pow2" and cuda else [])
+            + (["--cublas-ws", args.ort_cublas_ws] if args.ort_cublas_ws not in ("", "off") and cuda else [])
+            + (trt_plan(args)["server_args"] if cuda else [])
+            + (coreml_server_args(args) if not cpu and not cuda else [])
             # 探针 / A/B 用的原样透传（`--threads 4 --per-shape 0` 这类服务端旋钮）：进 config（ADDED_NOOP 只赦免空），整串记 `_meta.ort_server_args`
             + shlex.split(args.ort_server_extra))
+
+
+def coreml_server_args(args) -> list[str]:
+    """Apple silicon 的 GPU（CoreML EP）给推理服务的参数：编译缓存的根（`paths.coreml_root()`）、定死形状的 session 数上限
+    （`--ort-coreml-static-max`；没过 `ocr_args.resolve` 的参数表——判语言的探测——按默认 32）。别的平台返回空表。"""
+    if ocr_args.gpu_ep() != "coreml":
+        return []
+    from flowocr import paths
+    n = getattr(args, "ort_coreml_static_max", None)
+    return ["--gpu-ep", "coreml", "--coreml-cache", str(paths.coreml_root()), "--coreml-static-max", str(32 if n is None else n)]
 
 
 def trt_plan(args) -> dict:
@@ -503,6 +515,10 @@ def gpu_blocker(device: str = "gpu") -> str | None:
     卡数按 `ocr_args.visible_gpu_count` 数（`CUDA_VISIBLE_DEVICES` 或 `nvidia-smi -L`）——`--device gpu:1` 在一卡机器上原来要到 ORT 服务建 session 才报。
     数不到就照旧交给建 session 时报。"""
     import onnxruntime as ort
+    if ocr_args.gpu_ep() == "coreml":            # Apple silicon：GPU 只有 CoreML EP 一条路，卡号只有 0（`ocr_args.resolve_gpu_backend` 已拦过 gpu:N）
+        if "CoreMLExecutionProvider" not in ort.get_available_providers():
+            return f"这份 onnxruntime（{ort.__version__}）没有 CoreMLExecutionProvider（有的是 {ort.get_available_providers()}）"
+        return None if ort_device(device) == "gpu:0" else f"Apple silicon 上只有一个 GPU，要的是 {device}"
     if "CUDAExecutionProvider" not in ort.get_available_providers():
         return f"这份 onnxruntime（{ort.__version__}）没有 CUDAExecutionProvider（有的是 {ort.get_available_providers()}）"
     n = ocr_args.visible_gpu_count()
@@ -605,16 +621,18 @@ def close_clients(*clis) -> None:
                 pass
 
 
-def trial_infer(rec, fast_det) -> None:
+def trial_infer(rec, fast_det, frame_hw: tuple[int, int] | None = None) -> None:
     """GPU 试推理（project-structure 计划："架构、驱动、运行库和实际 det / rec 初始化／试推理检查"）：det 过一帧、rec 过一个裁剪，
     **真走一遍前向**——只建得起模型不算数：缺这张卡的 SASS、cuDNN 找不到引擎、库版本不对，都在第一次前向才炸。
-    走的是管线自己的调用路径，所以试过的就是之后要跑的。"""
-    frame = np.zeros((320, 320, 3), np.uint8)
+    走的是管线自己的调用路径，所以试过的就是之后要跑的。
+    `frame_hw`：det 那一帧的大小，不给是 320×320。CoreML 上给素材的帧大小：每个 det 形状要编译一个定死的 session（冷的约 2 s、缓存约 120 MB 盘、
+    占一个定死名额），320×320 这个形状之后用不上，用素材的帧大小就是之后真跑的那个形状（批 1）。"""
+    frame = np.zeros((*(frame_hw or (320, 320)), 3), np.uint8)
     fast_det.predict(frame)
     rec.predict([np.full((48, 160, 3), 255, np.uint8)], batch_size=1)
 
 
-def resolve_device(args):
+def resolve_device(args, frame_hw: tuple[int, int] | None = None):
     """`--device` -> `(实际设备, 退回原因或 None, build_models 的四元组)`。
 
     * `gpu` / `gpu:N` / `cpu`：原样建。显式 `gpu` 不可用就照常报错——**不回退**，要的就是 GPU；
@@ -646,7 +664,7 @@ def resolve_device(args):
         models = None
         try:
             models = build_models(args, "gpu", rec_start)
-            trial_infer(models[0], models[1])
+            trial_infer(models[0], models[1], frame_hw if ocr_args.gpu_ep() == "coreml" else None)
         except Exception as exc:
             text = str(exc).strip()
             why = f"GPU 试推理失败：{type(exc).__name__}: {text.splitlines()[-1] if text else ''}"
@@ -791,7 +809,7 @@ def check_args(args) -> None:
         raise SystemExit("--refine-fused 要 --reuse-v2（链事件从它来）")
     # ⚠ 2026-09-20 之前这里还拦着 `--hwaccel` + `--refine-fused --refine-aux shared`，
     # 于是开硬解就自动退回两遍回抠（35–105 s），把硬解省下的全吃回去还倒欠。
-    # 现在辅路在显存里 `scale_cuda` 缩完再 `hwdownload`，同一个 ffmpeg 分两路仍然成立。
+    # 现在辅路在解码面上缩（`scale_cuda` / `scale_vt`）完再 `hwdownload`，同一个 ffmpeg 分两路仍然成立。
     if args.trace and args.workers > 1:
         # 子进程的 argv 只换 `--out/--start/--end/--workers`，`--trace` 会**原样传给每个 worker**，
         # 三份轨迹写进同一个文件、最后一个赢——而文件看着一切正常（2026-09-19 自查）。
@@ -926,6 +944,20 @@ def record_backend(args, meta: dict, device: str, det_cli, ort_cli) -> None:
     （服务端 `ort_server.start_trt` 的说明，握手带回来）。跑完之后退回 CUDA EP 的次数在 `_meta.ort.<模型>.trt_oop / trt_err`。"""
     got = {"requested": args.backend, "trt_precision": args.trt_precision, "models": {}}
     plan = {"server_args": []}
+    if device != "cpu" and ocr_args.gpu_ep() == "coreml":
+        # CoreML（Apple silicon）：EP 选项、定死形状的上限、缓存位置、门槛由服务端说（握手的 `coreml`）；按形状退回 CPU / 走动态的计数在 `_meta.ort.<模型>.coreml`
+        for k, cli in (("det", det_cli), ("rec", ort_cli)):
+            info = getattr(cli, "coreml", None)
+            got["models"][k] = ({"backend": "coreml", "compute_units": info["options"].get("MLComputeUnits"),
+                                 "format": info["options"].get("ModelFormat")} if info
+                                else {"backend": "coreml", "fallback": "server: 推理服务没回 CoreML 的说明"})
+            if info:
+                got["coreml"] = info
+        meta["backend"] = got
+        print("[后端] " + "、".join(f"{k} {v['backend']}" + (f"（{v['fallback']}）" if v.get("fallback") else
+                                                           f"（{v['format']}、{v['compute_units']}）")
+                                   for k, v in got["models"].items()), flush=True)
+        return
     if device == "cpu":
         got["why"] = "--device cpu"
     else:
@@ -1041,6 +1073,7 @@ def settle_hwaccel(args, hw_probe, hw_pool, meta: dict) -> None:
     """**硬解开不开得了，先试解几格**（同 `--workers` 的老规矩：开不了就退回去、打印原因、meta 记生效值）。
     NVDEC 在有前摇的 av1 上少交付 1~3 帧（`gi-s2` 连 pts 0.000 都不交付）；进了默认就不能让这类素材整段跑不了。
     判据：两路试解都正常结束、硬解和软解交出的 pts 列表逐个相同（`framesource.hwaccel_blocker`）。
+    `args.hwaccel` 到这里已是解析过的值（`auto` 在 `ocr_args.resolve` 里按平台解析，config 记的也是它）；回退语义对 cuda / videotoolbox 一样。
     试解在起动时就在后台跑了（`hw_probe`，和建模型并行），这里取结论；开不了就把 `args.hwaccel` 置空、原因记 `_meta.hwaccel_blocked`；
     撞上 NVDEC 解码面超限、减线程重试过了的，选中的线程数放进 `args.hw_threads`（取帧层的每个硬解 ffmpeg 都带它），记 `_meta.hwaccel_retry`。"""
     args.hw_threads = None
@@ -1641,6 +1674,15 @@ def final_meta(args, meta: dict, loop: Loop, source, edge, clis: dict) -> None:
         if _cli is not None:                       # ORT 那条路的分因数据（ortclient.stats 的说明）
             meta.setdefault("ort", {})[_tag] = _st = _cli.stats()
             _st["provider"] = _cli.provider_for(_tag)    # 默认拓扑下 det / rec 两个 client 都带着两个模型，按这个模型取
+            _sides = meta["ort"].get(f"{_tag}_side") or []
+            _st["shape_calls"] = ocr_parallel.add_counts([x.pop("shape_calls", {}).get(_tag, {}) for x in [_st] + _sides])
+            _cm = [x.get("coreml") for x in [_st] + _sides if x.get("coreml")]
+            if _cm:                                   # CoreML 的计数也是服务端累计的：取几条连接里最新（计数最大）的那份
+                _st["coreml"] = max(_cm, key=ocr_parallel.coreml_total)
+                if _st["coreml"].get("dyn_calls") or _st["coreml"].get("cpu_calls"):
+                    print(f"[后端] {_tag}：{_st['coreml'].get('dyn_calls', 0)} 次走动态形状的 CoreML session、"
+                          f"{_st['coreml'].get('cpu_calls', 0)} 次退回 CPU EP" + (f"（{_st['coreml']['why'][:200]}）" if _st["coreml"].get("why") else ""),
+                          flush=True)
             for _k in ("trt_oop", "trt_err"):         # 服务端的累计数，几条连接里最后看到的最大（rec 的旁路连接也在回信里带）
                 _v = max([_st.get(_k, 0)] + [x.get(_k, 0) for x in (meta["ort"].get(f"{_tag}_side") or [])])
                 if _v:
@@ -1798,7 +1840,7 @@ def main() -> int:
             width=W, height=H, hwaccel=args.hwaccel)
     tl.mark("boot", "probed")
     try:
-        device, fallback, (rec, fast_det, det_cli, ort_cli) = resolve_device(args)
+        device, fallback, (rec, fast_det, det_cli, ort_cli) = resolve_device(args, (H, W))
     except BaseException:
         if dec is not None:
             dec.close()

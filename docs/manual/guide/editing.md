@@ -26,26 +26,26 @@
 
 - **Actor 列（区域与分组）**：记录区域编号（如 `r3`；主轨的行也写它所在的区域号，同一条主轨可以跨几个区域）。用 `default_all` 导出时，主轨之外的行会带分组前缀：`near_main/r02`（疑似主轨）、`speech/r03`（疑似台词）、`scene/r05`（画面字）、`ui/r07`（疑似常驻 UI）、`noise/r12`（疑似识别噪声）。
   - 主轨漏了一句时，在 Aegisub 里按 Actor 排序，先翻 `near_main/` 和 `speech/`，把漏掉的那行直接复制回你的主字幕稿就行。
-- **Effect 列（`fo:…`）**：存着给第 4 步排版用的元数据（原文框、打字机时长、运动轨迹等），平时不用动它。其中 `grp=` 记着这一行为什么归到这一组（几个理由用 `+` 连起来），带 `main-hidden` 的（如 `grp=band+main-hidden`）是在主轨里被当成杂行藏掉的条目。
+- **Effect 列（`fo:…`）**：存着给第 4 步排版用的元数据（原文框、打字机时长、运动轨迹等），平时不用动它。如需在单行微调底板/方向或让 AI Agent 程序化改写字幕稿，见[精确参考·字幕稿程序化编辑与排版契约](../reference/script-ass-editing.md)。
 - **正文与卡拉 OK 计时**：正文前面有一个位置和字号标签块。字幕稿里预览不到打字机动画（第 4 步的最终 ASS 里才有）；如果想手动微调某一行的逐字节奏，在正文里加 `\k` 卡拉 OK 标签即可，Aegisub 的卡拉 OK 模式支持逐字调。
 - **剧本富文本与占位符**：来自原文匹配的字幕稿里还可能带有颜色、粗体、Ruby 注音或玩家名占位符，改法见[原文匹配·剧本样式与 Ruby](matching.md#剧本里的样式与-ruby)和[运行时才定的字](matching.md#4-运行时才定的字玩家名性别称谓宠物名)。
 
 ## 改完字幕稿出特效（`flowocr-typeset`）
 
-改完并保存字幕稿后，运行第 4 步重新生成最终叠加 ASS：
+改完并保存字幕稿后，运行第 4 步重新生成最终叠加 ASS（第 3 步拒绝覆盖已有字幕稿时，报错里列的就是这几行命令）：
 
 ```powershell
-# 默认成品样式，生成 v-default.ass
-flowocr-typeset out\v\v-default.script.ass
+# 默认成品样式，生成 v.ass（全部轨的稿 v-all.script.ass 同理生成 v-all.ass）
+flowocr-typeset out\v\v.script.ass
 
 # 如果下一步要用 --inpaint 抹掉原文烧录，这一步要加 plate_src=erase
-flowocr-typeset out\v\v-default.script.ass --opt plate_src=erase
+flowocr-typeset out\v\v.script.ass --opt plate_src=erase
 
 # 换成 dev 的样子（区域编号、按轨分字色）；条目范围不变，要全部区域得在第 3 步用 --preset dev
-flowocr-typeset out\v\v-default.script.ass --preset dev
+flowocr-typeset out\v\v.script.ass --preset dev
 
 # 手里只有最终特效 ASS、想还原回可编辑字幕稿（已有字幕稿时不覆盖，强制覆盖加 --force）
-flowocr-typeset out\v\v-default.ass --restore
+flowocr-typeset out\v\v.ass --restore
 ```
 
 ### 编辑行为说明
@@ -66,54 +66,46 @@ flowocr-typeset out\v\v-default.ass --restore
 | `plate_fill` | `RRGGBB`（可带 `#`） | `101010`（近黑） | 底板颜色 |
 | `plate_opacity` | 0–100 | `94`；`plate_src=erase` 时 `30` | 底板不透明度（%） |
 
-- 原文和译文都垫时，两块并成一个形状画。
-- **形状**：`rows` 每行一块，各贴各的字宽；`tidy` 在逐行的基础上补上行间的缝、对齐相近的边——左右沿各自看，差不到一个字宽的往外扩齐，差得多的照旧留台阶（两行半的段落：前两行对齐，最后半行单独收窄）；`block` 每条字幕画成一整块矩形。形状只管画出来的底板，要抹的范围总是逐行贴着原文。
+- 原文和译文都垫时，两块并成一个形状画；`plate_shape` 三档几何细则见[精确参考·底板形状几何规则](../reference/script-ass-editing.md#底板形状几何规则plate_shape)。
 - **浅色底**：底色偏亮（比如白色）且不透明度不低于 50% 时，正文自动换成深色字。
 
 ```powershell
 # 底板边缘修整齐
-flowocr-typeset out\v\v-default.script.ass --opt plate_shape=tidy
+flowocr-typeset out\v\v.script.ass --opt plate_shape=tidy
 
 # 抹原文烧录：原文记下范围留给第 5 步 --inpaint 抹，译文不垫底
-flowocr-typeset out\v\v-default.script.ass --opt plate_src=erase
+flowocr-typeset out\v\v.script.ass --opt plate_src=erase
 
 # 抹原文后再给译文垫一层薄底（默认 30%）
-flowocr-typeset out\v\v-default.script.ass --opt plate_src=erase --opt plate_tr=on
+flowocr-typeset out\v\v.script.ass --opt plate_src=erase --opt plate_tr=on
 
 # 原文不盖、只给译文垫底
-flowocr-typeset out\v\v-default.script.ass --opt plate_src=keep
+flowocr-typeset out\v\v.script.ass --opt plate_src=keep
 ```
 
 > **抹原文的稿预览时原文还在**：`plate_src=erase` 只把要抹的范围记成不显示的注释行，在 mpv、Aegisub 里看，原文和译文叠在一起；烧录时加 `flowocr-burn --inpaint` 才是成品的样子（见[先抹原文再烧录](burn.md#2-先抹原文再烧录--inpaint)），不加 `--inpaint` 烧出来原文也还在。
 
-**只改某一行**：在那一行 Effect 列 `fo:` 里的 `;plate` 后面追加 `;plate_tr=on|off` 或 `;plate_shape=rows|tidy|block`，只管这一行画出来的底板（原文怎么处理、要不要抹仍按整份；样式是 `Panel` 的行（阅读面板）按整份画，写了不起作用）。比如整份抹原文时，给看不清的一行加 `;plate_tr=on` 垫一层薄底。想让某一行既不垫底板也不抹，删掉 `;plate`。
+如需仅对某一行单独开关译文底板或改底板形状，见[精确参考·Effect 列微语法](../reference/script-ass-editing.md#effect-列fo微语法与单行覆写)。
 
 ## 倾斜的文字
 
-原文是斜着的（斜排的 logo 和界面字、倾斜的竖排、《魔裁》辩论屏的发言），第 3 步按检测到的角度在那一行行首写 `\org(x,y)\frz<角度>`（逆时针为正）：第 4 步把这一行的译文和底板一起绕 `\org` 转，竖排的几列整组转，打字机行的底板照样随字变长，烧录抹原文也只抹转过的那一条范围（不是外接的正框）。转出的高差（行首到行尾高了多少）不到 6 px 或不到行高的五分之一的不写：这多半不是真斜，而是大小不一的字（大号首字、大写字母、下伸的 g、y）把检测框带斜了。觉得不该转就删掉这两个 tag，要改角度就改 `\frz` 的数；台词字幕带一般不转。
+原文是斜着的（斜排 logo、倾斜竖排、《魔裁》辩论屏发言）时，第 3 步会自动记下倾斜角度，第 4 步连同译文和底板一起旋转，第 5 步抹原文也只抹旋转后的条带。觉得某行不该转，在 Aegisub 里删掉行首的 `\org` 和 `\frz` 标签即可；生成门槛与细节见[精确参考·倾斜文字](../reference/script-ass-editing.md#倾斜文字org--frz)。
 
 ## 竖排文字（日文综艺 / 竖排说明字）
 
-遇到日文综艺或信息卡里的竖排文字时，第 3 步会把竖排的几列写成带 `col` 标记的一行，一列一段，用 `\N` 分隔（画面两头隔得远的列会各自成行）。这类说明字多半不在主轨里，要用 `default_all`（或 `script --opt keep=all`）才导得出、画得出。
+遇到日文综艺或信息卡里的竖排文字时，第 3 步会把竖排的几列合成一行，一列一段，用 `\N` 分隔（画面两头隔得远的列会各自成行）。这类说明字多半不在主轨里，要用 `default_all`（或 `script --opt keep=all`）才导得出、画得出。
 
 第 4 步会根据你的译文语言自动决定摆法：
-- **译文含中日韩文字**：默认竖着画回原来那几列，标点自动转成竖排写法；夹在中间的 1–2 个半角字母或数字横排挤一格，更长的整段侧躺。如果你的分段数和原文列数一样，就按你的分段来；否则自动从右往左分列，写不下时先往下延伸、再往左加列、最后才缩字号。
-- **译文不含中日韩文字（如英文）**：默认横着排成一块，居中压在原来那几列上，行长均衡、只在空格处断行，打字机按单词依次显出。
+- **译文含中日韩文字**：默认竖着画回原来那几列，标点自动转成竖排写法；夹在中间的 1–2 个半角字母或数字横排挤一格，更长的整段侧躺。分段数和原文列数一样就按你的分段来，否则自动从右往左分列。
+- **译文不含中日韩文字（如英文）**：默认横着排成一块居中压在原列上，行长均衡、只在空格处断行，打字机按单词依次显出。
 
 ![日文竖排说明字译成中文竖排回填与英文自动横排效果对比](../../assets/vertical-text-demo.png)
 
 ### 竖排常用选项
 
-- **强制方向**：整份加 `--opt flow=v`（强制竖排）或 `--opt flow=h`（强制横排），默认 `auto`；单行可在 Effect 列 `fo:` 里加 `;flow=v` 或 `;flow=h`。
-- **底板与抹原文**：竖排、横排两种摆法都能配底板和[先抹原文](burn.md#2-先抹原文再烧录--inpaint)，开关和别的行一样（`--opt plate_…`、`--burn inpaint`）；抹原文只抹原来那几列，横排英文伸出原列的部分不抹。横排时默认先盖原来那几列、再逐行盖英文；`plate_shape=block` 换成一整块，`plate_src=keep` 只盖英文。
-- **横排英文字体**：默认使用随包自带的窄体 **Barlow Condensed**，比微软雅黑少折行；用 `--opt latin_font=<字体名>` 换字体（字宽按这个字体重新量），给空（`--opt latin_font=`）则跟随样式字体。同样窄的备选是 PT Sans Narrow（不随包）：自己下载字体文件，设 `FLOWOCR_FONTS` 指到放它的目录，再 `--opt "latin_font=PT Sans Narrow"`（字体名带空格，整个参数加引号）。
-  - 在 mpv / Aegisub 预览第 4 步 ASS 时，如果系统没装 Barlow Condensed，播放器会退回 Arial 等较宽字体导致英文冲出底板（第 5 步烧录不受影响）。解决办法是把自带字体装进系统，或给 mpv 加上 `--sub-fonts-dir=<字体目录>`。这个目录在哪，用装了 flowocr 的那个 Python 打出来（直接装的在 `uv tool` 目录里；Linux 把 `Scripts\python.exe` 换成 `bin/python`）：
-    ```powershell
-    & "$(uv tool dir)\flowocr\Scripts\python.exe" -c "from flowocr.output import export; print(export.FONTS_BUNDLED)"
-    ```
-  - 使用不在 `C:\Windows\Fonts` 里的自定义字体文件时，设环境变量 `FLOWOCR_FONTS=<字体目录>`（第 4、5 步都要设；设了之后如需继续用自带 Barlow Condensed，把它的字体文件一并拷进该目录）。部分走 fontconfig 的 ffmpeg 构建看不到用户字体目录，也认不出 `Bahnschrift Condensed` 这类可变字体里的命名样式；找不到时会悄悄换字体，第 4 步会打一行提示。
-- **手动微调**：拖动 `\pos` 只挪译文、盖原文的底板和要抹的区域留在原列（删掉 `\pos` 还原）；改 `\fs` 只改译文字号；加 `\k` 只改译文显出的节奏，原文那几列还是各自出现时才盖、才抹；改 `\an` 对这种行不起作用。
-- **已知限制**：竖排译文按列逐字显出，底板不跟着字长；带 `col` 标记的行（竖着画回、横着排成块的都算）不修整齐，`plate_shape=tidy` 对它们等同 `rows`；竖着长出来的打字机建轨还认不出，常整列一起出现；注音和行里加的 Ruby 不画；竖排里正着立的半角字母（提问框的「Q」）转过去读有时会丢。
+- **强制方向**：整份加 `--opt flow=v`（强制竖排）或 `--opt flow=h`（强制横排），默认 `auto`。
+- **底板与抹原文**：竖排、横排都能配底板和[先抹原文](burn.md#2-先抹原文再烧录--inpaint)，开关与普通行一致；抹原文只抹原来那几列，横排英文伸出原列的部分不抹。
+- **横排英文字体与预览**：默认使用随包窄体 **Barlow Condensed**（`--opt latin_font=<字体名>` 可换）。在 mpv / Aegisub 预览时若系统未装该字体，英文容易冲出底板（第 5 步烧录不受影响），可把自带字体装进系统或给 mpv 传 `--sub-fonts-dir`。查找随包字体目录的命令、`FLOWOCR_FONTS` 自定义字体目录、单行覆写与竖排已知限制见[精确参考·竖排文字底层细节](../reference/script-ass-editing.md#竖排文字col字体微调与限制)。
 
 ## 字体与播放器提醒
 

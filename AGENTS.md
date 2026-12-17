@@ -71,6 +71,7 @@ python dev_tools\track_health.py <x-tracks.json> --hours <h>   # 改完 build_tr
 | 跑 A/B、报墙钟 | [A/B 的规矩](docs/dev-guide/verification.md#ab-的规矩)、[墙钟](docs/dev-guide/verification.md#墙钟按差幅分档读owner-2026-09-05) |
 | 改提取层（`run_ocr2`、解码、推理、复用判据） | [架构说明](docs/architecture/README.md) 的帧身份 / 推理服务 / obs 复用判据三节；改完过打字机真值 |
 | 改建轨、聚类、常驻 UI、名牌 | [已知的坑](docs/dev-guide/pitfalls.md) |
+| 改 CLI 参数或用户看得见的行为后改手册 | [使用手册跟着改](docs/dev-guide/README.md#使用手册跟着改) |
 | 翻或加一个默认值 | [defaults.md](docs/architecture/defaults.md)（逐条历史依据与未采纳实验见 [defaults-log.md](docs/architecture/defaults-log.md)） |
 | 改一级产物格式、写读产物的下游 | [artifacts.md](docs/architecture/artifacts.md) |
 | 改字幕稿（`*.script.ass`）、叠加排版、阶段 4 特效或竖排 | [script-ass.md](docs/architecture/script-ass.md) |

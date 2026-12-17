@@ -16,17 +16,23 @@
 
 | 文档 | 主题 | 状态 |
 | --- | --- | --- |
-| [manual/README.md](manual/README.md) | 使用手册首页：按目标选路线、两级目录与图文示例总览 | 规范 |
-| [manual/quickstart/install.md](manual/quickstart/install.md) | 第一级·快速上手：系统要求与安装（Windows / Linux WSL2） | 规范 |
+| [manual/README.md](manual/README.md) | 使用手册首页：按目标选路线、三级目录与图文示例总览 | 规范 |
+| [manual/quickstart/install.md](manual/quickstart/install.md) | 第一级·快速上手：系统要求与安装（Windows / Linux WSL2 / macOS Apple silicon） | 规范 |
 | [manual/quickstart/first-run.md](manual/quickstart/first-run.md) | 第一级·快速上手：第一次跑通（三步出效果与预览） | 规范 |
 | [manual/quickstart/workflows.md](manual/quickstart/workflows.md) | 第一级·快速上手：三种常见用法（SRT / 画面文字翻译 / 对上游戏原文） | 规范 |
-| [manual/guide/outputs.md](manual/guide/outputs.md) | 第二级·完整指南：输出格式、产物命名、6 个预设与逐轨导出 | 规范 |
+| [manual/guide/use-with-agent.md](manual/guide/use-with-agent.md) | 第二级·完整指南：通过 Prompt 让 AI Agent 调用 FlowOCR（要点、护栏与 6 组示例） | 规范 |
+| [manual/guide/outputs.md](manual/guide/outputs.md) | 第二级·完整指南：输出格式、7 个预设选型与主要产物 | 规范 |
 | [manual/guide/editing.md](manual/guide/editing.md) | 第二级·完整指南：字幕稿编辑、Aegisub 样式、底板、竖排文字、时间疑点 | 规范 |
 | [manual/guide/matching.md](manual/guide/matching.md) | 第二级·完整指南：原文匹配（游戏文本包、Naninovel、显示组、名牌、分行与 Ruby） | 规范 |
 | [manual/guide/burn.md](manual/guide/burn.md) | 第二级·完整指南：烧进视频（底板烧录 vs `--inpaint` 抹原文、规格与离线 LaMa） | 规范 |
-| [manual/guide/tuning.md](manual/guide/tuning.md) | 第二级·完整指南：精度档位、GPU/CPU、TensorRT、小字、局部识别、多语言与离线模型 | 规范 |
-| [manual/guide/extensions.md](manual/guide/extensions.md) | 第二级·完整指南：自定义扩展（匹配器、输出预设与排版特效） | 规范 |
+| [manual/guide/tuning.md](manual/guide/tuning.md) | 第二级·完整指南：精度档位、GPU/CPU/CoreML、TensorRT、小字、多语言与离线模型 | 规范 |
+| [manual/guide/extensions.md](manual/guide/extensions.md) | 第二级·完整指南：自定义扩展简介（匹配器、输出预设与排版特效） | 规范 |
 | [manual/guide/faq.md](manual/guide/faq.md) | 第二级·完整指南：常见问题与排错 | 规范 |
+| [manual/reference/README.md](manual/reference/README.md) | 第三级·精确参考（Agent 操作入口）：五阶段命令速查、硬不变量与按任务路由表 | 规范 |
+| [manual/reference/cli-and-matching.md](manual/reference/cli-and-matching.md) | 第三级·精确参考：产物命名、`flowocr-export`、完整显示组/回显、`gtdbundle`、`--viewport` 与烧录规格 | 规范 |
+| [manual/reference/script-ass-editing.md](manual/reference/script-ass-editing.md) | 第三级·精确参考：Agent 程序化编辑 `*.script.ass` 契约、`fo:` 微语法、倾斜/竖排细节与 `timing-check --json` | 规范 |
+| [manual/reference/tuning-and-env.md](manual/reference/tuning-and-env.md) | 第三级·精确参考：`--regions` JSON Schema、CoreML/TensorRT 底层开关、阶段 2 进阶开关与环境变量总表 | 规范 |
+| [manual/reference/extensions.md](manual/reference/extensions.md) | 第三级·精确参考：自定义扩展 Python 入口签名、模板、模块级声明与兼容边界 | 规范 |
 | [manual/examples/README.md](manual/examples/README.md) | 图文示例导览 | 规范 |
 | [manual/examples/rpg-walkthrough.md](manual/examples/rpg-walkthrough.md) | 图文示例：RPG 实况全流程手把手教程 | 规范 |
 | [manual/examples/screen-translation.md](manual/examples/screen-translation.md) | 图文示例：全画面多位置与竖排文字翻译 | 规范 |

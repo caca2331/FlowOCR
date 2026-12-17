@@ -143,7 +143,7 @@ CLI 参数已声明和解析，不代表传到了底层对象（rec `batch_size`
 
 - **拆流程**：拆成两半后逐个核对每个字段归哪一半，不要只补报错路径。
 - **删代码**：按语法块删，不按行区间删（删 `--rec-lookahead` 时曾连带把 `--rec-window` 删成空操作），并配 AST 接线守卫与运行时计数自检。
-- **验区域/缝合改动**：不能只比 `default_all.srt`（它导出全部区域，字幕带被缝进别的区域时逐字节不变）；须比主轨 SRT（`default_srt`）或区域成员。
+- **验区域/缝合改动**：不能只比全部区域的 SRT（`<tag>-all.srt`，`default_srt keep=all`；它导出全部区域，字幕带被缝进别的区域时逐字节不变）；须比主轨 SRT（`default_srt`）或区域成员。
 - **批结果少返回**：不要压缩列表导致下游 `zip` 整体错位，须按下标回填 `None`（`recpool`）。
 
 ### 等一个一定会来的东西，必须留出口
@@ -159,6 +159,7 @@ CLI 参数已声明和解析，不代表传到了底层对象（rec `batch_size`
 - 不在会起子进程的进程里阻塞读 stdin（子进程继承句柄会死锁）。
 - Chocolatey 的 `ffmpeg.exe` 可能是启动器：失败清理须先停启动器，再等真实 FFmpeg 退出，否则输出/临时 ASS 被锁。
 - Job Object 管不住 venv `Scripts\python.exe` 启动器下的孙进程：收尾须按进程树（ppid 闭包）确认清空；停任务后核一遍进程树（曾有 3.7 GB 孤儿进程被误当外部负载）。
+- 孤儿的 ppid 各平台不同：Windows 上仍指着死掉的父进程，Linux 上归到设成 subreaper 的监督者，macOS 上归 launchd（pid 1）、ppid 闭包找不到，监督者按每趟 worker 环境里的标记（`supervisor.TRIP_ENV`）认。
 - 共享推理服务靠 `--exit-on-stdin-eof` 自退出，不靠 pid 探活（Windows 句柄未释放时 pid 仍存在）。
 
 ### ffmpeg 与管道
@@ -166,7 +167,7 @@ CLI 参数已声明和解析，不代表传到了底层对象（rec `batch_size`
 - 始终加 `-nostats`：`\r` 结尾的进度行会粘住下一行 `showinfo`。
 - 管道里 `grep` / `sed` / `awk` 写文件加 `--line-buffered`（见 [长任务的纪律](README.md#长任务的纪律)）。
 - 选帧不用 `-vf fps=N`（缺口处会复制补帧造假观测）；用 `select` 按时间桶选 + `-fps_mode passthrough`。
-- `-hwaccel cuda` 须配 `-hwaccel_output_format cuda`，否则每帧下载回内存。
+- `-hwaccel cuda` 须配 `-hwaccel_output_format cuda`（videotoolbox 配 `videotoolbox_vld`，写法集中在 `flowocr.hwdecode`），否则每帧下载回内存。
 - 截单帧烧叠加 ASS 时，`-ss` 放 `-i` 前会把输出时间轴归零导致 `subtitles`/`ass` 滤镜画成片头内容；必须加 `-copyts`。
 
 ### 别把 CUDA 库目录塞进 `PATH`

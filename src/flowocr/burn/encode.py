@@ -1,17 +1,21 @@
 """阶段 5 的编码器选择和质量参数：按 owner 定的先后挑编码器，按目标 VMAF 在源视频上抽几段试压、搜出达标的最大质量值（文件最小）。
 
 **编码器**（owner 2026-10-30）：有 H.265 硬件编码器就用它；否则 H.264 硬件编码器；都没有用 libx264。libx265 太慢不进自动选择，可以指定。
-"质量"对软件编码器是 CRF，对硬件编码器是它的恒定质量参数（NVENC 的 `-rc vbr -cq <q> -b:v 0`）。
+Apple silicon 上的硬件编码器 VideoToolbox（`hevc_videotoolbox` / `h264_videotoolbox`）不进自动选择、只能指定（owner 2026-12-16）：
+同画质文件比 libx264 大 1.07–3.4 倍，单独编码在 M5 Pro 上也比它慢 3–5 倍，所以 Mac 上 `auto` 落到 libx264。
+显式 `-allow_sw 0`：硬件编不了时报错，不悄悄换成苹果的软件编码器。
+"质量"对软件编码器是 CRF，对硬件编码器是它的恒定质量参数（NVENC 的 `-rc vbr -cq <q> -b:v 0`，VideoToolbox 的 `-q:v`）。
+方向不同（`up`）：CRF、NVENC 的 cq 越大文件越小；VideoToolbox 的 `-q:v`（1–100）越大画质越高、文件越大。
 能不能用按真压几帧判：ffmpeg 列出了 nvenc 不等于有能用的 N 卡。QSV、AMF 的参数照 ffmpeg 的选项写，没在真卡上验过。
 
 **质量值**（owner 2026-10-31："压出来的成品和输入的质量应该差不多……可能会稍大一点"）：目标 VMAF 95（`TARGET`）。
-默认值按同一画质保守取（hevc / h264 硬件 26、libx264 14：5 个游戏实况片段里最差的也有 95.7），短视频不搜、直接用它；
+默认值按同一画质保守取（NVENC 26、libx264 14：5 个游戏实况片段里最差的也有 95.7；VideoToolbox 72，见 `VT_Q`），短视频不搜、直接用它；
 不短于 `AUTO_MIN_S` 的默认搜（搜一次约 150 s，约占 inpainting default 档处理时间的 16%，换来的文件比默认值小 12–31%）。
 QSV、AMF、libx265 的默认值没量过，照同类填的。
 
 **搜法**（`Prober`）：拿源视频当输出的近似（修补只动底板那一小块，内容复杂度相近），不跑修补。在范围里等距取 n 段、每段 `SEG` 秒，
 按输出的尺寸、帧率无损存一份作参照；每个候选质量值把各段压一遍、对参照算 VMAF（ffmpeg 自带的 libvmaf，默认模型 vmaf_v0.6.1），
-全部抽样帧的均值达到目标就往大（省体积）走、不到就往小走：先试默认值，之后插值或二分。
+全部抽样帧的均值达到目标就往省体积的方向走、不到就往画质高的方向走：先试默认值，之后插值或二分。
 无损参照、VMAF 打分（libvmaf 按逻辑核数开线程）和软件编码器的试压都是纯 CPU 的子进程，单独降优先级（`flowocr.priority.child_kwargs`）；
 硬件编码器的试压不降。几步一个接一个跑，降了的那步不会让 GPU 上的活干等。
 """
@@ -36,26 +40,35 @@ SEG = 3.0
 THREADS = os.cpu_count() or 4
 HVC1 = ["-tag:v", "hvc1"]
 """H.265 在 mp4 里标 hvc1，苹果系播放器才认。"""
+VT_Q = 72
+"""VideoToolbox 的默认 `-q:v`（H.265 / H.264 共用）：同样那 5 段上两个编码器最差一段都过 95（HEVC 95.56、H.264 95.66），
+余量和 libx264 14、NVENC 26 相当。同画质下文件比 libx264 大（gi +27%、sz 3.2 倍）。"""
 
 
 def _nv(name: str, tag: list[str]) -> dict:
     return {"args": lambda q: ["-c:v", name, "-preset", "p4", "-rc", "vbr", "-cq", str(q), "-b:v", "0", *tag]}
 
 
+def _vt(name: str, tag: list[str]) -> dict:
+    return {"args": lambda q: ["-c:v", name, "-q:v", str(q), "-allow_sw", "0", *tag], "up": True}
+
+
 ENCODERS = {
     "hevc_nvenc": {**_nv("hevc_nvenc", HVC1), "q": 26, "range": (12, 40)},
     "hevc_qsv": {"args": lambda q: ["-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", str(q), *HVC1], "q": 26, "range": (12, 40)},
     "hevc_amf": {"args": lambda q: ["-c:v", "hevc_amf", "-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q), *HVC1], "q": 26, "range": (12, 40)},
+    "hevc_videotoolbox": {**_vt("hevc_videotoolbox", HVC1), "q": VT_Q, "range": (30, 95)},
     "h264_nvenc": {**_nv("h264_nvenc", []), "q": 26, "range": (10, 38)},
     "h264_qsv": {"args": lambda q: ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", str(q)], "q": 26, "range": (10, 38)},
     "h264_amf": {"args": lambda q: ["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q), "-qp_b", str(q)], "q": 26, "range": (10, 38)},
+    "h264_videotoolbox": {**_vt("h264_videotoolbox", []), "q": VT_Q, "range": (30, 95)},
     "libx264": {"args": lambda q: ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(q)], "q": 14, "range": (10, 38)},
     "libx265": {"args": lambda q: ["-c:v", "libx265", "-preset", "fast", "-crf", str(q), "-x265-params", "log-level=error", *HVC1],
                 "q": 20, "range": (12, 40)},
 }
-"""名字 -> ffmpeg 参数（质量 q 进去）、默认质量、搜索的范围。"""
+"""名字 -> ffmpeg 参数（质量 q 进去）、默认质量、搜索的范围；`up` 为真的编码器 q 越大画质越高（没写就是越大文件越小）。"""
 AUTO = ("hevc_nvenc", "hevc_qsv", "hevc_amf", "h264_nvenc", "h264_qsv", "h264_amf", "libx264")
-"""自动选择的先后（owner 2026-10-30）。"""
+"""自动选择的先后（owner 2026-10-30）；VideoToolbox 不在里面（owner 2026-12-16）。"""
 SOFTWARE = ("libx264", "libx265")
 """CPU 上编码的（`--device cpu` 只认这些），其余是硬件编码器。"""
 AUTO_MIN_S = 1800
@@ -188,26 +201,31 @@ class Prober:
         return r
 
     def search(self, target: float) -> dict:
-        """达到 target 的最大整数质量值（假定分数随 q 单调降）。先试默认值，之后夹住"达标 lo、不达标 hi"往里收：
-        两头都真试过就按分数线性插值猜下一个（分数随 q 近似线性，通常两三次收住），有一头是越界的虚端就二分。
-        到下限还不达标就取下限（met=False）；到上限还达标就取上限。"""
-        qmin, qmax = ENCODERS[self.encoder]["range"]
-        d = min(max(ENCODERS[self.encoder]["q"], qmin), qmax)
+        """达到 target 的文件最小的整数质量值。在"省体积"的坐标 u 上搜（CRF / NVENC 的 u = q；`up` 的编码器 u = −q），
+        假定分数随 u 单调降。先试默认值，之后夹住"达标 lo、不达标 hi"往里收：两头都真试过就按分数线性插值猜下一个
+        （分数随 q 近似线性，通常两三次收住），有一头是越界的虚端就二分。到画质最高的一端还不达标就取那一端（met=False）；
+        到最省体积的一端还达标就取那一端。"""
+        e = ENCODERS[self.encoder]
+        sign = -1 if e.get("up") else 1
+        qmin, qmax = e["range"]
+        d = min(max(e["q"], qmin), qmax)
+        umin, umax = sorted((sign * qmin, sign * qmax))
         seen, sc = [], {}
 
-        def ok(q):
-            r = self.probe(q)
-            seen.append(q)
-            sc[q] = r["vmaf"]
-            return sc[q] >= target
-        lo, hi = (d, qmax + 1) if ok(d) else (qmin - 1, d)       # 越界的那头是虚的、没试过
+        def ok(u):
+            r = self.probe(sign * u)
+            seen.append(sign * u)
+            sc[u] = r["vmaf"]
+            return sc[u] >= target
+        ud = sign * d
+        lo, hi = (ud, umax + 1) if ok(ud) else (umin - 1, ud)    # 越界的那头是虚的、没试过
         while hi - lo > 1:
             if lo in sc and hi in sc:
                 m = min(max(lo + math.floor((sc[lo] - target) / (sc[lo] - sc[hi]) * (hi - lo)), lo + 1), hi - 1)
             else:
                 m = (lo + hi) // 2
             lo, hi = (m, hi) if ok(m) else (lo, m)
-        q = max(lo, qmin)
+        q = sign * max(lo, umin)
         r = self.probe(q)
         return {"target": target, "q": q, "met": r["vmaf"] >= target, "vmaf": r["vmaf"], "kbps": r["kbps"],
                 "default_q": d, "default_kbps": self.probe(d)["kbps"], "tried": seen,

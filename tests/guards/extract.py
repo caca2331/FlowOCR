@@ -11,6 +11,29 @@ from pathlib import Path  # noqa: F401
 
 from guards._common import *  # noqa: F401,F403
 
+import contextlib as _contextlib
+import functools as _functools
+
+
+@_contextlib.contextmanager
+def on_platform(system: str, machine: str):
+    """把 `platform.system` / `machine` 换成假的（`hwdecode.apple_silicon`、`ocr_args.gpu_ep`、`coreml_ep.apple_silicon` 都读它）：
+    按平台分支的代码在哪台机器上都测得到每一支。"""
+    import platform
+    from unittest import mock
+    with mock.patch.object(platform, "system", lambda: system), mock.patch.object(platform, "machine", lambda: machine):
+        yield
+
+
+def as_windows(fn):
+    """装饰守卫：整个守卫按 Windows（x86-64）跑。测 NVIDIA 那条路（CUDA EP、TensorRT、半精度 det）的守卫用它，
+    Apple silicon 上解析参数时就拦掉的值（`--backend trt` 等）在这些守卫里照样测得到。"""
+    @_functools.wraps(fn)
+    def run(*a, **k):
+        with on_platform("Windows", "AMD64"):
+            return fn(*a, **k)
+    return run
+
 
 def t_shm_attach_untracked() -> None:
     """挂接别人建的共享内存段，挂接方退出不能把段带走（2026-10-17 WSL 上的 Linux 试跑）：POSIX 上 CPython 3.12 挂接也登记进
@@ -840,6 +863,7 @@ def t_detpost() -> None:
 
 
 
+@as_windows                 # 核的是 NVIDIA / CPU 机器上的服务参数（Apple silicon 上默认不预热，见 t_coreml_backend）
 def t_audit_perf0925() -> None:
     """perf-nightly-0925 实验 审计（2026-09-25，Claude / Codex 两份）的整改，逐条钉行为：
     ① det 的 yml 读法对着冻结的 PaddleX `_build` 结果（几种写法，`tests/_oracle_dbpost.npz` 同一次冻结的 `_oracle_detspec.json`）；② 自带 ONNX 缺 yml 要报错、模型名读 yml；
@@ -1383,7 +1407,8 @@ def t_audit_perf0925() -> None:
     check("--det-lookahead 只收 0 / 1；--ort-server-extra 进 config：没这个键的旧产物照复用，非空的不复用",
           la_ok and c1["ort_server_extra"] == "--cudnn-conv-search HEURISTIC" and not ocr_args.config_differs(old, c0)
           and "ort_server_extra" in ocr_args.config_differs(c0, c1), ocr_args.config_differs(c0, c1))
-    sa = lift("ort_server_args", {"os": __import__("os"), "trt_plan": lambda a: {"server_args": [], "why": ""}})   # TRT 的那份在 t_trt_backend
+    sa = lift("ort_server_args", {"os": __import__("os"), "trt_plan": lambda a: {"server_args": [], "why": ""},   # TRT 的那份在 t_trt_backend
+                                  "ocr_args": NS(gpu_ep=lambda: "cuda"), "coreml_server_args": lambda a: []})      # CoreML 的那份在 t_coreml_backend
     ax = ocr_args.parse_args(["x.mp4", "--out", "o.jsonl", "--ort-server-extra=--threads 4"])
     g, c = sa(ax, "gpu"), sa(ax, "cpu")
     a_on = ocr_args.parse_args(["x.mp4", "--out", "o.jsonl", "--ort-spin", "on"])
@@ -1686,8 +1711,10 @@ def t_edge_proc() -> None:
     check("--decode-shards：默认组合按请求生效；撞上 --workers > 1 / 回抠开着却没 --edge-proc **安静让路**（不进 why、原因记 decode_shards_off）",
           c1.decode_shards == 3 and u1 == [] and c2.decode_shards == 0 and u2 == [] and c3.decode_shards == 0
           and "--workers" in c2.decode_shards_off and "edge-proc" in c3.decode_shards_off, (u1, u2, u3))
+    with on_platform("Windows", "AMD64"):         # Apple silicon 上走 GPU 时默认 2 路（defaults-log 1.104，见 t_coreml_backend）
+        _ds_default = oa.parse_args(["v.mp4", "--out", "a"]).decode_shards
     check("--decode-shards 默认 1 = 不分片（2026-09-24 起默认 2 路，2026-12-10 owner 改回默认关，defaults-log.md §1.18）",
-          oa.parse_args(["v.mp4", "--out", "a"]).decode_shards == 1)
+          _ds_default == 1)
     _hw = [oa.config_of(["v.mp4", "--out", "a", "--decode-shards", n, "--decode-block", b]) for n, b in (("2", "10"), ("3", "20"))]
     check("decode_shards / decode_block 在 SCHEDULING：路数 / 块长不触发重建（全硬解逐字节相同）",
           {"decode_shards", "decode_block"} <= oa.SCHEDULING and oa.config_differs(*_hw) == [], oa.config_differs(*_hw))
@@ -2144,7 +2171,7 @@ def t_regions_cuts() -> None:
     with contextlib.redirect_stdout(_io.StringIO()):
         _hw_default = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", *RGp.group_rest([], True)]))
         _hw_off = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", "--decode-shards", "0"]))
-        _hw_one = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a"]))
+        _hw_one = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", "--decode-shards", "1"]))
         _hw_noep = RGp.hub_wanted(_oa.parse_args(["v.mp4", "--out", "a", "--no-edge-proc", *RGp.group_rest([], True)]))
     check("run_groups.hub_wanted：看 resolve_split 之后的值——不分片 / 分片被别的组合关掉时不起广播解码（各组根本不会去接，它会等满订阅数挂到超时）",
           _hw_default == "" and _hw_off and _hw_one and "edge-proc" in _hw_noep, (_hw_default, _hw_off, _hw_one, _hw_noep))
@@ -2749,11 +2776,11 @@ def t_recpack() -> None:
     from flowocr.extract import recort as _rc
     _ws = _rc.warm_shapes(16)
     check("rec 预热表（recort.warm_shapes）：宽都在分桶网格上、批都是 2 的幂且不超 max_batch；窄的批到 16、宽的只到 2；"
-          "--ort-warm 默认开、在 NOISE_EQUIV（不改读数）",
+          "--ort-warm 在 NOISE_EQUIV（不改读数）；默认值按平台定，见 t_coreml_backend",
           all(w % _rc.GRID == 0 and b & (b - 1) == 0 and b <= 16 for b, w in _ws)
           and (16, 320) in _ws and (4, 960) in _ws and (4, 1280) not in _ws and (2, 2560) in _ws
           and all(b <= 4 for b, w in _rc.warm_shapes(4))
-          and _oa.parse_args(["v.mp4", "--out", "a"]).ort_warm and "ort_warm" in _oa.NOISE_EQUIV, _ws)
+          and "ort_warm" in _oa.NOISE_EQUIV, _ws)
     from flowocr.extract import recpack as rp
 
     g = rp.group_width([320, 320, 336, 400, 320, 800], 32)
@@ -3359,8 +3386,32 @@ def t_frame_grid() -> None:
         _r = subprocess.run([sys.executable, "-c", _code], capture_output=True, text=True, timeout=60)
         check("Linux：监督者是 subreaper，父进程已退、轮询没记到的孙进程也找得到、杀得掉；监督者被强杀时 worker 跟着死",
               _r.stdout.split() == ["True", "True", "False", "True"], (_r.stdout, _r.stderr[-500:]))
+    elif sys.platform == "darwin":
+        # macOS 上孤儿归 launchd（2026-12-15，mac-accel M1 的 hw_retry_check 跑出来的）：按这一趟的环境标记认。
+        # 子进程带着标记起一个孙进程就退（孙进程被 launchd 收养、轮询没记到），`_drain_tree` 要认出它、杀掉；
+        # 标记不对的孤儿（别的一趟 / 别的程序）不许碰
+        import os as _os
+        import time
+
+        from flowocr.extract import supervisor as _sup
+        _spawn = ("import subprocess, sys; q = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']);"
+                  " print(q.pid, flush=True)")
+        _t0 = time.time()
+        _mine = subprocess.Popen([sys.executable, "-c", _spawn], stdout=subprocess.PIPE, text=True,
+                                 env=dict(_os.environ, **{_sup.TRIP_ENV: "trip-a"}))
+        _other = subprocess.Popen([sys.executable, "-c", _spawn], stdout=subprocess.PIPE, text=True,
+                                  env=dict(_os.environ, **{_sup.TRIP_ENV: "trip-b"}))
+        _gc, _go = int(_mine.stdout.readline()), int(_other.stdout.readline())
+        _mine.wait()
+        _other.wait()
+        _orphaned = all(_ps.Process(x).ppid() == 1 for x in (_gc, _go))
+        _clean = _sup._drain_tree({}, _mine.pid, _t0, trip="trip-a")
+        _left = _ps.pid_exists(_go)
+        _ps.Process(_go).kill()
+        check("macOS：父进程已退、被 launchd 收养的孙进程按这一趟的环境标记找得到、杀得掉；别的标记的孤儿不碰",
+              _orphaned and _clean and not _ps.pid_exists(_gc) and _left, (_orphaned, _clean, _gc, _left))
     elif sys.platform != "win32":
-        print("  （跳过 ppid 闭包的行为核对：Job Object 只有 Windows 有，subreaper 只有 Linux 有）")
+        print("  （跳过 ppid 闭包的行为核对：Job Object 只有 Windows 有，subreaper 只有 Linux 有，环境标记只在 macOS 上用）")
     else:
         import time
 
@@ -3378,7 +3429,7 @@ def t_frame_grid() -> None:
         check("兜底收尾按 ppid 求闭包：父进程已退、轮询没记到的孙进程也找得到、杀得掉",
               _clean and not _ps.pid_exists(_gc), (_clean, _gc))
     check("Job 在也按进程树收尾（venv 启动器会让孙进程静默逃出 Job，契约测试跑出来的）",
-          "clean = _drain_tree(seen, p.pid, t_start) and clean_job" in _ro3)
+          "clean = _drain_tree(seen, p.pid, t_start, trip=trip) and clean_job" in _ro3)
     check("监督者用 Job Object 绑住 worker（被杀时连 ffmpeg / ORT 服务一起收；不用 stdin 看门狗——Windows 上会死锁）",
           "_kill_on_close_job()" in _ro3 and "AssignProcessToJobObject" in _ro3
           and "sys.stdin.buffer.read()" not in _ro3)
@@ -3405,11 +3456,14 @@ def t_frame_grid() -> None:
     check("软解那条还是 CPU 的 scale（没被带跑）",
           "scale=trunc" in sw_aux and "scale_cuda" not in sw_aux)
     from flowocr.extract import ocr_args as _oa
+    from flowocr import hwdecode as _hd
     check("`--hwaccel` 不再自动关掉两遍合一遍",
-          _oa.config_of(["v.mp4", "--out", "x.jsonl", "--hwaccel", "cuda"]).get("refine_fused") is True)
-    # 2026-09-20 owner 定翻默认：**理由是 CPU 不是墙钟**（319 -> 189 CPU 秒 = −41%，墙钟只 −4%）
+          _oa.config_of(["v.mp4", "--out", "x.jsonl", "--hwaccel", _hd.platform_default()]).get("refine_fused") is True)
+    # 2026-09-20 owner 定翻默认：**理由是 CPU 不是墙钟**（319 -> 189 CPU 秒 = −41%，墙钟只 −4%）；
+    # 2026-12-15 默认写成 auto、按平台解析（各平台的分支用假平台测，见 t_hwaccel_platform）
     _base = ["v.mp4", "--out", "x.jsonl"]
-    check("`--hwaccel` 默认 cuda", _oa.config_of(_base).get("hwaccel") == "cuda")
+    check("`--hwaccel` 默认按这台机器的平台解析（Apple silicon 上 videotoolbox，其余 cuda）",
+          _oa.config_of(_base).get("hwaccel") == _hd.platform_default(), _oa.config_of(_base).get("hwaccel"))
     # ⚠ 当天放进 SCHEDULING、又拿出来了（Codex 复审 P2 #3）：等价只在 nv12 采样帧上证过，
     # bgr24 下像素本来就不同、辅路缩放器不同时 `edge` 也没逐条比过
     check("`--hwaccel` 不在 SCHEDULING：软硬解的 obs 互相不复用",
@@ -3448,6 +3502,105 @@ def t_frame_grid() -> None:
           _pk.loads(_pk.dumps(_kw)) == _pk.loads(_pk.dumps(_kw)) and _pk.loads(_pk.dumps(_aux)) == _pk.loads(_pk.dumps(_aux))
           and _pk.loads(_pk.dumps(_kw)) != dict(_kw, window=window2(0, 21)))
 
+
+def t_hwaccel_platform() -> None:
+    """`--hwaccel auto` 按平台解析、各平台的 ffmpeg 写法（mac-accel 计划 D4 / M1）。平台用假的 `platform.system` / `machine` 换，
+    所以这台机器是什么都测得到每个分支：Windows / Linux 上 config 照旧是 `cuda`（现成 obs 照旧复用）、Apple silicon 上是 `videotoolbox`、
+    Apple silicon 上显式给 `cuda` 在解析参数时报错。"""
+    print("--hwaccel 按平台")
+    import contextlib
+    from unittest import mock
+
+    from flowocr import hwdecode as hd
+    from flowocr.extract import framesource as fs
+    from flowocr.extract import ocr_args as oa
+    from flowocr.extract.framegrid import Axis
+    from flowocr.typeset import platecolor as PC
+
+    on = on_platform
+
+    base = ["v.mp4", "--out", "x.jsonl"]
+    for system, machine, want in (("Windows", "AMD64", "cuda"), ("Linux", "x86_64", "cuda"), ("Linux", "aarch64", "cuda"),
+                                  ("Darwin", "x86_64", "cuda"), ("Darwin", "arm64", "videotoolbox")):
+        with on(system, machine):
+            cfg = oa.config_of(base)
+            auto = oa.config_of(base + ["--hwaccel", "auto"])
+            explicit = oa.config_of(base + ["--hwaccel", want])
+            check(f"{system}/{machine}：默认 = auto，config 记解析后的 {want}（不记 auto）",
+                  cfg.get("hwaccel") == auto.get("hwaccel") == want, (cfg.get("hwaccel"), auto.get("hwaccel")))
+            check(f"{system}/{machine}：auto 和显式 {want} 是同一组生效参数（复用判据、arm_check 都认）",
+                  oa.config_differs(auto, explicit) == [] and oa.config_differs(cfg, explicit) == []
+                  and oa.same_arm(base, base + ["--hwaccel", want]) and oa.same_arm(base + ["--hwaccel", "auto"], base))
+            check(f"{system}/{machine}：软解照旧不进 config、和硬解互不复用",
+                  "hwaccel" not in oa.config_of(base + ["--hwaccel", ""])
+                  and oa.config_differs(oa.config_of(base + ["--hwaccel", ""]), cfg) == ["hwaccel"])
+            check(f"{system}/{machine}：resolve 幂等（run_ocr2 和 config_of 各过一道）",
+                  oa.resolve(oa.parse_args(base)).hwaccel == want)
+    with on("Windows", "AMD64"):
+        # 加 auto 之前的 Windows obs：config 里记的是 cuda（当时的默认）——现在的默认要对得上它
+        old = dict(oa.config_of(base), hwaccel="cuda")
+        check("Windows：加 auto 之前的默认产物（config 记 cuda）对现在的默认不算配置不同（不重建）",
+              oa.config_differs(old, oa.config_of(base)) == [])
+    with on("Darwin", "arm64"):
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            bad = raises(lambda: oa.parse_args(base + ["--hwaccel", "cuda"]), SystemExit)
+        check("Apple silicon 上 `--hwaccel cuda` 在解析参数时报错退出（config_of 也一样，复用判据那步就炸）",
+              bad and raises(lambda: oa.config_of(base + ["--hwaccel", "cuda"]), SystemExit))
+    with mock.patch.object(hd.platform, "system", lambda: "Darwin"), mock.patch.object(hd.platform, "machine", lambda: "arm64"):
+        check("hwdecode.resolve：auto -> 平台值；空串原样；不认识的值报错", hd.resolve("auto") == "videotoolbox"
+              and hd.resolve("") == "" and hd.resolve("videotoolbox") == "videotoolbox" and raises(lambda: hd.resolve("qsv"), ValueError))
+    check("argparse 只认 auto / 空串 / cuda / videotoolbox，默认 auto",
+          oa.build_parser().parse_args(base).hwaccel == "auto" and set(hd.CHOICES) == {"auto", "", "cuda", "videotoolbox"})
+
+    # build_ffmpeg_cmd 的 videotoolbox 分支：解码面格式另有名字；主路下载成 nv12；辅路解码面上缩（scale_vt）
+    TB = Axis((1, 60))
+    aux = {"clock": [60, 1, 2, 1], "scale": 0.5, "url": "tcp://x", "w": 960, "h": 540}
+    vt = fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB, hwaccel="videotoolbox")
+    vs = " ".join(vt)
+    check("videotoolbox 主路：-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld（在 -i 之前），select 之后 hwdownload,format=nv12",
+          vt[vt.index("-hwaccel") + 1] == "videotoolbox" and vt[vt.index("-hwaccel_output_format") + 1] == "videotoolbox_vld"
+          and vt.index("-hwaccel") < vt.index("-i") and vs.index("select=") < vs.index("hwdownload,format=nv12"), vs)
+    cu = fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB, hwaccel="cuda")
+    check("cuda 主路的命令和加 videotoolbox 之前逐字相同（-hwaccel cuda -hwaccel_output_format cuda）",
+          cu[cu.index("-hwaccel"):cu.index("-hwaccel") + 4] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+          and [x.replace("videotoolbox_vld", "cuda").replace("videotoolbox", "cuda") for x in vt] == cu)
+    va = " ".join(fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB, hwaccel="videotoolbox", aux=aux))
+    check("videotoolbox 辅路：scale_vt=宽:高 在 hwdownload 之前，不出现 scale_cuda / CPU 的 scale",
+          "scale_vt=960:540" in va and va.index("scale_vt=960:540") < va.index("hwdownload,format=nv12,format=gray")
+          and "scale_cuda" not in va and "scale=trunc" not in va, va)
+    check("videotoolbox 辅路同样要调用方给宽高（scale_vt 也不吃表达式）",
+          raises(lambda: fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB, hwaccel="videotoolbox",
+                                             aux={k: v for k, v in aux.items() if k not in ("w", "h")}), ValueError))
+    vth = fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB, hwaccel="videotoolbox", hw_threads=4)
+    check("hw_threads 照旧只配硬解：videotoolbox 给了就写 -threads:v，不给不写；软解给了报错",
+          vth[vth.index("-threads:v") + 1] == "4" and "-threads:v" not in vt
+          and raises(lambda: fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB, hw_threads=4), ValueError))
+    check("build_ffmpeg_cmd 不认 auto（要先解析）", raises(lambda: fs.build_ffmpeg_cmd("a.mp4", window=window2(0, 8), axis=TB,
+                                                                                    hwaccel="auto"), ValueError))
+
+    # 阶段 4 底板取色：只用 NVDEC，Apple silicon 上只走软解（owner 2026-12-15：VideoToolbox 单会话慢，墙钟慢 1.6–4.3 倍）
+    check("platecolor.HWACCEL：Apple silicon 上是空串（只走软解），其余是 cuda",
+          PC.HWACCEL == ("" if hd.apple_silicon() else "cuda"), PC.HWACCEL)
+    with mock.patch.object(PC, "HWACCEL", ""):
+        check("platecolor：HWACCEL 是空串时不试解、直接判开不了", PC.hw_works("不存在.mp4", 0.0, 640, 360) is False)
+    with mock.patch.object(PC, "origin", lambda v: 0.0), mock.patch.object(PC, "HWACCEL", "cuda"):
+        c = PC.decode_cmd("a.mp4", 1.0, 1.0, 3.0, 640, 360, True)
+        check("platecolor 硬解（cuda）：-hwaccel cuda -hwaccel_output_format cuda；scale_cuda 后 hwdownload,format=nv12,format=yuv420p",
+              c[c.index("-hwaccel") + 1] == "cuda" and c[c.index("-hwaccel_output_format") + 1] == "cuda"
+              and c[c.index("-vf") + 1].endswith(",fps=5,scale_cuda=640:360,hwdownload,format=nv12,format=yuv420p,showinfo"), " ".join(c))
+        sw = " ".join(PC.decode_cmd("a.mp4", 1.0, 1.0, 3.0, 640, 360, False))
+        check("platecolor 软解：不提硬解，CPU 的 scale", "hwaccel" not in sw and "hwdownload" not in sw and "scale=640:360" in sw, sw)
+    got = {}
+    for apple in (True, False):
+        with mock.patch.object(PC.subprocess, "Popen") as po, mock.patch.object(PC, "decode_cmd", lambda *a: ["ffmpeg"]), \
+                mock.patch.object(PC.priority, "child_kwargs", lambda: {"marker": 1}), mock.patch.object(PC.hwdecode, "apple_silicon", lambda: apple):
+            for hw in (False, True):              # 替身的 stdout / stderr 读出来是空的：读线程立刻收尾
+                PC._Decode("a.mp4", 0.0, 0.0, 1.0, 64, 36, hw, True).close()
+            got[apple] = ["marker" in c.kwargs for c in po.call_args_list]
+    check("platecolor：Apple silicon 上软解的 ffmpeg 降优先级（priority.child_kwargs）、硬解的不降；别的平台都不降（Windows 照旧）",
+          got == {True: [True, False], False: [False, False]}, got)
 
 def t_hw_probe_verdict() -> None:
     """硬解试解的结论（2026-12-09，硬解建不起解码器那条后续）：两路都要正常结束才比 pts；NVDEC 解码面超限只减线程重试一次。
@@ -3754,6 +3907,7 @@ def t_window_seek_mpegts() -> None:
               late[0] != refs[0] and late[2] == [], late)
 
 
+@as_windows                 # 核的是 NVIDIA / CPU 机器上的复用判据（Apple silicon 上批梯子默认 4,16、老产物该重建，见 t_coreml_backend）
 def t_accel_defaults() -> None:
     """加速开关翻默认之后的三条不变量（2026-09-20，acceleration-rollout 计划步 1）。
 
@@ -3875,6 +4029,8 @@ def t_model_paths() -> None:
     check("默认配置要的模型是 rec + det（D1 翻默认后 det 也走 ORT；断网时 fetch 过默认就够跑默认配置）",
           FM.DEFAULT == ("rec", "det"))
     from flowocr.extract import ocr_args as _oa_m
+    _win = _contextlib.ExitStack()                 # 半精度 det 只在 NVIDIA 那条路上（Apple silicon 上解析参数就拦掉），这一段按 Windows 测
+    _win.enter_context(on_platform("Windows", "AMD64"))
     _mc = _oa_m.config_of(["v.mp4", "--out", "o"])
     check("--rec-onnx / --det-onnx 默认空 = 官方默认，不再指 onnxrt 实验目录下的 models/",
           _mc["rec_onnx"] == "" and _mc["det_onnx"] == "")
@@ -3914,6 +4070,7 @@ def t_model_paths() -> None:
     except SystemExit:
         _both = True
     check("显式 --det-precision fp16 和 --det-onnx 同给直接报错（半精度只从默认 det 派生）", _both)
+    _win.close()
     # 源文件换了（表里换提交号 / 重新下载），派生的 argmax 图必须重做（Codex 复审：原来只看派生文件在不在）——全离线造一个小模型走 ensure
     _saved_mr = os.environ.get("FLOWOCR_MODELS")
     try:
@@ -4676,6 +4833,7 @@ def t_ocr_lang() -> None:
           and LP.score([{"rec_text": "ab c", "rec_score": 0.9}, {"rec_text": "乱码乱码", "rec_score": LP.CONF_MIN - 0.01}]) == (0.9 * 3, 3))
 
 
+@as_windows
 def t_trt_backend() -> None:
     """TensorRT 后端接进推理服务（TRT 后端计划第 4 步）：session 池的回退计数、启动自检、池子大小、`--backend` 在客户端的判定、复用判据。
     全离线：假 session、假参考输出；真引擎的部分（缓存在时起服务 `engines/` 不多文件）在第 5 步的验证里跑。"""
@@ -4921,3 +5079,472 @@ def t_trt_backend() -> None:
     check("--backend / --trt-precision 进 NOISE_EQUIV（owner 2026-10-16：后端和精度的差异是抖动级，互相复用）",
           {"backend", "trt_precision"} <= oa.NOISE_EQUIV
           and not oa.config_differs(oa.config_of(["v.mp4", "--out", "o", "--backend", "cuda", "--trt-precision", "fp16"]), base))
+
+
+def t_coreml_backend() -> None:
+    """Apple silicon 的 CoreML 后端（mac-accel 计划 M2）：按平台的选择与参数解析、给推理服务的参数、便宜检查、
+    编译缓存的键、防静默降级的门、定死形状的上限与动态兜底、`_meta.backend`。平台用 `on_platform` 换，所以哪台机器都测得到每一支；
+    推理服务的工厂用假的 onnxruntime（假 session 往 fd 2 写一行和真 ORT 同格式的分区日志）。真 CoreML 的那份在 `t_coreml_real`。"""
+    print("CoreML 后端")
+    import io
+    import os
+    import threading
+    from types import SimpleNamespace as NS
+    from unittest import mock
+
+    import onnxruntime as _ort                     # 先 import：假平台下第一次 import 会把错的系统信息缓存下来
+
+    from flowocr import paths
+    from flowocr.extract import coreml_ep as CE
+    from flowocr.extract import ocr_args as oa
+    from flowocr.extract import ocr_parallel as op
+    from flowocr.extract import run_ocr2 as R
+
+    base = ["v.mp4", "--out", "o.jsonl"]
+    # —— 选择与参数解析 ——
+    for system, machine in (("Windows", "AMD64"), ("Linux", "x86_64")):
+        with on_platform(system, machine):
+            cfg = oa.config_of(base)
+            check(f"{system}：GPU 是 CUDA EP；config 不多 ort_coreml_static_max 这个键，backend / det_precision / device 照旧（auto / fp16 / auto）",
+                  oa.gpu_ep() == "cuda" and "ort_coreml_static_max" not in cfg
+                  and (cfg["backend"], cfg["det_precision"], cfg["device"]) == ("auto", "fp16", "auto"), cfg.get("ort_coreml_static_max"))
+            check(f"{system}：--backend coreml 在解析参数时报错；trt / cuda / gpu:1 / --det-precision fp16 照旧能给",
+                  raises(lambda: oa.parse_args(base + ["--backend", "coreml"]), SystemExit)
+                  and not raises(lambda: oa.parse_args(base + ["--backend", "trt", "--device", "gpu:1", "--det-precision", "fp16"]), SystemExit))
+            check(f"{system}：--ort-warm 没给照旧开（config 记 True），显式 --no-ort-warm 照给的",
+                  oa.parse_args(base).ort_warm is True and cfg["ort_warm"] is True
+                  and oa.parse_args(base + ["--no-ort-warm"]).ort_warm is False)
+            check(f"{system}：--ort-batch-ladder 没给照旧取空（2 的幂梯子，config 记空串）",
+                  oa.parse_args(base).ort_batch_ladder == "" and cfg["ort_batch_ladder"] == "", cfg["ort_batch_ladder"])
+            check(f"{system}：--decode-shards 没给照旧取 1（不分片，defaults-log 1.18）",
+                  oa.parse_args(base).decode_shards == 1 and oa.parse_args(base + ["--decode-shards", "2"]).decode_shards == 2)
+            check(f"{system}：CoreML 那几个旋钮不影响 CUDA 那边的便宜检查和报错特征（gpu_unavailable 的老特征照旧认）",
+                  oa.gpu_unavailable("RuntimeError: ORT worker 起不来：{'error': '要 GPU，但这份 onnxruntime（1.29.0）没有 CUDAExecutionProvider'}"))
+    with on_platform("Darwin", "arm64"):
+        cfg = oa.config_of(base)
+        check("Apple silicon：GPU 是 CoreML；det 喂 fp32 图（det_precision 没给 = fp32）；定死形状上限默认 32、进 config",
+              oa.gpu_ep() == "coreml" and cfg["det_precision"] == "fp32" and cfg["ort_coreml_static_max"] == 32
+              and oa.config_of(base + ["--ort-coreml-static-max", "8"])["ort_coreml_static_max"] == 8, cfg)
+        with _contextlib.redirect_stderr(io.StringIO()):
+            bad = {opt: raises(lambda o=opt: oa.parse_args(base + list(o)), SystemExit)
+                   for opt in (("--backend", "trt"), ("--backend", "cuda"), ("--device", "gpu:1"), ("--det-precision", "fp16"))}
+        check("Apple silicon：--backend trt / cuda、--device gpu:N（N > 0）、--det-precision fp16 在解析参数时报错（config_of 也一样）",
+              all(bad.values()) and raises(lambda: oa.config_of(base + ["--backend", "trt"]), SystemExit), bad)
+        check("Apple silicon：--ort-warm 没给就关（CoreML 建 session 持 GIL，预热和推理抢；defaults-log 1.102），显式 --ort-warm 照给的；resolve 幂等",
+              oa.parse_args(base).ort_warm is False and cfg["ort_warm"] is False
+              and oa.parse_args(base + ["--ort-warm"]).ort_warm is True and oa.resolve(oa.parse_args(base)).ort_warm is False)
+        check("Apple silicon：--ort-batch-ladder 没给、走 GPU 时取 4,16（defaults-log 1.103），--device cpu 时取空；显式给的照给的（含空串）；resolve 幂等；"
+              "空串与 4,16 之间互相复用（含没这个键的旧产物、默认对 --device cpu），别的梯子照常判不同",
+              cfg["ort_batch_ladder"] == oa.COREML_BATCH_LADDER == "4,16"
+              and oa.config_of(base + ["--device", "cpu"])["ort_batch_ladder"] == ""
+              and oa.config_of(base + ["--ort-batch-ladder", ""])["ort_batch_ladder"] == ""
+              and oa.config_of(base + ["--ort-batch-ladder", "1,8"])["ort_batch_ladder"] == "1,8"
+              and oa.resolve(oa.parse_args(base)).ort_batch_ladder == "4,16"
+              and oa.config_differs(cfg, oa.config_of(base + ["--ort-batch-ladder", ""])) == []
+              and oa.config_differs(cfg, oa.config_of(base + ["--device", "cpu"])) == []
+              and oa.config_differs(cfg, oa.config_of(base + ["--ort-batch-ladder", "1,8"])) == ["ort_batch_ladder"]
+              and oa.config_differs({k: v for k, v in cfg.items() if k != "ort_batch_ladder"}, cfg) == [], cfg["ort_batch_ladder"])
+        check("Apple silicon：--decode-shards 没给、走 GPU 时取 2（defaults-log 1.104），--device cpu 或选了软解（--hwaccel=）时取 1；显式给的照给的；分片是调度旋钮、不改复用判据",
+              oa.parse_args(base).decode_shards == oa.COREML_DECODE_SHARDS == 2
+              and oa.parse_args(base + ["--device", "cpu"]).decode_shards == 1
+              and oa.parse_args(base + ["--hwaccel="]).decode_shards == 1
+              and oa.parse_args(base + ["--decode-shards", "1"]).decode_shards == 1
+              and oa.resolve(oa.parse_args(base)).decode_shards == 2
+              and "decode_shards" in oa.SCHEDULING
+              and oa.config_differs(cfg, oa.config_of(base + ["--decode-shards", "1"])) == [])
+        check("Apple silicon：auto / coreml、gpu / gpu:0 / cpu 都能给；resolve 幂等",
+              not any(raises(lambda o=o: oa.parse_args(base + o), SystemExit)
+                      for o in (["--backend", "coreml"], ["--device", "gpu"], ["--device", "gpu:0"], ["--device", "cpu"]))
+              and oa.resolve(oa.parse_args(base)).ort_coreml_static_max == 32)
+        check("ort_coreml_static_max 在 NOISE_EQUIV（同 ort_max_sessions：只改哪些形状走定死 / 动态的 session）；没这个键的产物照样复用",
+              "ort_coreml_static_max" in oa.NOISE_EQUIV
+              and oa.config_differs(cfg, oa.config_of(base + ["--ort-coreml-static-max", "4"])) == []
+              and oa.config_differs({k: v for k, v in cfg.items() if k != "ort_coreml_static_max"}, cfg) == [])
+    from flowocr import hwdecode as _hd
+    plats = [("Darwin", "arm64"), ("Darwin", "x86_64"), ("Linux", "aarch64"), ("Windows", "AMD64")]
+    same = []
+    for sy, ma in plats:
+        with on_platform(sy, ma):
+            same.append(CE.apple_silicon() == _hd.apple_silicon())
+    check("coreml_ep.apple_silicon（推理服务那边不 import flowocr，另写的一份）和 hwdecode.apple_silicon 在各平台上一致；"
+          "coreml_ep.py 进 obs 的代码指纹", all(same) and "src/flowocr/extract/coreml_ep.py" in oa.CODE_FP_FILES, same)
+    check("GPU_UNAVAILABLE_MARKS 认推理服务报的『没有 CoreMLExecutionProvider』（auto 退回 CPU），不认 CoreML 上别的错",
+          oa.gpu_unavailable("RuntimeError: ORT worker 起不来：{'error': '要 GPU，但这份 onnxruntime（1.29.0）没有 CoreMLExecutionProvider（有的是 [...]）'}")
+          and not oa.gpu_unavailable("RuntimeError: ORT worker 报错：{'error': \"RuntimeError('CoreML 编译失败')\"}"))
+
+    # —— 给推理服务的参数：Windows 一字不变，Apple silicon 换成 CoreML 的 ——
+    from flowocr.extract import recort
+    warm = ",".join(f"{b}x{w}" for b, w in recort.warm_shapes(16))
+    trt_args = ["--trt-model", "det=M/det.onnx"]
+    with on_platform("Windows", "AMD64"), mock.patch.object(R, "trt_plan", lambda a: {"server_args": trt_args, "why": ""}):
+        a = oa.parse_args(base)
+        g, c = R.ort_server_args(a, "gpu"), R.ort_server_args(a, "cpu")
+    want_gpu = ["--share-mem", "1", "--warm", f"rec={warm}", "--spin", "0", "--arena-extend", "same", "--cublas-ws", ":4096:1", *trt_args]
+    want_cpu = ["--share-mem", "1", "--per-shape", "0", "--spin", "0"]
+    check("Windows：给推理服务的参数和加 CoreML 之前逐项相同（GPU：共用 arena、预热、不自旋、arena / cuBLAS、TRT；CPU：不按形状、不自旋）",
+          g == want_gpu and c == want_cpu, (g, c))
+
+    def no_trt(a):
+        raise AssertionError("Apple silicon 上不该问 TensorRT")
+    with on_platform("Darwin", "arm64"), mock.patch.object(R, "trt_plan", no_trt):
+        a = oa.parse_args(base + ["--ort-coreml-static-max", "7"])
+        mg, mc = R.ort_server_args(a, "gpu"), R.ort_server_args(a, "cpu")
+        mw = R.ort_server_args(oa.parse_args(base + ["--ort-warm"]), "gpu")
+        lp = R.coreml_server_args(oa.build_parser().parse_args(base))      # 判语言的探测：参数表没过 resolve
+    check("Apple silicon：GPU 给 --gpu-ep coreml、编译缓存的根（paths.coreml_root）、定死上限；默认不预热、不自旋（显式 --ort-warm 才预热）；"
+          "不给共用 arena / cuBLAS / TRT；CPU 那份不变",
+          mg == ["--spin", "0", "--gpu-ep", "coreml", "--coreml-cache", str(paths.coreml_root()), "--coreml-static-max", "7"]
+          and mw[:2] == ["--warm", f"rec={warm}"] and mc == want_cpu
+          and lp[lp.index("--coreml-static-max") + 1] == "32", (mg, mw, mc))
+    with mock.patch.dict(os.environ, {"FLOWOCR_COREML": "/x/cm"}):
+        check("paths.coreml_root：FLOWOCR_COREML 优先，否则数据根的 coreml/",
+              paths.coreml_root() == Path("/x/cm").resolve())
+    check("没设 FLOWOCR_COREML 时是数据根的 coreml/", os.environ.get("FLOWOCR_COREML") or paths.coreml_root() == paths.data_root() / "coreml")
+
+    # —— 便宜检查（不建模型）——
+    with on_platform("Darwin", "arm64"):
+        with mock.patch.object(_ort, "get_available_providers", lambda: ["CPUExecutionProvider"]):
+            miss = R.gpu_blocker()
+        with mock.patch.object(_ort, "get_available_providers", lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"]):
+            ok, one = R.gpu_blocker(), R.gpu_blocker("gpu:1")
+    with on_platform("Windows", "AMD64"), mock.patch.object(_ort, "get_available_providers", lambda: ["CPUExecutionProvider"]):
+        win = R.gpu_blocker()
+    check("gpu_blocker：Apple silicon 上只问 CoreML EP 在不在（不问 nvidia-smi）、只认 0 号；Windows 上照旧问 CUDA EP",
+          "CoreMLExecutionProvider" in (miss or "") and ok is None and "只有一个 GPU" in (one or "")
+          and "CUDAExecutionProvider" in (win or "") and oa.gpu_unavailable(f"x: {miss}"), (miss, one, win))
+
+    # —— 编译缓存的键 ——
+    opts = dict(CE.OPTIONS, RequireStaticInputShapes="1")
+    k0 = CE.cache_key("a" * 64, (1, 3, 48, 320), opts, "1.29.0", "26.5")
+    with tempfile.TemporaryDirectory() as td:
+        m = Path(td) / "m.onnx"
+        m.write_bytes(b"weights-v1")
+        s1 = CE.file_sha256(str(m))
+        m.write_bytes(b"weights-v2")                # 同一路径换了内容（ModelCacheDirectory 只看路径时会静默用旧编译结果）
+        s2 = CE.file_sha256(str(m))
+    keys = {CE.cache_key(*x) for x in [("a" * 64, (1, 3, 48, 320), opts, "1.29.0", "26.5"), ("a" * 64, (16, 3, 48, 320), opts, "1.29.0", "26.5"),
+                                       ("b" * 64, (1, 3, 48, 320), opts, "1.29.0", "26.5"), ("a" * 64, None, dict(CE.OPTIONS), "1.29.0", "26.5"),
+                                       ("a" * 64, (1, 3, 48, 320), dict(opts, MLComputeUnits="ALL"), "1.29.0", "26.5"),
+                                       ("a" * 64, (1, 3, 48, 320), opts, "1.30.0", "26.5"), ("a" * 64, (1, 3, 48, 320), opts, "1.29.0", "26.6")]}
+    check("缓存键：形状、模型内容、动态 / 定死、EP 选项、ORT 版本、macOS 版本任一不同都不撞；同一组输入同一个键；同路径换内容哈希就变",
+          len(keys) == 7 and k0 == CE.cache_key("a" * 64, (1, 3, 48, 320), dict(reversed(list(opts.items()))), "1.29.0", "26.5")
+          and s1 != s2, len(keys))
+    d = CE.cache_dir(Path("/c"), "rec", "a" * 64, (1, 3, 48, 320), opts, "1.29.0", "26.5")
+    check("缓存子目录：<根>/ort<版本>-macos<版本>/<模型>-<形状或 dyn>-<键>", d == Path("/c") / "ort1.29.0-macos26.5" / f"rec-1x3x48x320-{k0}"
+          and CE.cache_dir(Path("/c"), "det", "a" * 64, None, CE.OPTIONS, "1", "2").name.startswith("det-dyn-"), d)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        keep = CE.version_dir(root, "1.29.0", "26.5")
+        import os
+        import time
+        now = time.time()
+        for name, days in (("ort1.29.0-macos26.5", 30), ("ort1.28.0-macos26.5", 30), ("ort1.29.0-macos26.4", 8), ("ort1.30.0-macos26.5", 1)):
+            (root / name / "rec-1x3x48x320-" f"{k0}").mkdir(parents=True)
+            os.utime(root / name, (now - days * 86400, now - days * 86400))
+        flat = f"det-1x3x544x960-{k0}"
+        (root / flat).mkdir()
+        (root / f"{flat}.lock").write_text("")
+        (root / "notes").mkdir()
+        (root / "rec-dyn-xyz").mkdir()                # 名字不合平铺子目录的样式（键不是 24 位十六进制）：不碰
+        gone = sorted(CE.prune_stale(root, keep, now))
+        left = sorted(p.name for p in root.iterdir())
+        fresh = now - keep.stat().st_mtime < 60
+    check(f"prune_stale：刷新自己那层；删 {CE.STALE_DAYS} 天没用过的别的版本那层和分层之前的平铺子目录与锁，"
+          "最近用过的别的版本（另一个 ORT 在做 A/B）留着；别的名字不碰",
+          gone == sorted(["ort1.28.0-macos26.5", "ort1.29.0-macos26.4", flat, f"{flat}.lock"]) and fresh
+          and left == sorted(["ort1.29.0-macos26.5", "ort1.30.0-macos26.5", "notes", "rec-dyn-xyz"]), (gone, left, fresh))
+
+    # —— 防静默降级：分区日志与门 ——
+    def line(logid, parts, total, sup, lvl="I"):
+        return (f"2026-12-15 21:43:49.034 python[1:2] 2026-12-15 21:43:49.034586 [{lvl}:onnxruntime:{logid}, coreml_execution_provider.cc:137 "
+                f"GetCapability] CoreMLExecutionProvider::GetCapability, number of partitions supported by CoreML: {parts} "
+                f"number of nodes in the graph: {total} number of nodes supported by CoreML: {sup}")
+    log = "\n".join([line("coreml-rec-1", 13, 310, 291, "W"), line("coreml-rec-2", 2, 310, 309, "W"), "其他行"])
+    check("分区日志：按 logid 取这个 session 的那一行（INFO / WARNING 两级都认），没有就是 None",
+          CE.parse_partitions(log, "coreml-rec-2") == (2, 310, 309) and CE.parse_partitions(log, "coreml-rec-1") == (13, 310, 291)
+          and CE.parse_partitions(log, "coreml-rec-3") is None)
+    check("门：定死的要节点 ≥ 99% 且分区 ≤ 2（微基准 det 276/276·1、rec 309/310·2 过；动态的 270/276·5 不过）",
+          CE.gate((1, 276, 276), True) == "" and CE.gate((2, 310, 309), True) == "" and CE.gate((5, 276, 270), True) != ""
+          and CE.gate((3, 310, 310), True) != "" and CE.gate((1, 310, 0), True) != "" and CE.gate(None, True) != "")
+    check("门：动态的另一道（节点 ≥ 90%、分区 ≤ 16）：微基准的 270/276·5、291/310·13 过，大幅退化不过",
+          CE.gate((5, 276, 270), False) == "" and CE.gate((13, 310, 291), False) == "" and CE.gate((20, 310, 300), False) != ""
+          and CE.gate((5, 310, 200), False) != "")
+    check("定死维度：命名的动态维按名字定死，定死的维要对上；没命名的动态维、维数不对报错",
+          CE.static_overrides(["DynamicDimension.0", 3, "DynamicDimension.1", "DynamicDimension.2"], (4, 3, 544, 960))
+          == [("DynamicDimension.0", 4), ("DynamicDimension.1", 544), ("DynamicDimension.2", 960)]
+          and raises(lambda: CE.static_overrides(["b", 3, 48, "w"], (1, 3, 32, 320)), ValueError)
+          and raises(lambda: CE.static_overrides(["b", 3, None, "w"], (1, 3, 48, 320)), ValueError)
+          and raises(lambda: CE.static_overrides(["b", 3, 48], (1, 3, 48, 320)), ValueError))
+
+    # —— 工厂：定死上限、动态兜底、过不了门退回 CPU、计数 ——
+    plan = {"static": (2, 310, 309), "dyn": (13, 310, 291)}
+    built: list = []
+    gate_lock = threading.Event()
+
+    class SO:
+        def __init__(self):
+            self.over, self.log_severity_level, self.logid = {}, 2, ""
+
+        def add_free_dimension_override_by_name(self, n, v):
+            self.over[n] = v
+
+    class Sess:
+        def __init__(self, path, sess_options=None, providers=None, enable_fallback=1):
+            ep, opts = providers[0]
+            static = opts.get("RequireStaticInputShapes") == "1"
+            self.kind, self.over, self.opts, self.fb = ("static" if static else "dyn"), dict(sess_options.over), opts, enable_fallback
+            built.append(self)
+            if gate_lock.is_set():
+                import time as _t
+                _t.sleep(0.2)                          # 慢一点建：两个线程同时要同一个形状时看后到的等不等
+            p = plan["static" if static else "dyn"]
+            os.write(2, (line("someone-else", 1, 310, 310) + "\n" + line(sess_options.logid, *p) + "\n"
+                         + "[I:onnxruntime:x, inference_session.cc:1] 吵的 INFO\n[W:onnxruntime:x, graph.cc:1] 要转出去的警告\n").encode())
+
+    fake_ort = NS(__version__="1.29.0", InferenceSession=Sess)
+    cpu = {"rec": NS(get_inputs=lambda: [NS(shape=["DynamicDimension.0", 3, 48, "DynamicDimension.1"])])}
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "rec.onnx").write_bytes(b"x")
+        notes: list = []
+        F = CE.Factory(fake_ort, {"rec": str(Path(td) / "rec.onnx")}, cpu, str(Path(td) / "cache"), 2, SO, notes.append)
+        err = io.StringIO()
+        with _contextlib.redirect_stderr(err):
+            r1 = F.session_for("rec", (1, 3, 48, 320))
+            r1b = F.session_for("rec", (1, 3, 48, 320))
+            r2 = F.session_for("rec", (2, 3, 48, 320))
+            r3 = F.session_for("rec", (4, 3, 48, 320))
+            r3b = F.session_for("rec", (4, 3, 48, 320))
+        check("工厂：前 static_max 个形状各建一个定死的 session（按名字定死、RequireStaticInputShapes=1、每个形状一个缓存子目录、enable_fallback=0）；"
+              "同一形状再要不重建",
+              r1[1:] == ("static", True) and r1b == (r1[0], "static", False) and r2[1] == "static"
+              and r1[0].over == {"DynamicDimension.0": 1, "DynamicDimension.1": 320} and r1[0].opts["RequireStaticInputShapes"] == "1"
+              and r1[0].opts["ModelCacheDirectory"] != r2[0].opts["ModelCacheDirectory"] and Path(r1[0].opts["ModelCacheDirectory"]).is_dir()
+              and r1[0].fb == 0 and r1[0].opts["MLComputeUnits"] == "CPUAndGPU" and r1[0].opts["ModelFormat"] == "MLProgram",
+              [(x[1], x[2]) for x in (r1, r1b, r2)])
+        check("工厂：超出上限的形状走一个动态形状的 CoreML session（每个模型一个、只建一次，不定死维度）",
+              r3[1] == "dyn" and r3[2] and r3b == (r3[0], "dyn", False) and r3[0].over == {}
+              and "RequireStaticInputShapes" not in r3[0].opts and sum(1 for b in built if b.kind == "dyn") == 1)
+        check("取分区日志：只认这个 session 的那一行；INFO 和分区行不转出去，别的（警告）照原样写回 stderr，fd 2 用完还回去",
+              "要转出去的警告" in err.getvalue() and "吵的 INFO" not in err.getvalue() and "number of partitions" not in err.getvalue()
+              and F.counters("rec")["static_parts"] == 2 and F.counters("rec")["dyn_parts"] == 13, err.getvalue())
+        F.count("rec", "dyn")
+        F.count("rec", "static")
+        c = F.counters("rec")
+        check("计数：定死几个、动态调用几次、节点占比（定死的最低、动态的）；没退回 CPU 时没有 why",
+              c["static"] == 2 and c["dyn_calls"] == 1 and c["cpu_calls"] == 0 and c["static_nodes"] == round(309 / 310, 4)
+              and c["dyn_nodes"] == round(291 / 310, 4) and "why" not in c, c)
+        check("预热只占空着的名额：上限满了不再发", not F.reserve("rec", (8, 3, 48, 320)))
+        info = F.info()
+        check("握手说明：EP 选项、上限、缓存根、ORT / macOS 版本、两道门",
+              info["options"] == CE.OPTIONS and info["static_max"] == 2 and info["cache"] == str(Path(td) / "cache")
+              and info["gate"] == {"static": [0.99, 2], "dyn": [0.9, 16]})
+
+        # 过不了门：定死的那个形状退回 CPU；动态的过不了门，超出上限的形状都走 CPU
+        plan.update(static=(5, 310, 280), dyn=(30, 310, 150))
+        G = CE.Factory(fake_ort, {"rec": str(Path(td) / "rec.onnx")}, cpu, "", 1, SO, notes.append)
+        with _contextlib.redirect_stderr(io.StringIO()):
+            g1, g2 = G.session_for("rec", (1, 3, 48, 320)), G.session_for("rec", (2, 3, 48, 640))
+            g1b = G.session_for("rec", (1, 3, 48, 320))
+        G.count("rec", g1[1])
+        G.count("rec", g2[1])
+        gc = G.counters("rec")
+        check("过不了门：定死的那个形状退回 CPU EP（记 rejected 和原因、不重编）；动态的也过不了门时超出上限的形状走 CPU；没给缓存根就不设 ModelCacheDirectory",
+              g1[:2] == (cpu["rec"], "cpu") and g1b == (cpu["rec"], "cpu", False) and g2[:2] == (cpu["rec"], "cpu")
+              and gc["rejected"] == 1 and gc["static"] == 0 and gc["cpu_calls"] == 2 and "280/310" in gc["why"]
+              and "ModelCacheDirectory" not in built[-1].opts and any("退回 CPU" in n for n in notes), gc)
+
+        # 两个线程同时要同一个新形状：只建一次，后到的用同一个
+        plan.update(static=(1, 310, 310))
+        H = CE.Factory(fake_ort, {"rec": str(Path(td) / "rec.onnx")}, cpu, "", 4, SO)
+        gate_lock.set()
+        n0 = len(built)
+        got: list = []
+        with _contextlib.redirect_stderr(io.StringIO()):
+            ths = [threading.Thread(target=lambda: got.append(H.session_for("rec", (16, 3, 48, 320)))) for _ in range(3)]
+            for t in ths:
+                t.start()
+            for t in ths:
+                t.join()
+        gate_lock.clear()
+        check("同一个新形状三个线程同时要：只编译一次，三个拿到同一个定死的 session",
+              len(built) - n0 == 1 and len({id(x[0]) for x in got}) == 1 and sum(x[2] for x in got) == 1, (len(built) - n0, got))
+
+    # —— 缓存子目录的文件锁：另一个拿着时等到它放（同一进程里两次 open 各一个描述符，flock 照样互斥，所以拿线程就能核）——
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory() as td:
+            lk = Path(td) / "x.lock"
+            order: list = []
+
+            def holder():
+                with CE.DirLock(lk):
+                    order.append("a-in")
+                    import time as _t
+                    _t.sleep(0.4)
+                    order.append("a-out")
+            th = threading.Thread(target=holder)
+            th.start()
+            while not order:
+                pass
+            with CE.DirLock(lk, poll=0.05):
+                order.append("b-in")
+            th.join()
+            check("缓存子目录的锁：一个进程（描述符）拿着时，另一个等它放了才进（编译、试跑、瘦身都在锁里做）",
+                  order == ["a-in", "a-out", "b-in"], order)
+            try:
+                with CE.DirLock(lk):
+                    with CE.DirLock(lk, timeout=0.3, poll=0.05):
+                        pass
+                timed_out = False
+            except TimeoutError:
+                timed_out = True
+            check("缓存子目录的锁：等过 timeout 报 TimeoutError（不无限等）", timed_out)
+
+    # —— 每个形状的调用次数（定 --ort-coreml-static-max 用）——
+    from flowocr.extract.ortclient import OrtClient
+    oc = OrtClient.__new__(OrtClient)
+    oc.shapes = {("rec", (16, 3, 48, 320)): 3, ("rec", (1, 3, 48, 320)): 7, ("det", (4, 3, 544, 960)): 2}
+    check("shape_calls：按模型、按形状数调用次数，次数多的在前",
+          oc.shape_calls() == {"rec": {"1x3x48x320": 7, "16x3x48x320": 3}, "det": {"4x3x544x960": 2}}
+          and list(oc.shape_calls()["rec"]) == ["1x3x48x320", "16x3x48x320"])
+    check("add_counts：主连接、旁路连接、各段逐形状相加", op.add_counts([{"a": 1, "b": 2}, {}, {"b": 5}]) == {"b": 7, "a": 1})
+
+    # —— _meta.backend 与 --workers 合并 ——
+    meta: dict = {}
+    cm_info = {"options": dict(CE.OPTIONS), "static_max": 32, "cache": "/c", "ort_version": "1.29.0", "macos": "26.5",
+               "gate": {"static": [0.99, 2], "dyn": [0.9, 16]}}
+    cli = NS(coreml=cm_info, trt=None)
+    with on_platform("Darwin", "arm64"), mock.patch.object(R, "trt_plan", no_trt), _contextlib.redirect_stdout(io.StringIO()):
+        R.record_backend(oa.parse_args(base), meta, "gpu", cli, cli)
+        meta_cpu: dict = {}
+        R.record_backend(oa.parse_args(base), meta_cpu, "cpu", cli, cli)
+        meta_nil: dict = {}
+        R.record_backend(oa.parse_args(base), meta_nil, "gpu", NS(coreml=None), NS(coreml=None))
+    check("_meta.backend（Apple silicon GPU）：每个模型 coreml、计算单元、格式；服务的说明整份记在 coreml；不问 TensorRT",
+          meta["backend"]["models"] == {k: {"backend": "coreml", "compute_units": "CPUAndGPU", "format": "MLProgram"} for k in ("det", "rec")}
+          and meta["backend"]["coreml"] == cm_info and meta["backend"]["requested"] == "auto", meta)
+    check("_meta.backend：CPU 上照旧记 cpu；服务没回 CoreML 的说明时写原因",
+          meta_cpu["backend"]["models"]["det"] == {"backend": "cpu"} and meta_cpu["backend"]["why"] == "--device cpu"
+          and meta_nil["backend"]["models"]["rec"]["fallback"].startswith("server:"), (meta_cpu, meta_nil))
+
+    def part(t0, t1, cm, server):
+        return {"_meta": None, "complete": True, "requested_us": int((t1 - t0) * 1e6), "advanced_us": int((t1 - t0) * 1e6),
+                "ort": {"rec": {"server": server, "coreml": cm, "shape_calls": {"1x3x48x320": 2, "2x3x48x320": 1}}}}
+    cm_a = {"static": 5, "rejected": 0, "dyn_calls": 3, "cpu_calls": 0}
+    cm_b = {"static": 6, "rejected": 0, "dyn_calls": 9, "cpu_calls": 0}
+    try:
+        merged = op.merge_metas([{**part(0, 5, cm_a, "127.0.0.1:1")}, {**part(5, 10, cm_b, "127.0.0.1:1")}],
+                                {"sample_clock": None}, wall=1.0, cuts_sec=[5.0])
+        got_cm = (merged.get("ort") or {}).get("rec", {}).get("coreml")
+        got_sc = (merged.get("ort") or {}).get("rec", {}).get("shape_calls")
+    except Exception as e:                                                  # noqa: BLE001
+        got_cm = got_sc = repr(e)
+    check("--workers 合并：各段接同一个共享服务时 CoreML 计数取最新（计数最大）的那份，不相加", got_cm == cm_b, got_cm)
+    check("--workers 合并：每个形状的调用次数各段相加", got_sc == {"1x3x48x320": 4, "2x3x48x320": 2}, got_sc)
+
+
+def t_coreml_real() -> None:
+    """真 CoreML EP 上的工厂（只在 Apple silicon、带 CoreML EP 的 onnxruntime 上跑；别处打一行跳过）：
+    小卷积模型上定死形状的 session 全部节点进 CoreML、过门；输出对得上 CPU EP；同一个 session 上两个在途和串行逐位相同；
+    同一路径换了权重，新的工厂（同一个缓存根）给的是新权重的输出（只按路径作键时会静默用旧编译结果）；建完 fd 2 还回来了。"""
+    print("CoreML 后端（真 EP）")
+    import threading
+
+    import numpy as np
+    import onnxruntime as ort
+
+    from flowocr.extract import coreml_ep as CE
+    if not CE.apple_silicon() or CE.EP not in ort.get_available_providers():
+        print("  跳过：不是 Apple silicon，或这份 onnxruntime 没有 CoreML EP")
+        return
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    def model(path: Path, scale: float) -> None:
+        w = (np.arange(4 * 3 * 3 * 3, dtype=np.float32).reshape(4, 3, 3, 3) / 50.0 - 1.0) * scale
+        g = helper.make_graph([helper.make_node("Conv", ["x", "w"], ["c"], pads=[1, 1, 1, 1]), helper.make_node("Relu", ["c"], ["y"])], "g",
+                              [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3, "H", "W"])],
+                              [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["N", 4, "H", "W"])],
+                              [numpy_helper.from_array(w, "w")])
+        onnx.save(helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)]), str(path))
+
+    def so():
+        s = ort.SessionOptions()
+        s.log_severity_level = 3
+        return s
+
+    import os
+    fd2 = os.fstat(2)
+    x = np.random.default_rng(0).standard_normal((2, 3, 16, 32)).astype(np.float32)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "m.onnx"
+        model(p, 1.0)
+
+        def factory(cap):
+            cpu = {"m": ort.InferenceSession(str(p), so(), providers=["CPUExecutionProvider"])}
+            return CE.Factory(ort, {"m": str(p)}, cpu, str(Path(td) / "cache"), cap, so), cpu["m"]
+        F, cpu = factory(1)
+        s1, kind, _ = F.session_for("m", x.shape)
+        ref = cpu.run(None, {"x": x})[0]
+        y1 = s1.run(None, {"x": x})[0]
+        c = F.counters("m")
+        check("真 CoreML：定死形状的 session 全部节点进 CoreML、1 个分区、过门；输出对得上 CPU EP（fp32 量级）",
+              kind == "static" and c.get("static_nodes") == 1.0 and c.get("static_parts") == 1 and np.abs(y1 - ref).max() < 1e-3,
+              (kind, c, float(np.abs(y1 - ref).max())))
+        x2 = np.random.default_rng(1).standard_normal((1, 3, 32, 64)).astype(np.float32)
+        s2, kind2, _ = F.session_for("m", x2.shape)
+        check("真 CoreML：超出上限的形状走动态形状的 CoreML session（或过不了门时 CPU），输出对得上 CPU EP",
+              kind2 in ("dyn", "cpu") and np.abs(s2.run(None, {"x": x2})[0] - cpu.run(None, {"x": x2})[0]).max() < 1e-3, (kind2, F.counters("m")))
+        serial = [s1.run(None, {"x": x * (i + 1)})[0] for i in range(8)]
+        par: dict = {}
+        ths = [threading.Thread(target=lambda i=i: par.__setitem__(i, s1.run(None, {"x": x * (i + 1)})[0])) for i in range(8)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+        check("真 CoreML：同一个 session 上几个推理同时在途，结果和串行逐位相同",
+              all(np.array_equal(par[i], serial[i]) for i in range(8)))
+        model(p, 0.5)                                 # 同一路径、同样的输入输出签名，只换权重
+        F2, cpu2 = factory(1)
+        s3, _, _ = F2.session_for("m", x.shape)
+        y3, ref3 = s3.run(None, {"x": x})[0], cpu2.run(None, {"x": x})[0]
+        vroot = CE.version_dir(Path(td) / "cache", ort.__version__, CE.macos_version())   # 一套版本的缓存都在这一层下
+        subdirs = sorted(d.name for d in vroot.iterdir() if d.is_dir())
+        check("真 CoreML：同一路径换了权重，新工厂（同一个缓存根）给新权重的输出，不读旧编译结果；每个 session 一个缓存子目录",
+              np.abs(y3 - ref3).max() < 1e-3 and np.abs(y3 - y1).max() > 0.1 and len(subdirs) == 3,
+              (float(np.abs(y3 - ref3).max()), subdirs))
+
+        # —— 缓存瘦身：编完删各分区的源模型（model/Data/）；瘦完能命中、输出逐位相同；已建好的 session 照常跑 ——
+        model(p, 0.5)
+        root = vroot
+        sd = max((d for d in root.iterdir() if d.is_dir() and d.name.startswith("m-2x3x16x32-") and CE.cached(d)), key=lambda d: d.stat().st_mtime)
+        cc = F2.counters("m")["cache"]
+        check("真 CoreML：冷编译之后瘦身——各分区的 model/Data 删掉、没有别的改动（不压缩、不换目录）；已建好的 session 照常跑、输出逐位不变",
+              cc["cold"] >= 1 and cc["slimmed"] >= 1 and not list(sd.glob("*/*/model/Data")) and list(sd.glob("*/*/model/compiled_model.mlmodelc"))
+              and np.array_equal(s3.run(None, {"x": x})[0], y3) and sorted(e.name for e in root.iterdir() if not e.is_dir()) == sorted(
+                  e.name + ".lock" for e in root.iterdir() if e.is_dir()), (cc, sd.name))
+        scratch = Path(td) / "slim-check"
+        scratch.mkdir()
+        (scratch / "h" / "0_p" / "model" / "Data").mkdir(parents=True)
+        (scratch / "h" / "0_p" / "model" / "Data" / "w.bin").write_bytes(b"x" * 200_000)
+        (scratch / "h" / "0_p" / "model" / "keep.bin").write_bytes(b"y" * 1000)
+        got_slim, again = CE.slim(scratch), CE.slim(scratch)
+        check("slim：删掉 model/Data、留下别的，返回瘦前瘦后的盘；没东西可删返回 None（再瘦一次不动）",
+              got_slim["after"] < got_slim["before"] and again is None and (scratch / "h" / "0_p" / "model" / "keep.bin").is_file(), (got_slim, again))
+        F3, _ = factory(1)
+        s4, k4, _ = F3.session_for("m", x.shape)
+        c3 = F3.counters("m")["cache"]
+        check("真 CoreML：瘦过的缓存能命中（hit、不重编、不再瘦），输出和冷编出来的那个 session 逐位相同",
+              k4 == "static" and c3["hit"] == 1 and c3["cold"] == 0 and c3["slimmed"] == 0 and np.array_equal(s4.run(None, {"x": x})[0], y3), c3)
+        mil = next(sd.glob("*/*/model/compiled_model.mlmodelc/model.mil"))
+        mil.write_bytes(mil.read_bytes()[:200])     # 读坏的编译结果：ORT 建 session 时报 MIL 解析错
+        notes4: list = []
+        cpu4 = {"m": ort.InferenceSession(str(p), so(), providers=["CPUExecutionProvider"])}
+        F4 = CE.Factory(ort, {"m": str(p)}, cpu4, str(Path(td) / "cache"), 1, so, notes4.append)
+        s5, k5, _ = F4.session_for("m", x.shape)
+        c4 = F4.counters("m")["cache"]
+        check("真 CoreML：读不了的缓存删掉重编一次（不报错退出），原因进 cache.why，重编完再瘦，输出照样对",
+              k5 == "static" and c4["rebuilt"] == 1 and c4["cold"] == 1 and "读不了" in c4.get("why", "") and not list(sd.glob("*/*/model/Data"))
+              and np.abs(s5.run(None, {"x": x})[0] - ref3).max() < 1e-3 and any("编译缓存" in n for n in notes4), c4)
+    after = os.fstat(2)
+    check("建完 fd 2 还回来了（还是原来那个文件，不是取日志的临时文件）", (after.st_dev, after.st_ino) == (fd2.st_dev, fd2.st_ino))

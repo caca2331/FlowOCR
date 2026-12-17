@@ -1,7 +1,7 @@
 """最小扩展效果（可复制改）：给带 `frame` 参数的源行，沿原文框外画一圈空心框。
 
 用法：在字幕稿（`*.script.ass`）某行 Effect 字段的 `fo:…` 里加一项 `;frame`（或 `;frame=0000FF`，BBGGRR 的框色），然后
-    python -m flowocr.typeset tmp/x/x-main.script.ass --fx examples/fx_minimal.py
+    python -m flowocr.typeset tmp/x/x.script.ass --fx examples/fx_minimal.py
 
 一个效果模块要有 `NAME`（它在 `fo` 里的参数名）和两个挂点里至少一个（见 `flowocr.typeset.fx` 的文件头）：
 * `elements(line, value)`：第 2 步，读排好版的 `line`（`flowocr.typeset.core.Line`：原文框 `rows`、字号、底板、起止…），返回要加的元素；

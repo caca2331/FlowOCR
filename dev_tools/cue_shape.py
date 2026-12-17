@@ -3,7 +3,7 @@
 量的都是**阶段 2 的产物**（`<tag>-tracks.json` 和它旁边的主轨 SRT：行不拼、名牌留着），不读阶段 3 的 SRT——
 改动做到后面阶段 3 的形状会变，尺子不能跟着变。字幕稿形状（M6）读阶段 3 的字幕稿，这正是它要量的东西。
 
-    python dev_tools/pyrun.py dev_tools/cue_shape.py run --set dev --variant base           # 跑提取（已有就复用）+ 建轨 + default 预设
+    python dev_tools/pyrun.py dev_tools/cue_shape.py run --set dev --variant base           # 跑提取（已有就复用）+ 建轨 + default_main 预设
     python dev_tools/pyrun.py dev_tools/cue_shape.py run --set dev --variant off -- --cue-join off
     python dev_tools/pyrun.py dev_tools/cue_shape.py report --set dev --variant on [--vs off] [--merges out.md]
 
@@ -14,8 +14,8 @@
 * **冗余 cue**（M1）：和下一条间隔 ≤ 1 s、全文（各行拼起来去空白）是下一条的前缀或和下一条开头的相似度 ≥ 0.85 的 cue，在主轨 SRT 上数；
 * **合并清单**（M2）：`--vs` 的那个变体里被并进同一条 cue 的几条，列出来逐条看；
 * **行序**（M4）：主轨 cue 里同一行有几个框的，导出顺序不是"先上后下、行内从左到右"的条数；
-* **字幕稿形状**（M6）：主轨里有 ≥ 2 行正文的 cue，在 `default` 字幕稿里拆成 ≥ 2 条正文 Dialogue 的条数；例外（挂在几条 cue 里的事件、终点和这一句差得多的）单列。
-* **叠加等价**（M5，`overlay`）：两个变体的 `default` 最终 ASS 逐帧、逐个事件框比"有没有字"，按预期的原因归类，剩下的是"其余"。
+* **字幕稿形状**（M6）：主轨里有 ≥ 2 行正文的 cue，在 `default_main` 字幕稿里拆成 ≥ 2 条正文 Dialogue 的条数；例外（挂在几条 cue 里的事件、终点和这一句差得多的）单列。
+* **叠加等价**（M5，`overlay`）：两个变体的 `default_main` 最终 ASS 逐帧、逐个事件框比"有没有字"，按预期的原因归类，剩下的是"其余"。
 """
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def cmd_run(a) -> None:
                 subprocess.run([sys.executable, "-m", "flowocr.analyze.build_tracks", str(obs), "--outdir", str(out), "--tag", TAG, *a.build_args],
                                check=True, stdout=f, stderr=subprocess.STDOUT)
                 if not a.no_render:
-                    subprocess.run([sys.executable, "-m", "flowocr.output.render", str(out / f"{TAG}-tracks.json"), "--force"],
+                    subprocess.run([sys.executable, "-m", "flowocr.output.render", str(out / f"{TAG}-tracks.json"), "--preset", "default_main", "--force"],
                                    check=True, stdout=f, stderr=subprocess.STDOUT)
             print(f"{cid}/{arm}/{a.variant} ok")
 
@@ -186,7 +186,7 @@ def measure(d: Path) -> dict | None:
     for cue in tr["cues"]:
         for i in cue["events"]:
             count[i] = count.get(i, 0) + 1
-    sl = [x for x in script_lines(d / f"{TAG}-default.script.ass") if x[0] in ("Body", "Extra")]
+    sl = [x for x in script_lines(d / f"{TAG}.script.ass") if x[0] in ("Body", "Extra")]
     for cue in tr["cues"]:
         orph += len(orphans(doc, tr, cue))
         dbl += len(doubled(doc, tr, cue))
@@ -271,13 +271,13 @@ OV_MARGIN_S = 0.5
 
 
 def ov_frames(d: Path, W: int, H: int, s: float, e: float):
-    """把 `d/c-default.ass` 渲在黑底上，按 `OV_FPS` 逐帧给出灰度图（numpy，H/2 × W/2）。时间戳按原片：底片的 pts 挪到 `s`。"""
+    """把 `d/c.ass` 渲在黑底上，按 `OV_FPS` 逐帧给出灰度图（numpy，H/2 × W/2）。时间戳按原片：底片的 pts 挪到 `s`。"""
     import numpy as np
 
     from flowocr.output import export
     w, h = W // OV_SCALE, H // OV_SCALE
     cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={OV_FPS}:d={e - s}",
-           "-vf", f"setpts=PTS+{s}/TB,{export.sub_filter('c-default.ass')},scale={w}:{h},format=gray", "-f", "rawvideo", "-"]
+           "-vf", f"setpts=PTS+{s}/TB,{export.sub_filter(f'{TAG}.ass')},scale={w}:{h},format=gray", "-f", "rawvideo", "-"]
     proc = subprocess.Popen(cmd, cwd=d, stdout=subprocess.PIPE)
     n = w * h
     while True:
@@ -300,7 +300,7 @@ def ov_expected(d: Path, doc: dict) -> list[tuple[float, float, list[float], str
                 continue
             ev = doc["events"][i]
             out.append((ev["t_start"] / 1e6, ev["t_end"] / 1e6, ev["box"], "剔除"))
-    for ln in (d / f"{TAG}-default.script.ass").read_text(encoding="utf-8").splitlines():
+    for ln in (d / f"{TAG}.script.ass").read_text(encoding="utf-8").splitlines():
         if not ln.startswith("Dialogue:"):
             continue
         f = ln.split(",", 9)
@@ -427,7 +427,7 @@ def main() -> int:
     q.add_argument("--vs", default="")
     q.add_argument("--merges", default="")
     q.add_argument("--show", action="store_true", help="逐条打出冗余的那几对")
-    o = sub.add_parser("overlay", help="M5：两个变体的 default 最终 ASS 用 libass 逐帧比")
+    o = sub.add_parser("overlay", help="M5：两个变体的 default_main 最终 ASS 用 libass 逐帧比")
     o.add_argument("--set", required=True)
     o.add_argument("--old", required=True)
     o.add_argument("--new", required=True)

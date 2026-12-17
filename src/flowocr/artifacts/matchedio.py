@@ -138,7 +138,7 @@ def validate(doc: dict, need_overlay: bool = False, where: str = "<doc>") -> Non
         raise MatchedSchemaError(f"{where} 缺顶层键 {missing}")
     if need_overlay and (doc.get("overlay") or {}).get("items") is None:
         raise MatchedSchemaError(
-            f"{where} 没有 overlay.items（`--no-overlay` 产的，或匹配时 --subs 不是 *-tracks.json）")
+            f"{where} 没有 overlay.items（`--no-overlay` 产的，或匹配时 --subs 不是 *-tracks.json）；只要 SRT 用 --preset matched_srt")
     _check_display(doc, where)
 
 

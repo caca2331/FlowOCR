@@ -1869,10 +1869,11 @@ def main() -> int:
     ap.add_argument("--ass", default=None,
                     help="顺便导出用途 2 的叠加 ASS：把 --lang 的原文压在原字幕的框上（--subs 必须给 tracks.json）；"
                          "旁边另有一份可编辑的字幕稿（.ass 换成 .script.ass）")
-    ap.add_argument("--preset", default="default",
-                    help="--ass 用哪个预设（同 render --preset：内置名 / 模块名 / .py 路径）。内置叠加预设："
-                         "default（默认，body / extra / name 三层、底板 α 0x20）、default_all、"
-                         "dev（全部层、非主轨浅蓝、聚类编号、底板 50%%）。见 flowocr.output.presets._overlay")
+    ap.add_argument("--preset", default="default_main",
+                    help="--ass 用哪个预设（同 render --preset：内置名 / 模块名 / .py 路径），写进 --ass 给的文件名。内置叠加预设："
+                         "default_main（默认，匹配器声明的默认可见组）、default_all（全部组）、"
+                         "dev（全部组、非主轨浅蓝、聚类编号、底板 50%%）。见 flowocr.output.presets._overlay；"
+                         "一次出多份的 default 不收（要它就拿 --out 的产物跑 flowocr-render）")
     ap.add_argument("--opt", action="append", default=[], metavar="K=V",
                     help="给预设的选项，可多次：plate / plate_alpha / typewriter / fade / show / hide（同 render --opt）")
     ap.add_argument("--readables", action="store_true",
@@ -1908,6 +1909,9 @@ def main() -> int:
             ap.error(f"--preset {a.preset} 吃的是 {list(accepts)}，不收匹配产物 {matchedio.SCHEMA}")
         if "ass" not in getattr(ass_preset, "OUTPUTS", ("ass",)):
             ap.error(f"--preset {a.preset} 只出 {list(ass_preset.OUTPUTS)}、不出 ASS，不能给 --ass（要 SRT 用 --srt，或阶段 3 跑 default_srt）")
+        if ass_preset is extensions.load("default", "preset"):
+            ap.error("--ass 只写一份叠加，--preset default 会在它旁边另写 SRT 和一套 -all：用 default_main / default_all / dev，"
+                     "要三份一次出齐就拿 --out 的产物跑 flowocr-render")
 
     from flowocr.analyze.matchers import gametext      # 猜占位的值是这款匹配器特化的（本文件是它的 CLI）
     ref = GA.load_ref(Path(a.ref))

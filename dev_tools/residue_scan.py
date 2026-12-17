@@ -45,6 +45,8 @@ WATCH_ROOTS = [
     # %TEMP% 故意不看：顶层就有两万多条，噪声淹没信号，且系统会自清
     ("~/AppData/Roaming", 1),
     ("~/AppData/Local", 1),
+    ("~/Library/Caches", 1),      # macOS：pip、uv 以外的各家缓存（uv 在 ~/.cache/uv）
+    ("~/.local/share", 1),        # macOS / Linux：uv 管的 Python（uv/python）等
 ]
 
 MAX_ENTRIES = 20000

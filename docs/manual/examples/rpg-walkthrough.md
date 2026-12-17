@@ -55,7 +55,7 @@ flowocr-match out\demo\clip-tracks.json --matcher naninovel --ctx script=example
 flowocr-render out\demo\clip-matched.json --preset matched_srt --opt lang=cn
 ```
 
-打开生成的 `out\demo\clip-cn.srt`（仓库里现成的在 [`clip-cn.srt`](https://github.com/caca2331/FlowOCR/blob/main/examples/walkthrough-rpg/outputs/clip-cn.srt)），4 句台词的原文已经自动换成中文译文，时间轴回抠到了帧级：
+打开生成的 `out\demo\clip-cn-flat.srt`（`matched_srt` 把匹配记录整份拍平；仓库里现成的在 [`clip-cn-flat.srt`](https://github.com/caca2331/FlowOCR/blob/main/examples/walkthrough-rpg/outputs/clip-cn-flat.srt)），4 句台词的原文已经自动换成中文译文，时间轴回抠到了帧级。不给 `--preset` 时走 Naninovel 匹配器推荐的默认预设，一次出齐主轨叠加 `clip-cn.ass`、全部组的叠加 `clip-cn-all.ass` 和按叠加条目一句一条的中文 SRT `clip-cn.srt`：
 
 ```srt
 1
@@ -87,7 +87,7 @@ flowocr-render out\demo\clip-matched.json --preset matched_srt --opt lang=cn
 flowocr-render out\demo\clip-matched.json --preset script --opt lang=cn
 ```
 
-用 Aegisub 打开 `out\demo\clip-cn-main.script.ass` 并载入 `clip.mp4`。刚生成的文件里 `[Events]` 大致长这样（仓库里附带的 [`clip-cn-main.script.ass`](https://github.com/caca2331/FlowOCR/blob/main/examples/walkthrough-rpg/outputs/clip-cn-main.script.ass) 是按下面步骤把名牌改成中文后的版本）：
+用 Aegisub 打开 `out\demo\clip-cn.script.ass` 并载入 `clip.mp4`。刚生成的文件里 `[Events]` 大致长这样（仓库里附带的 [`clip-cn.script.ass`](https://github.com/caca2331/FlowOCR/blob/main/examples/walkthrough-rpg/outputs/clip-cn.script.ass) 是按下面步骤把名牌改成中文后的版本）：
 
 ```text
 Dialogue: 0,0:00:00.23,0:00:04.60,Body,r0,0,0,0,fo:ev=1;key=Ch03_Hill_Rio002;...tw=1333...,{\an4\pos(298,890)\fs66\bord5.3\fad(0,33)}这是……星星的碎片？还有一点点温热。
@@ -109,22 +109,22 @@ Dialogue: 0,0:00:00.23,0:00:04.60,StrayName,r0,0,0,0,fo:ev=0;box=298 782 372 824
 ### 路线 A：默认底板烧录（快，CPU 也能跑）
 
 ```powershell
-flowocr-typeset out\demo\clip-cn-main.script.ass
-flowocr-burn out\demo\clip-cn-main.ass
+flowocr-typeset out\demo\clip-cn.script.ass
+flowocr-burn out\demo\clip-cn.ass
 ```
 
-会生成 `out\demo\clip-cn-main.ass` 和 `out\demo\clip-cn-main.mp4`。
+会生成 `out\demo\clip-cn.ass` 和 `out\demo\clip-cn.burn.mp4`。
 
 ### 路线 B：先抹掉原文再烧录（接近原生字幕）
 
 记得在第 4 步加上 `--opt plate_src=erase`，让第 4 步记下日文原文的范围，再给第 5 步加 `--inpaint` 把它抹掉：
 
 ```powershell
-flowocr-typeset out\demo\clip-cn-main.script.ass --opt plate_src=erase
-flowocr-burn out\demo\clip-cn-main.ass --inpaint
+flowocr-typeset out\demo\clip-cn.script.ass --opt plate_src=erase
+flowocr-burn out\demo\clip-cn.ass --inpaint
 ```
 
-会生成 `out\demo\clip-cn-main.inpaint.mp4`。
+会生成 `out\demo\clip-cn.inpaint.mp4`。
 
 把对话框局部放大对比，两种路线的区别很直接：
 

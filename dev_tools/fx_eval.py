@@ -10,7 +10,7 @@ schema `fxreal/1`）上跑管线、按真值逐行打分（text-fx 计划"尺"�
 **pipeline**：每段阶段 1（`run_ocr2`，obs 在 `tmp/fxeval/obs/<obs-tag>/<集>/<段>.jsonl`，视频的 sha256 和阶段 1 代码
 （`src/flowocr/extract` 的树 + 未提交改动的摘要）和 `--stage1` 给的阶段 1 参数都没变才复用；视频没变、代码变了就报错，换 `--obs-tag` 或加 `--refresh-obs`）
 → 阶段 2（`build_tracks`，产物在 `tmp/fxeval/<臂>/<集>/<段>/`，`--` 之后是臂参数）→ 阶段 3+4（`render --preset default_all --force`：
-纯运动的样例没有主轨，`default` 会报错退出）。底图是真实画面的合成段，另把底图版视频（真值 `background.video`）跑一遍阶段 1–2
+纯运动的样例没有主轨，`default_main` 会报错退出（新 `default` 会退化成只出 `default_all`））。底图是真实画面的合成段，另把底图版视频（真值 `background.video`）跑一遍阶段 1–2
 （阶段 1 共用 `tmp/fxeval/obs/bgref/`，阶段 2 用这条臂的参数建到 `tmp/fxeval/<臂>/<集>/<段>/bg/`），当"底图自带的字"的参照。路径都在数据根下。
 阶段 1 用 GPU，本命令不调 `hw`：调用方在外面 `hw status && …` 链上。哪一步失败就报出段和日志、接着跑下一段，最后非零退出。
 
@@ -1070,7 +1070,7 @@ def sample_of(name: str, cid: str) -> dict:
     prod = "{products}/{arm}/" + f"{name}/{cid}/{cid}"
     rel = set_dir(name).relative_to(data_root()).as_posix()
     s = {"id": f"{name}/{cid}", "truth": f"{rel}/{cid}.truth.json",
-         "tracks": f"{prod}-tracks.json", "script": f"{prod}-default_all.script.ass", "overlay": f"{prod}-default_all.ass"}
+         "tracks": f"{prod}-tracks.json", "script": f"{prod}-all.script.ass", "overlay": f"{prod}-all.ass"}
     if name != REAL_SET:                  # 真实素材没有生成器的 ASS，不算复刻误差
         s["gen_ass"] = f"{rel}/{cid}.ass"
         truth = json.loads((set_dir(name) / f"{cid}.truth.json").read_text(encoding="utf-8"))
@@ -1208,7 +1208,7 @@ def cmd_pipeline(a, extra: list[str]) -> int:
             continue
         t0 = time.time_ns()
         rc = run_step(["-m", "flowocr.output.render", str(tracks), "--preset", "default_all", "--force"], out / "render.log")
-        made = [p for p in (out / f"{cid}-default_all.script.ass", out / f"{cid}-default_all.ass")
+        made = [p for p in (out / f"{cid}-all.script.ass", out / f"{cid}-all.ass")
                 if p.is_file() and p.stat().st_mtime_ns >= t0]
         if rc != 0 or len(made) < 2:
             print(f"{cid:24s} 阶段 3+4 **失败** rc={rc}（写出 {[p.name for p in made]}），日志 {out / 'render.log'}", flush=True)

@@ -143,7 +143,7 @@ def head_script_lines(lines: list[Line], names: dict[str, tuple[str, str | None]
     """开头行要排掉的剧本台词（`game_align.head_lines` 的 `script_lines`）：字幕带剧本行的 `SA.norm`（同 `GA.band_lines` 的口径，留标点），
     **角色名表里的名字除外**。叠加层（`match`）和疑似漏字幕判断器（`dev_tools/miss_detect.py`）用这同一份。
 
-    为什么（2026-10-24）：不交这份时，短台词恰好落在两行 cue 的第一行、配过几种末行，就被认成名牌，`default` 叠加在台词上方
+    为什么（2026-10-24）：不交这份时，短台词恰好落在两行 cue 的第一行、配过几种末行，就被认成名牌，`default_main` 叠加在台词上方
     画它的 OCR 原文（《魔裁》f1–f5 名牌层 226 块里 49 块是 `ええ。`、`ああ。`、`裁判の後。` 这类，defaults-log.md 1.69）。
     名字除外：剧本里有一整条台词只是喊了一声名字、恰好和名牌逐字相同时，排掉它就连真名牌一起排掉了。"""
     from flowocr.analyze import script_align as SA
@@ -453,8 +453,9 @@ CONTEXT_KEYS = ("script", "names", "game", "layout", "viewport")
 OPTION_KEYS = ("start", "end", "merge_gap", "overlay")
 """认哪些 `--ctx` / `--opt` 键（`extensions.warn_unknown_keys`，别的键打警告）；`match` 多读一个键要加在这里。"""
 
-PRESET, PRESET_OPTS = "matched_srt", {"lang": "cn"}
-"""推荐的输出预设（`flowocr.extensions.recommendation`，owner 2026-10-06）：《魔裁》是字幕带一条，用途 2 要的是一份中文 SRT。"""
+PRESET, PRESET_OPTS = "default", {"lang": "cn"}
+"""推荐的输出预设（`flowocr.extensions.recommendation`，owner 2026-12-16）：新 `default` 一次出齐主轨叠加、全部轨叠加和主轨的中文 SRT。
+原来推荐 `matched_srt`（owner 2026-10-06，当时《魔裁》只有一条字幕带）；后来叠加层另认了选项、法庭辩论屏、Toast，`matched_srt` 只出字幕带的对白。"""
 
 MERGE_GAP = 2.0
 """连续认上同一行的 cue 并成一条记录的间隔上限（秒），同 `scriptmatch.MERGE_GAP`；`options["merge_gap"]` 可改，0 = 不并。"""

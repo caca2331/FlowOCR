@@ -21,11 +21,12 @@
 | --- | --- | --- |
 | `flowocr.extract.run_ocr2` / `run_groups` | 解码、采样、det/rec、复用判据、在线回抠证据 → obs | [pipeline.md](pipeline.md)、[defaults.md](defaults.md)、下文各节 |
 | `flowocr.extract.framesource` / `framegrid` / `decode_*` / `supervisor` | 软硬解取帧、pts 时间桶、解码分片、硬解失败整段退回 | [帧身份与解码](#帧身份与解码) |
-| `flowocr.extract.ort_server` / `ortclient` / `recort` / `recpool` / `fast_det` / `detpost` | ORT 推理服务、rec 组批、det 前后处理 | [推理服务](#推理服务) |
+| `flowocr.hwdecode` | `--hwaccel` 按平台解析（`auto`）与各家硬解的 ffmpeg 写法，阶段 1 取帧和阶段 4 底板取色共用 | [硬解校验、重试与在线回抠](#硬解校验重试与在线回抠) |
+| `flowocr.extract.ort_server` / `ortclient` / `recort` / `recpool` / `fast_det` / `detpost` / `trt_engine` / `coreml_ep` | ORT 推理服务、rec 组批、det 前后处理、TensorRT 与 CoreML 后端 | [推理服务](#推理服务) |
 | `flowocr.extract.ocr_args` / `ocr_complete` | 唯一参数解析器与 obs 复用判据 | [obs 复用判据](#obs-复用判据) |
 | `flowocr.analyze.build_tracks` / `uigate` / `align` / `offmain` / `textscore` | run → 区域 → 槽位 → 轨；UI/名牌/注音打标；对齐；非主轨分组；"不是字"打分 | [defaults.md](defaults.md)、[已知的坑](../dev-guide/pitfalls.md) |
-| `flowocr.analyze.match` / `scriptmatch` / `matchers/` | 匹配器入口、`gametext`（含按游戏补丁 `PATCHES` / `cluster_patch`：默认 → 补丁 → CLI 显式）与 `naninovel` 匹配器 | [使用手册·原文匹配](../manual/guide/matching.md)、`examples/matcher_minimal.py` |
-| `flowocr.analyze.gamescript` / `gtdbundle` / `game_align` | `gtd-bundle/1` 文本包消费（核两种哈希、写包指纹）与用途 2 尺 | [artifacts.md](artifacts.md#剧本与游戏文本包gtd-bundle1-消费端)、[使用手册·原文匹配](../manual/guide/matching.md) |
+| `flowocr.analyze.match` / `scriptmatch` / `matchers/` | 匹配器入口、`gametext`（含按游戏补丁 `PATCHES` / `cluster_patch`：默认 → 补丁 → CLI 显式）与 `naninovel` 匹配器 | [精确参考·原文匹配规格](../manual/reference/cli-and-matching.md#原文匹配精确规格)、[扩展契约](../manual/reference/extensions.md) |
+| `flowocr.analyze.gamescript` / `gtdbundle` / `game_align` | `gtd-bundle/1` 文本包消费（核两种哈希、写包指纹）与用途 2 尺 | [artifacts.md](artifacts.md#剧本与游戏文本包gtd-bundle1-消费端)、[精确参考·文本包指纹](../manual/reference/cli-and-matching.md#游戏文本包完整性与指纹核对flowocr-gtdbundle) |
 | `flowocr.analyze.refine_boundaries` | 建轨末尾用 obs `edge` 证据结算帧级起止（`--refine auto`，无独立 CLI） | [defaults.md](defaults.md)、[artifacts.md](artifacts.md#3-回抠只更新时间) |
 | `flowocr.artifacts.tracksio` / `matchedio` / `srtio` / `evalkit` | 一级产物与字幕读写校验、评测自检 | [artifacts.md](artifacts.md) |
 | `flowocr.output.export` / `script` / `layout` / `render` / `presets/` | 阶段 3 投影出 SRT / 字幕稿与 3–4 共用排版 | [artifacts.md](artifacts.md)、[script-ass.md](script-ass.md) |
@@ -64,13 +65,14 @@
 
 - **窗口与 mpegts seek**：`--start` / `--end` 吸附到最近采样目标点，精确 seek 落在起点前 `δ + 1 ms`，保证窗口跑、`--workers N` 与整片取同一批帧。无索引容器（mpegts）seek 落晚或无帧时，`framesource.window_seek` 先试解一帧、落晚则按 2 s 起倍增往前退（同阶段 5 `timeaxis.seek_from`），前面多解的帧由 `select` 挡掉；落点没晚的容器（mp4、mkv、webm）seek 位置一字不改（守卫 `t_window_seek_mpegts`）。窗口尾靠 `-t` + `select` 收口，各路读到 EOF。
 - **PTS 核对**：一律带 `-copyts`，从 `showinfo@main` / `@aux` 按序号 `n` 逐帧核对，撞号或丢行当场报错；开流时核前几帧 `pts × time_base` 与 `pts_time` 一致到 µs。
-- **解码分片**（`--decode-shards`，单组默认关，多组共用广播解码时没给就按 2 路，[defaults-log.md 1.18](defaults-log.md#118-解码分片--decode-shards默认关2026-09-24-默认开-2-路2026-12-10-owner-改回默认关)）：按关键帧切 `[kf, next_kf)`，合流时接缝同桶去重（`decode_shards.seam_drop`）；前提是容器逐帧带 pts 且解码 pts 等于包 pts（裸 h264 / AVI 这类缺 pts 的容器上可能不成立，现有素材碰不到）。
+- **解码分片**（`--decode-shards`，单组默认关，多组共用广播解码时没给就按 2 路，Apple silicon 上推理走 GPU 时默认 2 路（[1.104](defaults-log.md#1104-apple-silicon-上默认两路分片硬解--decode-shards-没给就取-22026-12-16owner-定mac-accel-计划)：VideoToolbox 单会话卡 vp9 的墙钟），[defaults-log.md 1.18](defaults-log.md#118-解码分片--decode-shards默认关2026-09-24-默认开-2-路2026-12-10-owner-改回默认关)）：按关键帧切 `[kf, next_kf)`，合流时接缝同桶去重（`decode_shards.seam_drop`）；前提是容器逐帧带 pts 且解码 pts 等于包 pts（裸 h264 / AVI 这类缺 pts 的容器上可能不成立，现有素材碰不到）。
 
 ### 硬解校验、重试与在线回抠
 
-- **硬解校验**（默认 `--hwaccel cuda`，吞帧会被同桶下一帧顶上，故问源文件 `framesource.PacketIndex`，按 60 s 一段批量取包 pts、缓存）：
+- **硬解选择**：默认 `--hwaccel auto`，只按平台解析（不探硬件）：Apple silicon 上 `videotoolbox`（`-hwaccel_output_format videotoolbox_vld`，辅路 `scale_vt`），其余 `cuda`（NVDEC，辅路 `scale_cuda`）；config 记解析后的值，所以 `auto` 和显式写平台值在同一台机器上是同一组生效参数。Apple silicon 上显式给 `cuda` 在解析参数时报错。下面的校验与回退对两者一样（`flowocr.hwdecode`）。
+- **硬解校验**（吞帧会被同桶下一帧顶上，故问源文件 `framesource.PacketIndex`，按 60 s 一段批量取包 pts、缓存）：
   1. 开跑前 `hwaccel_blocker` 试解起点后 4 个采样桶，核两路正常结束（只比 pts 时两路都出错交 0 帧会放行）与硬/软解 pts 列表一致；任一项不过即整段改软解并记 `_meta.hwaccel_blocked`。
-  2. 报申请解码面超 NVDEC 32 张上限时（面数 = 参考帧 + 余量 + 帧线程数，CPU 线程多的机器上不写重排上限的 h264 会碰上），按超出张数减 `-threads:v`（`surface_retry_threads`）重试一次，过则记 `_meta.hwaccel_retry`，之后一路、分片、广播解码的硬解 ffmpeg 都带这个线程数，不过改软解。没撞上的素材命令一字不改；`--workers N` 时各段各自试解，父进程把这两项按段合并。
+  2. （只对 NVDEC）报申请解码面超 NVDEC 32 张上限时（面数 = 参考帧 + 余量 + 帧线程数，CPU 线程多的机器上不写重排上限的 h264 会碰上），按超出张数减 `-threads:v`（`surface_retry_threads`）重试一次，过则记 `_meta.hwaccel_retry`，之后一路、分片、广播解码的硬解 ffmpeg 都带这个线程数，不过改软解。没撞上的素材命令一字不改；`--workers N` 时各段各自试解，父进程把这两项按段合并。
   3. 中途空桶或帧晚于桶起点 > 1.5 参考帧间隔时查源包：源里有包即判吞帧（`HwaccelMismatch` → worker 退出码 75 → 外层监督者按进程树收尾清空后起软解重试，记 `_meta.hwaccel_fallback`），无包则放行。
   4. 分片下 2、3 两条在块内做；块尾由合流方探到块终点，块交出的第一帧在硬解路上另补一道（`decode_shards.block_first_eaten`）。
   5. 有前摇的 av1 硬解从文件头起解：`-ignore_editlist` + 整数 `setpts` 平移，试解再核像素。
@@ -102,6 +104,8 @@ owner 2026-10-05 定预算（按 8 GB 卡常驻 1.5 GB 估）：**flowocr 显存
 
 ORT 显存在长片上随历史最高并发需求与碎片逐级上涨，短片段会低估整片。
 
+**Apple silicon**（owner 2026-12-14）：统一内存，GPU 占的也是系统内存，显存和内存分不开，所以只记一条总账：默认配置下整棵进程树的物理占用 ≤ 8 GB，让 16 GB 内存的 Mac 不换页（8 GB 内存的 Mac 不保证）。读数按各进程 `phys_footprint` 之和、0.25 s 采样取峰值（`dev_tools/macres.py`，经 `jobcpu.py`；采样会漏短暂尖峰，和 Windows 的 Job 峰值不是一个口径；Metal / CoreML 的分配是否全计进 `phys_footprint` 没核实）。M5 Pro 上 quick 六段：默认（CoreML + 两路分片硬解 + 批维梯子 `4,16`）5.0–6.1 GB，一路解码时少 1.1–2.1 GB，`--device cpu` 1.6–2.1 GB；阶段 5 `--inpaint`（gi-s2 600 s，default 档，单轮）CoreML 修补 + VideoToolbox 编码 1.76 GB、`--device cpu` 2.44 GB。`ioreg` 给的 GPU 占用是整颗 GPU 的（别的程序也在里面），不能当 flowocr 的读数。
+
 ### 共享服务、显存与引擎
 
 - **只用 ONNX Runtime**：2026-10 已去 Paddle。det 读 ONNX 仓库 `inference.yml`，DB 后处理照抄 PaddleX（`detpost.py`），靠冻结输出 `tests/_oracle_*` 做回归。
@@ -122,9 +126,24 @@ ORT 显存在长片上随历史最高并发需求与碎片逐级上涨，短片�
 - **session 池与防静默降级**：ORT 1.29 同一个 TRT session 并发串行，故每模型建小池排队（排队时间算进 `session_ms`）；超 profile 或运行报错单次退 CUDA EP（记 `trt_oop` / `trt_err`，跑完有就警告）。GPU session 建时一律关 `enable_fallback=0` 防 ORT 悄悄回退 CPU 或往 stdout 管道打印杂字。TRT 布尔选项只认字符串 `'True'`/`'False'`，写错时整个 EP 静默退回 CUDA EP，所以 `make_session` 断言首选 provider 确为 TRT。
 - **显存与起动自检**：每引擎单 profile（ORT 1.29 建得出多 profile 的引擎，跑的时候只用第一个）、按上限预留激活，显存为与素材无关的平线（`--gpu-mem-mb` 管不到 TRT workspace）。起动自检用入库合成图 `extract/trt_check.npz` 在 min/opt/max 三形状对 CPU 参考（浮点差 > 0.25 的元素 ≤ 0.5%，整数不一致 ≤ 2%）。多组 / `--workers` 共用同一服务时，各组 `_meta` 中的 `trt_oop` / `trt_err` 反映整个服务，`_meta.ort.<模型>.server` 记这个连接实际连的服务（接上的地址，或自己起的服务进程号），合并各段按它分组（同一服务取 max，不同服务相加）。
 
+### CoreML 后端（Apple silicon）
+
+Apple silicon 上 GPU 只有这一条路：`--device auto` / `gpu` 与 `--backend auto` 落到 ORT 的 CoreML EP（`--backend coreml` 同义），`--backend trt` / `cuda`、`--device gpu:N`（N > 0）、`--det-precision fp16` 在解析参数时报错（`ocr_args.resolve_gpu_backend`）；别的平台上 `--backend coreml` 报错。平台只按 `platform` 判（`ocr_args.gpu_ep`），不探硬件。Windows / Linux 上给推理服务的参数、provider 与 `config` 逐项不变（守卫按假平台核）。
+
+- **每个形状一个定死维度的 session**（`extract/coreml_ep.py`，服务端按文件路径载入，同 `trt_engine.py`）：`MLProgram` + `CPUAndGPU`，喂 fp32 图，命名的动态维用 `add_free_dimension_override_by_name` 定死、`RequireStaticInputShapes=1`。动态形状的 CoreML session 没走 GPU 的快路径、图也切得碎（rec 13 个分区），定死后 det、rec 单次快约 5 倍。定死的个数由 `--ort-coreml-static-max`（默认 32，det、rec 合计，整个服务进程共用、发出去不收回）封顶，超出的形状走每个模型一个的动态形状 session。池子不按 LRU 淘汰（`--ort-max-sessions` 不看），CUDA 专用的共用 arena、共享权重、cuBLAS 都不建。形状数靠批维梯子压：`--ort-batch-ladder` 没给时取 `4,16`（[1.103](defaults-log.md#1103-apple-silicon-上-rec-批维梯子默认-416--ort-batch-ladder-没给就取2026-12-16暂按建议执行mac-accel-计划)：quick 集 36 → 19 种形状，墙钟少 6–20%），5 分钟一段 8–16 种，碰不到上限。CoreML 路径不降进程优先级（GPU 的活）。
+- **建 session 是整段持 GIL 的**（ORT 的 python 封装）：冷编译 rec 一个形状约 3.7 s、命中缓存约 0.9 s，这期间推理服务里别的请求线程全停。所以预热（`--ort-warm`）在 CoreML 上是和推理抢时间的，Apple silicon 上默认关（[1.102](defaults-log.md#1102-apple-silicon-上默认不预热--ort-warm-没给就关2026-12-15暂按建议执行mac-accel-计划)：wuwa-s2 60 s 热缓存时开预热 26–27 s、不开 20 s；5 分钟 65 s 对 57 s；单趟、噪声没量）。
+- **防静默降级**：`get_providers()` 给的是注册顺序，CoreML 一个节点都没分到时首位照样是它，所以建 session 时只把这个 session 的日志开到 INFO 级，fd 2 临时接到文件上，从里面取 CoreML EP 的分区那一行。定死的要节点 ≥ 99% 且分区 ≤ 2（det 276/276·1 个分区、rec 309/310·2 个分区），动态的另一道门（节点 ≥ 90%、分区 ≤ 16，暂定）；过不了门的形状退回 CPU EP，原因记 `_meta.ort.<模型>.coreml.why`。建 session 本身报错照常往外抛，`--device auto` 的试推理据此退回 CPU（`GPU_UNAVAILABLE_MARKS` 认"没有 CoreMLExecutionProvider"）。CoreML 上的试推理用素材的帧大小（320×320 那个形状之后用不上，白占一个定死名额）。
+- **编译缓存**：`paths.coreml_root()`（`FLOWOCR_COREML` > 数据根的 `coreml/`）下按版本分一层（`ort<版本>-macos<版本>/`，工厂建起来时刷新自己那层、删掉 7 天没用过的别的版本那层，`coreml_ep.prune_stale`），其下每个 session 一个子目录，名字带模型内容 sha256 + 定死的形状 + EP 选项 + ORT 版本 + macOS 版本的哈希。ORT 自己的 `ModelCacheDirectory` 只按模型路径作键：同一路径不同定死形状会读到别的形状的编译结果，同一路径换了权重会静默给出旧权重的输出。
+  - **瘦身**：编完删掉各分区编译前的源模型（`model/Data/`），rec 每个形状约 196 → 119 MB，命中后建 session 仍约 0.9 s、输出逐位相同。
+  - ⚠ macOS 自己另有一层缓存 `~/Library/Caches/<进程名>/com.apple.e5rt.e5bundlecache`（进程名通常是 `python`；每个 rec 形状约 72 MB），按文件身份作键：改修改时间、删 `Data/` 都还命中，拷一份换回就不命中。所以不做透明压缩（`ditto --hfsCompression` 是拷一份换回）：它只再省约 33 MB/形状，换来下一次载入每个形状多约 2 s 重建这层缓存（wuwa-s2 60 s 那一趟 74 s，再下一趟 27 s），旧条目还留在系统缓存里。删 `coreml/` 不会清这层缓存，归 macOS 管。所以每个 rec 形状实际占盘约 119 + 72 MB。
+  - **读不了的缓存**：命中时建 session 报错，或建好后拿全零输入试跑报错，就删掉这个子目录重编一次，原因记 `coreml.cache.why`。
+  - **多进程**：每个子目录一把操作系统文件锁（`<子目录>.lock`），建 session、试跑、瘦身都在锁里。
+- **`_meta`**：`backend.models.<模型>` 记 `coreml`、计算单元与格式，`backend.coreml` 是服务的说明（EP 选项、上限、缓存根、ORT / macOS 版本、两道门）。`ort.<模型>.coreml` 是服务端的累计计数：定死几个、几个退回 CPU、动态 / CPU 各调几次、分到 CoreML 的节点占比与分区数、缓存命中 / 冷编 / 重编 / 瘦身前后的盘。`ort.<模型>.shape_calls` 是每个输入形状调了几次（主连接与旁路相加，各段相加），各平台都记。
+- **复用判据**：`--ort-coreml-static-max` 进 `NOISE_EQUIV`（同 `ort_max_sessions`，只决定哪些形状走定死的、哪些走动态的；两种 session 对 CPU EP 都是 fp32 量级的差，wuwa-s2 60 s 上全动态与默认文本 1827/1827 相同），只在 Apple silicon 上进 `config`。CoreML 对 CPU 留在 `device` / `backend` 的 `NOISE_EQUIV` 里，互相复用（owner 2026-12-16 定）：quick 六段观测 39772 行框全对上、文本改 59 行（0.15%），主轨六段逐条相同，打字机真值（两段 yuka、48 条）逐条相同；事件级约 5140 个里 CoreML 多 7 个、少 1 个（都是 UI 上的小字），文本差 3 条。
+
 ### CPU 回退（owner 2026-09-23：每个操作都要有 CPU 版）
 
-- `--device auto` 在 GPU 上建模型并试推理一次：命中 `ocr_args.GPU_UNAVAILABLE_MARKS`（无 CUDA 库/无卡/驱动旧/架构不支持/运行库加载失败）则整体退回 CPU 并记 `_meta.device_fallback`；GPU 可用但试推理报其他错（如显存不足）直接报错退出，不静默降级（2026-09-25）。`_meta.device_*` 记实际设备；CPU 版不求与 GPU 逐字一致、不求并发。
+- `--device auto` 在 GPU 上建模型并试推理一次：命中 `ocr_args.GPU_UNAVAILABLE_MARKS`（无 CUDA 库/无卡/驱动旧/架构不支持/运行库加载失败；Apple silicon 上是 onnxruntime 没带 CoreML EP）则整体退回 CPU 并记 `_meta.device_fallback`；GPU 可用但试推理报其他错（如显存不足）直接报错退出，不静默降级（2026-09-25）。`_meta.device_*` 记实际设备；CPU 版不求与 GPU 逐字一致、不求并发。
 - CPU 上两条调度规则自动生效（2026-09-25）：rec 仅留 1 个在途（`--rec-inflight auto`，显式给数照给的）、不分形状建 session、不预热——CPU 的 det 和 rec 各自就能吃满物理核，多一个在途只是互相挤，按形状分 session 是 CUDA EP 才需要的；`--ort-spin off` 为 GPU/CPU 共同默认（[1.27](defaults-log.md#127-ort-线程池不自旋--ort-spin-off2026-09-25-owner-定gpu--cpu-一样perf-nightly-0925-报告)；三样叠起 gi-s1 60 s 72 → 44 s，生效的服务参数记 `_meta.ort_server_args`；证据仅一段 60 s 素材、一台 8 核机器）。
 
 ---
@@ -160,4 +179,4 @@ ORT 显存在长片上随历史最高并发需求与碎片逐级上涨，短片�
 - **时间基准与 mpegts 缺口**：
   - ASS 时间为减容器 `format.start_time`（`S`）的相对秒。inpainting 解视频带 `-copyts` 自行减 `S`；底板路线与 inpainting 取音轨不带 `-copyts`（免照拷音轨留在绝对时间），先各解一帧量出 0 点偏移，烧字幕（及换帧率）前加回相对秒、烧完减回输出轴，保证音画相对位置与源一致（不换帧率时差半帧以内；降帧率 30→15/20 fps 差 ≤ 1 输出帧，20 fps 实测 38 ms；升帧率未量上限）。`-ss` 相对 `S`。inpainting 成品 0 点取音轨与首帧较早者，音轨晚起步时推后音轨（以音轨为 0 的话开头的画面落到负时间戳，普通 mp4 的读法会把它们丢掉）；原始帧走管道丢了时间戳，第一帧的时刻另解一帧量出来，修补和烧字幕都从它起算。
   - 缺口：两路不带 `-copyts` 的 ffmpeg 一律带 `-dts_delta_threshold 1e9`（`pipeline.KEEP_GAPS`），否则 ffmpeg 会把中途超过 10 s 的时间戳跳变当断点拉平、断点后的字幕或声音错开缺口那么长；这个参数只对 mpegts 这类带不连续标记的容器起作用，mp4/mkv/webm 上产物逐字节不变。成品表现：底板路线为无帧空段（播放器停在断点前画面），inpainting 用重复帧填平。无索引容器 seek 落到起点后的下一个关键帧（实测晚 0.7–2 s，起点在最后一个关键帧之后时一帧都解不出），用 `timeaxis.seek_from` 按 2 s 起倍增往前退（最多退到 0），再剪回起点。守卫 `t_burn_offset` / `t_burn_gap` 覆盖合成片；真素材仅量过一段 30 s 60 fps 片，带前摇 av1、4K、10 bit/HDR 源尚未实测对账。
-- **后端**：同阶段 1 规矩但不给开关——装 TRT 走 TRT EP fp16（引擎缓存与阶段 1 共用，`flowocr-trt remove` 一并清），未装走 CUDA EP fp32（显存池上限 2 GiB）并提示，无 GPU 走 CPU；fp16 出 NaN 的窗按需建 fp32 会话重算并在结尾报数。
+- **后端**：同阶段 1 规矩但不给开关——装 TRT 走 TRT EP fp16（引擎缓存与阶段 1 共用，`flowocr-trt remove` 一并清），未装走 CUDA EP fp32（显存池上限 2 GiB）并提示，无 GPU 走 CPU；fp16 出 NaN 的窗按需建 fp32 会话重算并在结尾报数。Apple silicon 上走 CoreML EP（LaMa 派生图换成 CoreML 收的写法、整张图进 CoreML，会话、编译缓存与防降级门同阶段 1 的 [CoreML 后端](#coreml-后端apple-silicon)），出 NaN 的窗用同一张图的 CPU EP 重算；编码器自动选择不含 VideoToolbox、落到 libx264，VideoToolbox 只能指定（`-allow_sw 0`，`-q:v` 越大画质越高，[1.105](defaults-log.md#1105-apple-silicon-上阶段-5-默认仍用-libx264videotoolbox-编码只能指定-qv-默认-722026-12-16owner-定mac-accel-计划)、[1.106](defaults-log.md#1106-apple-silicon-上阶段-5-的修补走-coreml2026-12-16暂按建议执行mac-accel-计划)）。

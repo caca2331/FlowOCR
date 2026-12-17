@@ -19,12 +19,13 @@ import argparse
 import os
 from pathlib import Path
 
+from flowocr import hwdecode
 from flowocr.provenance import code_fp as _code_fp
 from flowocr.provenance import portable
 
 CODE_FP_FILES = (
     "src/flowocr/extract/ocr_args.py", "src/flowocr/extract/ocr_complete.py", "src/flowocr/extract/ocr_parallel.py",
-    "src/flowocr/extract/framesource.py", "src/flowocr/extract/edge_refine.py", "src/flowocr/extract/recpack.py",
+    "src/flowocr/extract/framesource.py", "src/flowocr/hwdecode.py", "src/flowocr/extract/edge_refine.py", "src/flowocr/extract/recpack.py",
     "src/flowocr/extract/ptsclock.py", "src/flowocr/extract/typewriter_fuse.py",
     # ORT 这条路的产数代码（2026-09-18 审计补上）：前后处理 + CTC 解码在 recdecode、后端封装在 recort、IPC 在 ortclient，
     # 少一个就是"换了产数的代码而指纹没动"
@@ -45,6 +46,7 @@ CODE_FP_FILES = (
     "src/flowocr/extract/decode_shards.py",  # --decode-shards：几路 ffmpeg 分块解、按帧号接缝
     "src/flowocr/extract/ort_server.py",   # 真跑推理的那半在另一个进程里，同样要进指纹
     "src/flowocr/extract/trt_engine.py",   # TensorRT 后端：profile、建引擎、启动自检、session 池（服务端按文件路径载入）
+    "src/flowocr/extract/coreml_ep.py",    # CoreML 后端（Apple silicon）：定死形状、动态兜底、防降级的门（服务端按文件路径载入）
     "src/flowocr/trt.py",                  # TensorRT 库在哪、版本对照（`--backend` 的判定读它）
     "src/flowocr/extract/supervisor.py",   # 外层监督者：硬解失败重不重跑、`_meta.hwaccel_fallback` 由它决定
     "src/flowocr/extract/langprobe.py",    # --ocr-lang auto 判哪种语言（config 只记字面的 auto，换了判法只能靠指纹提示）
@@ -106,6 +108,7 @@ GPU_UNAVAILABLE_MARKS = (
     "cannot open shared object file",          # Linux 上同一件事（dlopen 的说法：libcuda.so.1 / libcudnn.so.9 …，没装驱动或缺 CUDA 库）
     "有 cuda ep 却没用上",                      # ort_server：CUDA EP 注册失败、session 回落到 CPU EP（多半同样是库加载不了）
     "没有 cudaexecutionprovider",               # ort_server：这份 onnxruntime 是 CPU 包
+    "没有 coremlexecutionprovider",             # ort_server（Apple silicon）：这份 onnxruntime 没带 CoreML EP
 )
 """GPU 试推理的异常里（`run_ocr2.resolve_device`；放共享层是为了守卫够得着——run_ocr2 顶层 import 推理库），哪些说明的是**这台机器上 GPU 用不了**（退回 CPU 合理），而不是 GPU 上出了错。
 `--device auto` 只对这些退回 CPU；其余（显存不够、捕图失败、运行时报错……）报错退出——静默换 CPU 跑完会让
@@ -118,6 +121,12 @@ def gpu_unavailable(msg: str) -> bool:
     # 另一种库加载失败的说法（`Error loading "…cudnn64_9.dll" or one of its dependencies`）：要带 `.dll`，
     # 光有 "error loading" 会把"加载模型出错"也当成 GPU 不可用、静默降级
     return any(k in m for k in GPU_UNAVAILABLE_MARKS) or (".dll" in m and "load" in m)
+
+
+def gpu_ep() -> str:
+    """`--device gpu` 在这台机器上落到哪个 EP（只按平台，不探硬件）：Apple silicon 上 `coreml`（CoreML EP），其余 `cuda`
+    （CUDA EP，可再选 TensorRT，见 `--backend`）。`run_ocr2` 的便宜检查、给推理服务的参数、`_meta.backend` 都按它分支（mac-accel 计划 D4）。"""
+    return "coreml" if hwdecode.apple_silicon() else "cuda"
 
 
 def ort_device(device: str) -> str:
@@ -148,7 +157,7 @@ SCHEDULING = frozenset({"det_prefetch", "edge_proc", "decode_shards", "decode_bl
 我当时的依据是"NVDEC bit-exact + 采样格错位是硬门 + 交错 A/B 上 21,587 行文本改 0"，
 **可那只证明了 `pipe_pix=nv12` 下采样帧的像素相同**——①`bgr24` 下软硬两条路的色彩转换不同，
 像素本来就不一样（hw-decode-results 的假阳性就是这么来的），而 `SCHEDULING` 对所有配置都忽略它；
-②辅助流一边是 CPU `scale`、一边是 `scale_cuda`，**缩放器不同，`edge` 就不能自动算等价**——
+②辅助流一边是 CPU `scale`、一边是 `scale_cuda`（Mac 上是 `scale_vt`），**缩放器不同，`edge` 就不能自动算等价**——
 我只比过 `edge.on` 的条数（481 / 481），没比过数值。等价范围没证全就不该豁免，所以它回到普通产物参数：
 软硬解的 obs 互相不复用，用到时按需重建。
 
@@ -165,7 +174,8 @@ wuwa-s2 60 s 5,176 行、自选范围时间门 716/716 行，**逐行解析后�
 ⚠ 往这里加键的前提比 `ADDED_NOOP` 更硬：`ADDED_NOOP` 只赦免"默认那个值"，
 这里是**这个键取任何值都不改产物**。加之前必须拿 `obs_identical.py` 在至少一段上验过。"""
 NOISE_EQUIV = frozenset({"device", "ort_share", "ort_share_mem", "ort_max_sessions", "rec_pre", "rec_inflight", "ort_warm", "ort_spin",
-                         "det_batch", "ort_arena_extend", "ort_cublas_ws", "rec_settle", "recover_async", "det_precision", "backend", "trt_precision"})
+                         "det_batch", "ort_arena_extend", "ort_cublas_ws", "rec_settle", "recover_async", "det_precision", "backend", "trt_precision",
+                         "ort_coreml_static_max"})
 """**会改产物、但 owner 定为噪音级、可以互相复用**的旋钮（2026-09-22 owner："GPU 和 CPU 跑出来的读数差异，我定义为噪音级，可以复用"）。
 
 2026-09-23 owner 把口径放宽成一般规则："噪音级的都可直接复用，往后这类都可豁免"——
@@ -206,6 +216,10 @@ GPU / CPU 两条路的差异量级同 ORT 自己的逐次抖动（conf 动 1%~2%
 `backend` / `trt_precision`（2026-10-16，TRT 后端计划，同一次 owner 定的口径）：TensorRT 引擎和 CUDA EP 算的是同一份 fp32 权重，
 quick 六段 TRT fp32 / fp16 两道门逐项相同，fp32 的文本差异是抖动级、fp16 的确定性变化逐帧判过方向（rec-workload 计划的 fp16 质量审计）。
 实际生效的后端（装没装库、退没退回）在 `_meta.backend`，不进判据。
+`ort_coreml_static_max`（2026-12-15，mac-accel 计划 M2，同 `ort_max_sessions` 一类）：只决定哪些形状走定死维度的 CoreML session、哪些走动态形状的，
+同一个模型、同一份输入；M2 微基准里两种 session 对 CPU EP 都是 fp32 量级的差（det 框 183/183 帧相同，rec 整行 0/1130 条不同）。
+CoreML 对 CPU 本身（`device` / `backend`）留在这张表里：owner 2026-12-16 定噪音级等价、互相复用（quick 集六段事件级主轨逐条相同，
+约 5140 个事件里 CoreML 多 7 个、少 1 个，全是 UI 小字）。两边默认的 rec 批梯子不同（`4,16` 对空），那一对见 `NOISE_EQUIV_IF`。
 
 `det_engine`（现在只是身份串，见 `product_config`）**不在这张表里**：它改框，owner 逐条点头的噪音级只覆盖验证过的那一对模型，见 `NOISE_EQUIV_IF`。"""
 DEFAULT_DET_MODEL = "PP-OCRv6_medium_det"
@@ -228,7 +242,12 @@ def _async_windows(got: dict, want: dict) -> bool:
     return on(got) and on(want)
 
 
-NOISE_EQUIV_IF = {"det_engine": _det_pair_verified, "rec_window": _async_windows}
+def _ladder_pair_verified(got: dict, want: dict) -> bool:
+    """两边的 rec 批梯子都是 2 的幂（空串，旧产物缺键同此）或 `COREML_BATCH_LADDER`。"""
+    return {got.get("ort_batch_ladder", ""), want.get("ort_batch_ladder", "")} <= {"", COREML_BATCH_LADDER}
+
+
+NOISE_EQUIV_IF = {"det_engine": _det_pair_verified, "rec_window": _async_windows, "ort_batch_ladder": _ladder_pair_verified}
 """**有条件的**噪音级：只在验证过的配置对上互相复用，别的组合照常比。
 
 `det_engine`（2026-09-24，owner 逐条点头——它改框，不在"资源 / 调度类自动豁免"的范围里）：D1（ORT det 并进 rec 服务）翻默认时
@@ -240,7 +259,12 @@ HUD 数字，打字机真值与用途 2 四次运行逐项相同——**量的�
 `rec_window`（2026-10-11，owner 同意按 rec-batching 计划的判据）：异步路径上结算是"读数回来就按帧序收"，窗口只是主线程领先结算的上限，
 它和机器忙闲一样只改结果什么时候回来、于是改哪些帧真读。quick 六段上窗口 4 / 8 / 16 / 32 对旧默认（固定滞后、窗口 4）：
 疑似漏字幕判断器的覆盖逐条相同、打字机真值逐项相同（gi-s2 窗口 16 有一条因为多读出一个字配不上真值，是文本差异）、
-事件级独有的只有单字 UI 碎片和图标。**只放行两边都是异步、窗口 > 0 的配对**；同步（窗口 0 或 `--no-rec-async`）和异步之间照旧判不同。"""
+事件级独有的只有单字 UI 碎片和图标。**只放行两边都是异步、窗口 > 0 的配对**；同步（窗口 0 或 `--no-rec-async`）和异步之间照旧判不同。
+
+`ort_batch_ladder`（2026-12-16，mac-accel 计划，承接 owner 定的"CoreML 与 CPU 产物互相复用"）：Apple silicon 上 CoreML 默认 `4,16`、
+`--device cpu` 默认空（2 的幂），不放行这一对的话两边的 obs 复用不上。量过的就是这一对（defaults-log 1.103，quick 六段 4 轮：
+框全对上、文本改 37 / 39772 行、主轨逐条相同，和 CoreML 对 CPU 本身同一量级）；**只放行空串与 `4,16` 之间**，别的梯子照常比。
+不看平台：Windows 上显式给 `4,16` 的 obs 也和默认的互相复用——CUDA EP 上没量过，按推理调度类旋钮的噪音级豁免（owner 2026-09-23）放行。"""
 # 下面两个是写进旧 obs `config` 的**身份串**，值一个字都不能变（变了磁盘上的现成产物全部对不上）；它们指向的自转模型
 # 早就不用了（按文件名到模型根找，`paths.resolve_model`）。拆成两段写是给发布检查看的：这不是指向私有目录的指针。
 _OLD = "explore" + "/onnxrt/models/"
@@ -283,8 +307,9 @@ OPT_IN = frozenset({"reuse_v2", "reuse_corr_digit", "reuse_dw", "reuse_link_iou"
 开着时全部写进去，和默认产物必然不等。**默认值翻了也拦得住**：若日后 `--reuse-v2` 进默认，
 默认产物就会带上这组键，而旧产物没有——逐键比对不等、重建，正是要的。"""
 OPT_IN_HW = frozenset({"hwaccel"})
-"""`--hwaccel` 为空时不进 `config`（软解那条）。2026-09-20 起默认是 `cuda`，
-所以默认产物的 config 里有它、软解产物没有——**两者互相不复用**（它不在 `SCHEDULING` 里，见那里的说明）。"""
+"""`--hwaccel` 为空时不进 `config`（软解那条）。2026-09-20 起默认硬解（2026-12-15 起写成 `auto`，`resolve` 按平台解析成
+`cuda` / `videotoolbox` 再进 config，所以 Windows 上的值照旧是 `cuda`），默认产物的 config 里有它、软解产物没有——
+**两者互相不复用**（它不在 `SCHEDULING` 里，见那里的说明）。"""
 OPT_IN_FUSED = frozenset({"refine_fused", "refine_scale", "refine_thr", "refine_aux", "aux_max_fps"})
 """同上，只在 `--refine-fused` 打开时才进 `config`（两遍合一遍，flowocr.extract.edge_refine）。它们只给 obs 行**多加** `edge`
 字段，不改文本 / 框，但带 `edge` 的产物才能让建轨回抠（`build_tracks --refine auto`），所以是产物参数。
@@ -338,12 +363,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--device", default="auto",
                     help="推理设备，det / rec 两个后端一起听它。auto（默认）= 有可用的 GPU 就用、先试推理一次，"
                          "GPU 不可用（没卡、驱动太旧、架构不支持、库加载不了）就整体退回 CPU、原因写进 `_meta.device_fallback`，"
-                         "GPU 可用但试推理出了别的错就报错退出；gpu / gpu:N = 必须 GPU；cpu = 只用 CPU")
+                         "GPU 可用但试推理出了别的错就报错退出；gpu / gpu:N = 必须 GPU；cpu = 只用 CPU。"
+                         "GPU 在 NVIDIA 上是 CUDA EP / TensorRT（见 --backend），在 Apple silicon 上是 CoreML EP（只有 gpu / gpu:0）")
     # TensorRT 后端（owner 2026-10-16 定做成正式后端；TRT 后端计划）：库和引擎由 `flowocr-trt install` 装
-    ap.add_argument("--backend", default="auto", choices=("auto", "cuda", "trt"),
+    # coreml（2026-12-15，mac-accel 计划 D4 / M2）：Apple silicon 上 GPU 只有这一个后端，auto 就落到它；trt / cuda 在那里解析参数时报错
+    ap.add_argument("--backend", default="auto", choices=("auto", "cuda", "trt", "coreml"),
                     help="GPU 上用哪个推理后端。auto（默认）= 装了 TensorRT 库（`flowocr-trt install`）就用 TensorRT，没装用 CUDA EP；"
                          "trt = 要 TensorRT，没装库时打一行警告、退回 CUDA EP；cuda = 只用 CUDA EP。自带的 --det-onnx / --rec-onnx 一律走 CUDA EP；"
                          "--device cpu 时不看这个开关。缺引擎时起服务先建（一两分钟），建不出来、启动自检不过也退回 CUDA EP；"
+                         "Apple silicon 上 GPU 走 CoreML（auto 和 coreml 一样，trt / cuda 报错），coreml 在别的平台上报错。"
                          "实际生效的后端和原因记 `_meta.backend`")
     ap.add_argument("--trt-precision", default="fp32", choices=("fp32", "fp16"),
                     help="TensorRT 引擎的精度：fp32（默认，实际走 TF32，和 CUDA EP 一样）/ fp16（再快约 2~3%%，文本有抖动级差异）。"
@@ -380,9 +408,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "det 框被遮罩分断就拆成子框，时间关闭段写进 `_meta.regions`、build_tracks 不让事件跨过它。"
                          "一次跑一个组；多组的文件要配 --region-group")
     ap.add_argument("--region-group", default="", metavar="NAME", help="--regions 文件里跑哪个组（只有一个组时可不给）")
-    # 同模型同输入、不改读数（NOISE_EQUIV）。每个新形状首次约 0.2 s，一趟 18~26 个形状，整片上摊薄到 <1%
-    ap.add_argument("--ort-warm", action=argparse.BooleanOptionalAction, default=True,
-                    help="ORT rec 服务起动后在后台预热常见形状（默认开）。每趟固定一笔，短片 / --workers 每段都付")
+    # 同模型同输入、不改读数（NOISE_EQUIV）。每个新形状首次约 0.2 s，一趟 18~26 个形状，整片上摊薄到 <1%。
+    # 没给时按平台定（`resolve_gpu_backend`）：Apple silicon 上关——CoreML 建 session 整段持 GIL（冷 3.7 s、热 0.9 s），预热线程建的时候服务里的推理全停
+    ap.add_argument("--ort-warm", action=argparse.BooleanOptionalAction, default=None,
+                    help="ORT rec 服务起动后在后台预热常见形状（默认 NVIDIA / CPU 上开、Apple silicon 上关）。每趟固定一笔，短片 / --workers 每段都付")
     # 2026-09-24 owner 定默认开（ocr-regions 计划）：det 快约 55%、端到端 −8%~−18%（之后卡在解码），匹配器覆盖 hsr −1 / gi ±0
     ap.add_argument("--region-crop", action=argparse.BooleanOptionalAction, default=True,
                     help="det 只看组范围的静态外接矩形（默认开；--no-region-crop = det 看涂过的整帧）。"
@@ -419,25 +448,34 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--start", type=float, default=0.0,
                     help="只跑这个秒数之后的部分（吸附到最近的采样目标时刻）。时间戳和整片跑一样从片头算（不从窗口起点重新计），窗口结果可以直接和整片的参照对齐")
     ap.add_argument("--end", type=float, default=0.0, help="只跑到这个秒数（0 = 到片尾）")
-    # cuda 是 2026-09-20 owner 定的默认，理由是 CPU 不是墙钟：wuwa-s2 5 分钟上整机 CPU 秒 319 -> 189（−41%）、峰值 68.3% -> 45.8%，
+    # 硬解（cuda）是 2026-09-20 owner 定的默认，理由是 CPU 不是墙钟：wuwa-s2 5 分钟上整机 CPU 秒 319 -> 189（−41%）、峰值 68.3% -> 45.8%，
     # 墙钟只 −3.2%~−4.6%（噪声档）。21,587 行观测文本改 0、框不差、主轨逐字节相同（nv12；edge 数值没逐条比过，所以不豁免复用判据）。
     # NVDEC 在有前摇的 av1（首包 pts 为负）上少交付 1~3 帧，gi-s2 连 pts 0.000 都不交付
-    ap.add_argument("--hwaccel", default="cuda", choices=["", "cuda"],
-                    help="采样流用硬解。默认 cuda（NVDEC，辅助流也在显存里缩放）；空串 = 纯软解（回退，CPU 机器也能跑）。"
-                         "有前摇的 av1（首包 pts 为负）上 NVDEC 会少交付帧，这种素材自动退回软解并打印原因（`_meta.hwaccel_effective`）")
+    # auto（2026-12-15，mac-accel 计划 D4）只按平台解析：Apple silicon -> videotoolbox，其余 -> cuda；config 记解析后的值
+    ap.add_argument("--hwaccel", default=hwdecode.AUTO, choices=list(hwdecode.CHOICES),
+                    help="采样流用硬解。默认 auto = 按平台挑：Apple silicon 上 videotoolbox，其余 cuda（NVDEC）；辅助流也在解码面上缩放。"
+                         "空串 = 纯软解（回退，CPU 机器也能跑）。Apple silicon 上不能给 cuda。"
+                         "开跑前试解一小段：硬解开不了、或交付和软解对不上的素材（如有前摇的 av1 上 NVDEC 少交付帧）自动退回软解并打印原因"
+                         "（`_meta.hwaccel_effective`）")
     # nv12：带宽减半
     ap.add_argument("--pipe-pix", default="nv12", choices=["nv12", "bgr24"],
                     help="ffmpeg 管道上的像素格式（默认 nv12）")
     # 组批之下 6 个批值把形状数从 12 撑到 28、池子只有 12 于是反复淘汰重建（inference-runtime 计划）
-    ap.add_argument("--ort-batch-ladder", default="",
-                    help="ORT 的批维补齐梯子，逗号分隔（空 = 2 的幂 1/2/4/8/16/32）。梯子越粗形状越少，代价是补零的浪费")
+    ap.add_argument("--ort-batch-ladder", default=None,
+                    help="ORT 的批维补齐梯子，逗号分隔（空 = 2 的幂 1/2/4/8/16/32）。梯子越粗形状越少，代价是补零的浪费。"
+                         "没给时 Apple silicon 上走 GPU（CoreML）取 4,16，别处取空")
     ap.add_argument("--no-ort-share", dest="ort_share", action="store_false",
                     help="`--workers N` 时不共享推理服务（默认共享：一个服务进程、N 个 worker 接上去，显存只有一份）")
     # 组批在 ORT 上倒挂的病因就是池子装不下：批维 × 宽把形状数撑过池子、LRU 反复淘汰重建（inference-runtime 计划）。
     # quick 段上形状 15~22 种；不共用显存时池 40 我们那份 10.8 GB
     ap.add_argument("--ort-max-sessions", type=int, default=None,
                     help="ORT 的 session 池能装几个形状（每个形状一个 session）。默认跟着 --ort-share-mem 走：共用显存时 64，不共用时 12。"
-                         "不共用显存时开大要看显存：每个 session 自己一份 arena")
+                         "不共用显存时开大要看显存：每个 session 自己一份 arena。CoreML 上不看它（见 --ort-coreml-static-max）")
+    # CoreML（Apple silicon，mac-accel 计划 M2）：定死形状的 session 比动态的快约 5 倍，但 rec 每个形状冷编译约 3.7 s、编译缓存约 196 MB 盘；
+    # 默认 32：批梯子 4,16 时每段 8–16 种形状（defaults-log 1.103），碰不到上限。非 Apple silicon 上不解析、不进 config（Windows / Linux 的 config 一字不变）
+    ap.add_argument("--ort-coreml-static-max", type=int, default=None, metavar="N",
+                    help="Apple silicon 的 CoreML 后端：一个推理服务最多给几个输入形状各建一个定死维度的 session（det、rec 合计，默认 32；"
+                         "每个形状首次编译约 4 s、缓存约 120 MB 盘，macOS 自己另存约 70 MB）。超出的形状走每个模型一个的动态形状 session（慢约 5 倍、仍快过 CPU）；0 = 全走动态")
     # 2026-09-23 默认开：quick 六段交错两轮墙钟 −4.5%（段内 +0.3%~−6.9%）、显存少 2.4 GB、淘汰清零、文本 0 行改动（decode-buffer）
     ap.add_argument("--ort-share-mem", action=argparse.BooleanOptionalAction, default=True,
                     help="ORT 服务里同一个模型的 session 共用显存（默认开）：一个 arena、权重只放一份，每个形状的 session 约 50 MB。"
@@ -601,9 +639,9 @@ def build_parser() -> argparse.ArgumentParser:
     # 2026-09-24 起默认开 2 路；2026-12-10 owner 改回默认关：quick 六段关掉后墙钟合计 +3.3%（游戏素材 +8.5%~+11%、魔裁 −3%~−6%），
     # 整棵进程树 CPU −23%、提交内存约 −2.2 GB、显存约 −0.36 GB，主轨逐条相同；分片的两路 ffmpeg 和推理抢同一张卡，
     # 算力弱的卡上推理先成瓶颈、分片只剩代价（推断）。多组的广播解码仍按 2 路（run_groups.GROUP_DECODE_SHARDS）。defaults-log.md 1.18 节
-    ap.add_argument("--decode-shards", type=int, default=1, metavar="N",
+    ap.add_argument("--decode-shards", type=int, default=None, metavar="N",
                     help="解码分片：N 路硬解 ffmpeg 交替解相邻的时间块（按关键帧切、谁空谁领、按块序交帧、接缝去重），跑在自己的进程里"
-                         "（默认 1 = 不分片，0 同；2 = 两路，解码受限的素材上更快、CPU 和显存多用）。全硬解时产物逐字节相同。"
+                         "（默认 1 = 不分片，0 同；Apple silicon 上走 GPU 时默认 2；2 = 两路，解码受限的素材上更快、CPU 和显存多用）。全硬解时产物逐字节相同。"
                          "和 --workers > 1 二选一（自动关、打印原因）；没 GPU 时自动不分片")
     ap.add_argument("--decode-block", type=float, default=60.0, metavar="秒",
                     help="解码分片的块长（对齐到关键帧；默认 60，defaults.md 1.18）。每块起一个 ffmpeg、从前一个关键帧预解，"
@@ -625,10 +663,17 @@ def resolve(args: argparse.Namespace) -> argparse.Namespace:
     * `--reuse-corr` / `--refresh-every` 没给：reuse_v2 开着 0.8 / 32，关着 0.98 / 4；
     * `--ort-max-sessions` 没给：`--ort-share-mem` 开着 64，关着 12；
     * `--rec-window` 没给：reuse_v2 开着 4、关着 0；`--rec-async` 没给：窗口 > 0 且分桶开着就开；
-    * `--refine-fused` 没给（auto）：reuse_v2 开着就开，否则不开（`--hwaccel` 下辅路走 `scale_cuda`）；
+    * `--refine-fused` 没给（auto）：reuse_v2 开着就开，否则不开（`--hwaccel` 下辅路在解码面上缩）；
+    * `--hwaccel auto` 按平台解析成 `cuda` / `videotoolbox`（`flowocr.hwdecode.resolve`，不探硬件）：config 记解析后的值；
+      Apple silicon 上给 `cuda` 报错退出；
     * `--fps` / `--aux-max-fps` / `--refine-scale` 没给：按 `--quality`（没给是 `DEFAULT_QUALITY`）填 `QUALITY` 里那一档的值；
     * `--device` 只校验、归一成小写——`auto` 落到哪个设备要试推理才知道，那是 `run_ocr2` 的事，不在这里猜。"""
     args.device = check_device(args.device)
+    try:
+        args.hwaccel = hwdecode.resolve(args.hwaccel)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    resolve_gpu_backend(args)
     if getattr(args, "rec_onnx", "") and getattr(args, "ocr_lang", "zh") != "zh":
         raise SystemExit(f"--rec-onnx 和 --ocr-lang {args.ocr_lang} 只能给一个：自带的 rec 模型认哪些字由它自己的字表定")
     if getattr(args, "det_precision", "fp32") is None:
@@ -667,6 +712,56 @@ def resolve(args: argparse.Namespace) -> argparse.Namespace:
     return args
 
 
+COREML_BATCH_LADDER = "4,16"
+"""Apple silicon 上走 CoreML 时 `--ort-batch-ladder` 没给取的梯子（defaults-log 1.103）：每个形状一个定死的 session，
+默认 2 的幂梯子在 quick 集上要 36 个形状，这把梯子 19 个。"""
+
+COREML_DECODE_SHARDS = 2
+"""Apple silicon 上走 CoreML 时 `--decode-shards` 没给取的路数（defaults-log 1.104，owner 2026-12-16）：VideoToolbox 单会话吞吐有限，
+推理上了 GPU 之后 vp9 1080p60 卡在解码上；两路墙钟 −28% ~ −35%、CPU +42%，四路反而慢。"""
+
+
+def resolve_gpu_backend(args: argparse.Namespace) -> None:
+    """按平台核 `--backend` / `--device` / `--det-precision` / `--ort-coreml-static-max`（`resolve` 的一部分，幂等；mac-accel 计划 D4）。
+    Apple silicon 上 GPU 只有 CoreML：`--backend trt` / `cuda` 和 `--device gpu:N`（N > 0）在解析参数时报错（同 `--hwaccel cuda`）；
+    det 喂 fp32 图（半精度派生图是给 CUDA EP 的，CoreML 自己定精度），所以 `--det-precision` 没给时取 fp32、给 fp16 报错；
+    `--ort-coreml-static-max` 没给取 32；`--ort-warm` 没给就关（defaults-log 1.102：CoreML 建 session 整段持 GIL，预热线程建的时候推理全停，
+    热缓存时开预热反而慢）；不是 `--device cpu` 时，`--ort-batch-ladder` 没给取 `4,16`（defaults-log 1.103：形状少一半，建 session 少、编译缓存小），
+    `--decode-shards` 没给取 2（defaults-log 1.104：推理上了 GPU 之后单路 VideoToolbox 卡 vp9 的墙钟；`--hwaccel=` 选了软解时取 1）。
+    别的平台上 `--backend coreml` 报错，`--ort-coreml-static-max` 没给就保持 None、不进 config，`--ort-warm` 没给就开、`--ort-batch-ladder` 没给取空、
+    `--decode-shards` 没给取 1（照旧）。"""
+    backend = getattr(args, "backend", "auto")
+    if gpu_ep() == "coreml":
+        if backend in ("trt", "cuda"):
+            raise SystemExit(f"--backend {backend}：{'TensorRT' if backend == 'trt' else 'CUDA EP'} 只支持 NVIDIA 显卡；"
+                             "Apple silicon 上 GPU 走 CoreML（--backend auto 或 coreml），要 CPU 就 --device cpu")
+        d = getattr(args, "device", "auto")
+        if d.startswith("gpu:") and int(d[4:]) > 0:
+            raise SystemExit(f"--device {d}：Apple silicon 上只有一个 GPU（gpu 或 gpu:0）")
+        if getattr(args, "det_precision", None) == "fp16":
+            raise SystemExit("--det-precision fp16 只给 NVIDIA 的 CUDA EP 用；Apple silicon 上 CoreML 喂 fp32 图、自己定精度")
+        if hasattr(args, "det_precision") and args.det_precision is None:
+            args.det_precision = "fp32"
+        if getattr(args, "ort_coreml_static_max", 0) is None:
+            args.ort_coreml_static_max = 32
+        if hasattr(args, "ort_warm") and args.ort_warm is None:
+            args.ort_warm = False
+        gpu = getattr(args, "device", "auto") != "cpu"
+        if hasattr(args, "ort_batch_ladder") and args.ort_batch_ladder is None:
+            args.ort_batch_ladder = COREML_BATCH_LADDER if gpu else ""
+        if hasattr(args, "decode_shards") and args.decode_shards is None:
+            args.decode_shards = COREML_DECODE_SHARDS if gpu and getattr(args, "hwaccel", "auto") else 1   # 选了软解（`--hwaccel=`）就一路
+        return
+    if backend == "coreml":
+        raise SystemExit("--backend coreml 只在 Apple silicon（macOS arm64）上可用")
+    if hasattr(args, "ort_warm") and args.ort_warm is None:
+        args.ort_warm = True
+    if hasattr(args, "ort_batch_ladder") and args.ort_batch_ladder is None:
+        args.ort_batch_ladder = ""
+    if hasattr(args, "decode_shards") and args.decode_shards is None:
+        args.decode_shards = 1
+
+
 def resolve_split(args: argparse.Namespace) -> list[str]:
     """拆进程（`--edge-proc` 2026-09-23 默认开）遇到不支持的组合就**关掉那一刀、说明原因**，不报错——
     它们在 SCHEDULING 里（产物不变），关掉只是换回进程内跑。`config` 仍记请求的值（同 `--workers` 的规矩），
@@ -703,6 +798,8 @@ def product_config(args: argparse.Namespace) -> dict:
         cfg = {k: v for k, v in cfg.items() if k not in OPT_IN_FUSED}
     if not cfg.get("hwaccel"):
         cfg = {k: v for k, v in cfg.items() if k not in OPT_IN_HW}
+    if cfg.get("ort_coreml_static_max") is None:      # 只在 Apple silicon 上解析出值：别的平台的 config 不多这个键
+        cfg.pop("ort_coreml_static_max", None)
     cfg["video"] = portable(Path(cfg["video"]).resolve())
     # **推理后端的身份串**（2026-10 去掉 Paddle 之后不再是选项）：不写的话这两个键两边都缺、
     # `config_differs` 就不比它们，09-18 之前没有 `rec_engine` 键的 Paddle-rec 旧 obs 会被当成 ORT 产物复用。

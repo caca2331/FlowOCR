@@ -151,7 +151,7 @@ def t_finedet_build() -> None:
           none is None and isinstance(fd, finedet.FineDet) and fd.fine is not coarse and fd.fine._bufs is not coarse._bufs
           and fd.fine.runner is coarse.runner and fd.fine.spec is coarse.spec and fd.fine.post_op is coarse.post_op)
     src = (ROOT / "src/flowocr/extract/run_ocr2.py").read_text(encoding="utf-8")
-    i_dev, i_fine, i_crop = (src.index("resolve_device(args)\n"), src.index("fine = make_fine("),
+    i_dev, i_fine, i_crop = (src.index("= resolve_device(args, (H, W))\n"), src.index("fine = make_fine("),
                              src.index("fast_det = apply_region_crop(args, grp, fine or fast_det"))
     check("make_fine 在建模型（含 GPU 试推理）之后、apply_region_crop 之前：嵌套是 CroppedDet(FineDet(FastDet))",
           i_dev < i_fine < i_crop)

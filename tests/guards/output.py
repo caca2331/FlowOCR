@@ -161,10 +161,12 @@ def t_extensions() -> None:
         srtio.write_srt_blocks(want, [(0, 1_000_000, ["台词"])])
         got = X.load("default_srt", "preset").render(doc, d / "p1", {})
         check("default_srt：主轨、UI 行剔掉；默认文件名和 `flowocr-export --main` 的主轨 SRT 不同（渲到建轨目录不会把它换掉）；没有对齐判定的产物照常出",
-              [p.name for p in got] == ["tracks-default.srt"] and got[0].name != tracksio.main_track(doc)["srt"]
+              [p.name for p in got] == ["tracks.srt"] and got[0].name != tracksio.main_track(doc)["srt"]
               and got[0].read_bytes() == want.read_bytes(), [p.name for p in got])
         got2 = X.load("default_srt", "preset").render(doc, d / "p2", {"name": "m.srt"})
-        check("default_srt 的 name 选项改文件名", [p.name for p in got2] == ["m.srt"] and got2[0].read_bytes() == want.read_bytes())
+        got2b = X.load("default_srt", "preset").render(doc, d / "p2b", {"name": "m", "keep": "all"})
+        check("default_srt 的 name 选项是 stem：给 m.srt 或 m 都写 m.srt，keep=all 也不另接 -all",
+              [p.name for p in got2] == ["m.srt"] and got2[0].read_bytes() == want.read_bytes() and [p.name for p in got2b] == ["m.srt"])
         check("没有主轨的产物 default_srt 明确报错，不静默写空文件；不认识的选项报错",
               raises(lambda: X.load("default_srt", "preset").render({**doc, "provenance": {}}, d / "p3", {}), ValueError)
               and raises(lambda: X.load("default_srt", "preset").render(doc, d / "p3", {"srt": "on"}), ValueError))
@@ -210,7 +212,7 @@ def render(document, output_dir, options=None):
         rec = json.loads(mp2.read_text(encoding="utf-8")).get("provenance", {}).get("recommend")
         rc4 = R.main([str(mp2), "--outdir", str(d / "p8")])
         check("匹配器声明了 PRESET：产物 provenance.recommend 记下预设、选项和匹配器；render 不给 --preset 就用它；没声明的不记",
-              rc3 == 0 and rec == {"preset": _portable(str(up)), "opts": {"k": "v"}, "by": _portable(str(rm))}
+              rc3 == 0 and rec == {"preset": _portable(str(up.resolve())), "opts": {"k": "v"}, "by": _portable(str(rm.resolve()))}
               and rc4 == 0 and (d / "p8" / "user.txt").read_text(encoding="utf-8") == "原文"
               and "recommend" not in (json.loads(mp.read_text(encoding="utf-8")).get("provenance") or {}))
         check("显式给的 --preset 优先于推荐（推荐的预设只收 example-matched/1，显式给 matched_srt 就按 matched_srt 核 schema）",
@@ -259,8 +261,8 @@ def render(document, output_dir, options=None):
               rp == _paths.data_root() / "plugins" / "p.py" and R.recommended_path("~/x/p.py") == Path.home() / "x" / "p.py", rp)
         check("推荐的选项和命令行 --opt 同名时命令行的优先，其余推荐的选项照给",
               json.loads((d / "p11" / "opts.json").read_text(encoding="utf-8")) == {"j": "1", "k": "w"})
-        check("内置推荐：naninovel 推荐 matched_srt + lang=cn；gametext 不声明（不给 --preset 就是 default）",
-              X.recommendation(X.load("naninovel", "matcher"), "naninovel") == {"preset": "matched_srt", "opts": {"lang": "cn"}, "by": "naninovel"}
+        check("内置推荐：naninovel 推荐 default + lang=cn（owner 2026-12-16）；gametext 不声明（不给 --preset 也是 default）",
+              X.recommendation(X.load("naninovel", "matcher"), "naninovel") == {"preset": "default", "opts": {"lang": "cn"}, "by": "naninovel"}
               and X.recommendation(X.load("gametext", "matcher"), "gametext") is None)
         check("预设声明了 ACCEPTS 就核 schema：喂错产物当场报错，不在预设内部炸成 KeyError",
               raises(lambda: R.main([str(tp), "--preset", str(up), "--outdir", str(d / "p6")]), SystemExit)
@@ -268,9 +270,10 @@ def render(document, output_dir, options=None):
         from flowocr.artifacts import matchedio as MI
         check("matched 的格式只有一份实现（scriptmatch re-export artifacts 那份）",
               SM_mod.SCHEMA is MI.SCHEMA and SM_mod.load_matched is MI.load and SM_mod.body is MI.body)
-        check("matched_srt 吃 matched、三个叠加预设和 default_srt 两种都吃（ACCEPTS 写清楚）",
+        check("matched_srt 吃 matched、三个叠加预设、default 和 default_srt 两种都吃（ACCEPTS 写清楚）",
               X.load("matched_srt", "preset").ACCEPTS == (MI.SCHEMA,)
-              and all(X.load(p, "preset").ACCEPTS == (tracksio.SCHEMA, MI.SCHEMA) for p in ("dev", "default_all", "default", "default_srt")))
+              and all(X.load(p, "preset").ACCEPTS == (tracksio.SCHEMA, MI.SCHEMA)
+                      for p in ("dev", "default_all", "default_main", "default", "default_srt")))
         check("matched 校验版本：schema 不对就抛，不当成能读",
               raises(lambda: MI.validate({"schema": "flowocr-matched/1", "provenance": {}, "stats": {}, "cues": []}),
                      MI.MatchedSchemaError)
@@ -921,6 +924,8 @@ def t_overlay_style() -> None:
 
     # ---- 预览的字幕轨平移（dev_tools/preview.py：--mode ass 把原片时间轴的 ASS 平移到片段上） ----
     import preview as PV
+    check("预览只用一份叠加 ASS：--preset default（一次出三份）在读产物之前就报错",
+          raises(lambda: PV.render_ass(Path("不存在.json"), "default", {}, Path(".")), SystemExit))
     src = "\n".join([
         "[Events]",
         "Dialogue: 0,0:00:10.00,0:00:20.00,overlay,,0,0,0,,{\\alpha&HFF&\\t(1000,1001,\\alpha&H00&)}あ{\\alpha&HFF&\\t(6000,6001,\\alpha&H00&)}い",
@@ -1048,8 +1053,9 @@ def t_overlay_style() -> None:
         # 预设入口：叠加预设缺 align 当场报错；render 不给 --preset 就是 default（有检验力的是文件名和退出码——
         # 两边进的是同一个函数）。scriptmatch --ass 与 render 的端到端比对没进守卫（要剧本），是手跑核的
         old = {**doc, "regions": [{"index": 0}, {"index": 1}]}
-        check("叠加预设读到没有对齐判定的旧产物当场报错（提示重跑 build_tracks），不静默退回居中",
-              raises(lambda: X.load("default", "preset").render(old, d / "x", {}), ValueError))
+        check("叠加预设读到没有对齐判定的旧产物当场报错（提示重跑 build_tracks），不静默退回居中；default 也在写任何文件之前报",
+              raises(lambda: X.load("default_main", "preset").render(old, d / "x", {}), ValueError)
+              and raises(lambda: X.load("default", "preset").render(old, d / "x0", {}), ValueError) and not (d / "x0").exists())
         tp = d / "t-tracks.json"
         tracksio.dump(tp, {k: v for k, v in doc.items() if k != "schema"})
         inked: list[int] = []
@@ -1057,30 +1063,140 @@ def t_overlay_style() -> None:
         def fake_ink(items):                                 # 记下每次真渲了几行：连跑时阶段 4 不该再渲
             inked.append(len(items))
             return [(48 * len(t), 30, 0, 0, 0) for _f, _s, t in items]
-        with patch.object(export, "render_ink", fake_ink):
+        with patch.object(export, "render_ink", fake_ink), contextlib.redirect_stdout(io.StringIO()) as said:
             rc = R.main([str(tp), "--outdir", str(d / "r"), "--opt", "plate_color=off"])   # 底板取色要视频，另有守卫
-            inked.clear()
-            direct = X.load("default", "preset").render(tracksio.load(tp), d / "p", {"plate_color": "off"})
-            inked_direct = list(inked)
-            named = X.load("default", "preset").render(tracksio.load(tp), d / "n", {"name": "out.subs", "plate_color": "off"})
-        check("render 不给 --preset 就是 default（写出 <tag>-default.ass，内容和直接调预设相同）",
-              rc == 0 and (d / "r" / "t-default.ass").read_bytes() == direct[0].read_bytes())
-        check("叠加预设返回 [最终 ASS, 字幕稿]（preview.py / scriptmatch --ass 靠这个）；name 给的就是最终文件名，不以 .ass 结尾也不改",
-              [p.name for p in direct] == ["t-default.ass", "t-default.script.ass"]
-              and [p.name for p in named] == ["out.subs", "out.subs.script.ass"] and all(p.is_file() for p in named))
-        check("连跑时阶段 4 用阶段 3 量好的字宽，不再起 ffmpeg 渲一遍（一次预设调用只渲一次）", len(inked_direct) == 1, inked_direct)
-        # 字幕稿是人改的那一层（owner 2026-11-11）：render 不给 --force 不覆盖已有的字幕稿，连最终 ASS 也不动；库调用照写
-        draft, final = d / "r" / "t-default.script.ass", d / "r" / "t-default.ass"
-        draft.write_text(draft.read_text(encoding="utf-8") + "; 改过\n", encoding="utf-8")
-        final.write_bytes(b"old")
+        said = said.getvalue()
         with patch.object(export, "render_ink", fake_ink):
-            refused = raises(lambda: R.main([str(tp), "--outdir", str(d / "r"), "--opt", "plate_color=off"]), SystemExit)
-            kept = draft.read_text(encoding="utf-8").endswith("; 改过\n") and final.read_bytes() == b"old"
-            rc_f = R.main([str(tp), "--outdir", str(d / "r"), "--opt", "plate_color=off", "--force"])
-            again = X.load("default", "preset").render(tracksio.load(tp), d / "r", {"plate_color": "off"})
-        check("render 遇到已有的字幕稿：不给 --force 报错退出、字幕稿和最终 ASS 都不动；--force 覆盖；库调用（驱动、预览）照写",
-              refused and kept and rc_f == 0 and "; 改过" not in draft.read_text(encoding="utf-8")
-              and final.read_bytes() == direct[0].read_bytes() and again[0] == final)
+            inked.clear()
+            direct = X.load("default_main", "preset").render(tracksio.load(tp), d / "p", {"plate_color": "off"})
+            inked_direct = list(inked)
+            wide = X.load("default_all", "preset").render(tracksio.load(tp), d / "p", {"plate_color": "off"})
+            srt_d = X.load("default_srt", "preset").render(tracksio.load(tp), d / "p", {})
+            names = {(pr, n): [p.name for p in X.load(pr, "preset").render(tracksio.load(tp), d / "n" / pr / n.replace(".", "_"),
+                                                                          {"name": n, "plate_color": "off"})]
+                     for pr in ("default_main", "default") for n in ("x", "x.ass", "x.script.ass", "x.srt")}
+            keep_all = X.load("default_main", "preset").render(tracksio.load(tp), d / "k", {"keep": "all", "plate_color": "off"})
+            dev = X.load("dev", "preset").render(tracksio.load(tp), d / "k", {"plate_color": "off"})
+        trio = ["t.ass", "t.script.ass", "t-all.ass", "t-all.script.ass", "t.srt"]
+        check("render 不给 --preset 就是 default：一次写出主轨叠加 t.ass / t.script.ass、全部轨 t-all.*、主轨 SRT t.srt，"
+              "内容和直接调 default_main / default_all / default_srt 相同",
+              rc == 0 and sorted(p.name for p in (d / "r").iterdir()) == sorted(trio)
+              and (d / "r" / "t.ass").read_bytes() == direct[0].read_bytes() and (d / "r" / "t-all.ass").read_bytes() == wide[0].read_bytes()
+              and (d / "r" / "t.srt").read_bytes() == srt_d[0].read_bytes(), sorted(p.name for p in (d / "r").iterdir()))
+        typeset_lines = [x for x in said.splitlines() if "flowocr-typeset" in x]
+        check("default 跑完打印说明：交付用的 t.srt、两份稿各自的 flowocr-typeset 命令；建轨目录没有 <tag>-main.srt 时不提分析投影",
+              "t.srt（交付用这份）" in said and any("t.script.ass" in x and "t-all" not in x for x in typeset_lines)
+              and any("t-all.script.ass" in x for x in typeset_lines) and "分析投影" not in said, said)
+        mt_srt = tracksio.main_track(doc)["srt"]
+        (d / "proj").mkdir()
+        (d / "proj" / mt_srt).write_text("1\n00:00:00,000 --> 00:00:01,000\nx\n", encoding="utf-8")
+        with patch.object(export, "render_ink", fake_ink), contextlib.redirect_stdout(io.StringIO()) as said2:
+            X.load("default", "preset").render(tracksio.load(tp), d / "proj", {"plate_color": "off"})
+        check(f"同目录有 {mt_srt}（阶段 2 的主轨投影）时，说明里点明它是分析投影、不是交付物",
+              f"{mt_srt} 是阶段 2 的分析投影" in said2.getvalue(), said2.getvalue())
+        nomain = d / "nomain-tracks.json"
+        tracksio.dump(nomain, {**{k: v for k, v in doc.items() if k != "schema"}, "provenance": {**doc["provenance"], "main_track": ""},
+                               "tracks": [t for t in doc["tracks"] if t["kind"] != "main"],
+                               "events": [{**e, "flags": [f for f in e.get("flags") or () if f != "main"]} for e in doc["events"]]})
+        with patch.object(export, "render_ink", fake_ink), contextlib.redirect_stdout(io.StringIO()) as said3:
+            nm = X.load("default", "preset").render(tracksio.load(nomain), d / "nm", {"plate_color": "off"})
+        check("没有主轨的 tracks：default 只出全部轨那份叠加（t-all.*），不出主轨 SRT，打印一句说明",
+              [p.name for p in nm] == ["t-all.ass", "t-all.script.ass"] and sorted(p.name for p in (d / "nm").iterdir()) == ["t-all.ass", "t-all.script.ass"]
+              and "这份产物没有主轨：只出全部轨的叠加（没有主轨 SRT）" in said3.getvalue(), [p.name for p in nm])
+        check("叠加预设返回 [最终 ASS, 字幕稿]（preview.py / scriptmatch --ass 靠这个）；文件名只看内容：keep=all 的 default_main 写 -all，dev 写 -dev",
+              [p.name for p in direct] == ["t.ass", "t.script.ass"] and [p.name for p in wide] == ["t-all.ass", "t-all.script.ass"]
+              and [p.name for p in keep_all] == ["t-all.ass", "t-all.script.ass"] and [p.name for p in dev] == ["t-dev.ass", "t-dev.script.ass"])
+        check("name 是 stem：x / x.ass / x.script.ass / x.srt 一样；单个预设原样用，default 给全部轨那份接 -all",
+              all(v == (["x.ass", "x.script.ass"] if pr == "default_main" else ["x.ass", "x.script.ass", "x-all.ass", "x-all.script.ass", "x.srt"])
+                  for (pr, _n), v in names.items()), names)
+        check("连跑时阶段 4 用阶段 3 量好的字宽，不再起 ffmpeg 渲一遍（一次预设调用只渲一次）", len(inked_direct) == 1, inked_direct)
+        # default 的选项按各份认的分：叠加两份拿阶段 3、4 的键，SRT 拿 start / echo；三份都不认的在写任何文件之前报错
+        ok_opts = {"style": "on", "plate_alpha": "0x20", "why": "on", "start": "full", "echo": "keep", "plate_color": "off"}
+        with patch.object(export, "render_ink", fake_ink):
+            spread = X.load("default", "preset").render(tracksio.load(tp), d / "o1", ok_opts)
+            one_main = X.load("default", "preset").render(tracksio.load(tp), d / "o2", {"keep": "main", "plate_color": "off"})
+            one_all = X.load("default", "preset").render(tracksio.load(tp), d / "o3", {"keep": "all", "plate_color": "off"})
+        check("default 收 style / plate_alpha / why（给叠加两份）和 start / echo（给 SRT）；all 那份也带上 why 与底板 α",
+              len(spread) == 5 and "\\1a&H20&" in spread[2].read_text(encoding="utf-8") and "why" in spread[3].read_text(encoding="utf-8"),
+              [p.name for p in spread])
+        check("不认识的键：default 在写任何文件之前报错；default_main / default_all / dev / script 单用也报错（不再静默丢）",
+              raises(lambda: X.load("default", "preset").render(tracksio.load(tp), d / "o4", {"bogus": "1"}), ValueError)
+              and not (d / "o4").exists()
+              and all(raises(lambda pr=pr: X.load(pr, "preset").render(tracksio.load(tp), d / "o5", {"start": "full"}), ValueError)
+                      for pr in ("default_main", "default_all", "dev", "script"))
+              and not (d / "o5").exists())
+        from flowocr.output.presets import script as SCP
+        with patch.object(export, "render_ink", fake_ink):
+            sc_all = SCP.render(tracksio.load(tp), d / "s", {"keep": "all"})
+        check("script keep=all 的稿和 default_all 的稿同名、逐字节相同（半截读数的门不再按预设分）",
+              [p.name for p in sc_all] == ["t-all.script.ass"] and sc_all[0].read_bytes() == wide[1].read_bytes())
+        check("default 收到 keep=X 等同于 default_X：只出那一份叠加、不出 SRT",
+              [p.name for p in one_main] == ["t.ass", "t.script.ass"] and [p.name for p in one_all] == ["t-all.ass", "t-all.script.ass"]
+              and sorted(p.name for p in (d / "o3").iterdir()) == ["t-all.ass", "t-all.script.ass"])
+        # 字幕稿是人改的那一层（owner 2026-11-11）：render 不给 --force 时两份稿任一已在就整个拒绝、五个文件都不动；--force 全覆盖；库调用照写
+        r = d / "r"
+
+        def stamps():
+            return {p.name: p.stat().st_mtime_ns for p in r.iterdir()}
+        draft = r / "t-all.script.ass"
+        draft.write_text(draft.read_text(encoding="utf-8") + "; 改过\n", encoding="utf-8")
+        (r / "t.ass").write_bytes(b"old")
+        before = stamps()
+        msg = ""
+        with patch.object(export, "render_ink", fake_ink):
+            try:
+                R.main([str(tp), "--outdir", str(r), "--opt", "plate_color=off", "--opt", "plate_alpha=0x30"])
+            except SystemExit as ex:
+                msg = str(ex)
+            kept = stamps() == before
+            rc_f = R.main([str(tp), "--outdir", str(r), "--opt", "plate_color=off", "--force"])
+            again = X.load("default", "preset").render(tracksio.load(tp), r, {"plate_color": "off"})
+        check("render 遇到已有的字幕稿：不给 --force 整个拒绝、五个文件都不动，提示列出每份稿出成品的阶段 4、5 命令（带用户给的阶段 4 选项）；"
+              "--force 全覆盖；库调用（驱动、预览）照写",
+              msg and kept and str(r / "t.script.ass") in msg and str(draft) in msg and "flowocr-typeset" in msg
+              and "plate_alpha=0x30" in msg and "flowocr-burn" in msg and "--force" in msg
+              and rc_f == 0 and "; 改过" not in draft.read_text(encoding="utf-8")
+              and (r / "t.ass").read_bytes() == direct[0].read_bytes() and again[0] == r / "t.ass", msg)
+        dv = d / "k" / "t-dev.script.ass"
+        try:
+            tok = OV.OVERWRITE.set(False)
+            X.load("dev", "preset").render(tracksio.load(tp), d / "k", {"plate_color": "off"})
+            dmsg = ""
+        except OV.ScriptExists as ex:
+            dmsg = str(ex)
+        finally:
+            OV.OVERWRITE.reset(tok)
+        check("单个叠加预设的稿已在：命令带上那份的样子（dev 的稿是 --preset dev）",
+              subprocess.list2cmdline(["flowocr-typeset", str(dv), "--preset", "dev"]) in dmsg, dmsg)
+        # 只有全部轨那份稿在：新 default 照样整个拒绝，主轨那份也不新写
+        q = d / "only-all"
+        q.mkdir()
+        (q / "t-all.script.ass").write_text("; 改过\n", encoding="utf-8")
+        qmsg = ""
+        with patch.object(export, "render_ink", fake_ink), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                R.main([str(tp), "--outdir", str(q), "--opt", "plate_color=off"])
+            except SystemExit as ex:
+                qmsg = str(ex)
+        check("只有 t-all.script.ass 在、t.script.ass 不在：default 照样整个拒绝，一个文件都不新写",
+              qmsg and sorted(x.name for x in q.iterdir()) == ["t-all.script.ass"] and str(q / "t-all.script.ass") in qmsg, qmsg)
+        check("start / echo 写错：default 在写任何文件之前报错",
+              all(raises(lambda kv=kv: X.load("default", "preset").render(tracksio.load(tp), d / "bad-se", {"plate_color": "off", **kv}), ValueError)
+                  for kv in ({"start": "bad"}, {"echo": "bad"})) and not (d / "bad-se").exists())
+        with patch.object(export, "render_ink", fake_ink), contextlib.redirect_stdout(io.StringIO()) as said4:
+            sk = X.load("default", "preset").render(tracksio.load(tp), d / "sk", {"keep": "all", "start": "full", "echo": "keep", "plate_color": "off"})
+            snm = X.load("default", "preset").render(tracksio.load(nomain), d / "snm", {"start": "full", "plate_color": "off"})
+        check("只出一份叠加时（keep=X、没有主轨）SRT 专属的 start / echo 不报错：只出那份叠加，打印一句它们不起作用",
+              [x.name for x in sk] == ["t-all.ass", "t-all.script.ass"] and [x.name for x in snm] == ["t-all.ass", "t-all.script.ass"]
+              and sorted(x.name for x in (d / "snm").iterdir()) == ["t-all.ass", "t-all.script.ass"]
+              and "这次不出 SRT，echo / start 不起作用" in said4.getvalue() and "这次不出 SRT，start 不起作用" in said4.getvalue(), said4.getvalue()[-400:])
+        from flowocr.artifacts import matchedio as MI2
+        from flowocr.output.presets import _overlay as OV_P
+        check("matched 的全部轨：用户 show 里也有 all 时不拼出 show=all,all（复算命令照抄它）",
+              OV_P.split({"schema": MI2.SCHEMA}, {"show": "all"}, "default_all")[0]["show"] == "all"
+              and OV_P.split({"schema": MI2.SCHEMA}, {"show": "ui,all"}, "dev")[0]["show"] == "all,ui")
+        check("name 剥掉扩展名后是空的（name=.ass / .script.ass / .srt）报错",
+              all(raises(lambda n=n: OV.name_stem(n), ValueError) for n in (".ass", ".script.ass", ".srt")) and OV.name_stem("v.ass") == "v")
 
     # ---- 效果的门 ----
     def item(**kw):
@@ -1201,8 +1317,8 @@ def t_overlay_style() -> None:
     check("效果·在动的、名牌不做",
           OV.effect_times(moving, raw, fr) == (0, 0, 0)
           and OV.effect_times(replace(item(t_full_sampled=1_000_000), kind="name"), raw, fr) == (0, 0, 0))
-    # 半截读数的门（defaults-log.md 1.86，`tw_half=on`，只有 default_all / dev 打开）：主轨上的 UI 行、主轨外除 subtitle 以外的，
-    # 要每一行的中间读数读到过半截字才判打字机
+    # 半截读数的门（defaults-log.md 1.86；按条目的性质开，所有预设一样，owner 2026-12-16）：主轨上的 UI 行、主轨外除 subtitle 以外的，
+    # 要每一行的中间读数读到过半截字才判打字机（`half=False` 只用来算"不关门时会给多少"）
     lab = {**tw_ok, "regions": [{"index": 0, "label": "misc"}, {"index": 1, "label": "subtitle"}]}
     first_how = {"first": "agree", "full": "agree"}
 
@@ -1214,7 +1330,7 @@ def t_overlay_style() -> None:
         return OV.effect_times(it, d, fr, half=half)[0]
     check("效果·半截读数：主轨外（非 subtitle）的条目，首字可能挪过、采样级全字只晚一个采样间隔（第一票可能就读全了）不判打字机，按淡入走；"
           "晚过一个间隔加一帧、或首字没挪过（first 是 none、clipped_start 保留首票）晚半个间隔就算读到过半截字，照打；"
-          "终稿只有 1 个内容字的没有半截；不开 tw_half 时照旧",
+          "终稿只有 1 个内容字的没有半截；关门（half=False）时照旧",
           OV.effect_times(off(500_000), lab, fr, half=True)[:2] == (0, OV.FADE_IN_MAX_US)
           and tw_of(off(1_000_000)) == 1_000_000
           and tw_of(off(500_000, how={"first": "none", "full": "agree"})) == 1_000_000
@@ -1257,11 +1373,10 @@ def t_overlay_style() -> None:
           and [[ld["id"] for ld in ls] for x in OV.tracks_items(pdoc, "all", per_event=True) if x.events[0]["id"] == 1
                for ls in x.half_leads] == [[0]])
     held = off(500_000)
-    check("效果·半截读数：dev 的 why 写出不关门时 item_effects 会给的打字时长；typewriter=off、不开 tw_half 时不写",
-          "没读到半截字、不判打字机 1.00s" in OV.effect_why(held, lab, 0, OV.FADE_IN_MAX_US, 0, True, True)
-          and "半截" not in OV.effect_why(held, lab, 0, 0, 0, False, True)
-          and "半截" not in OV.effect_why(held, lab, 1_000_000, 0, 0, True, False)
-          and "半截" not in OV.effect_why(off(1_000_000), lab, 1_000_000, 0, 0, True, True))
+    check("效果·半截读数：dev 的 why 写出不关门时 item_effects 会给的打字时长；typewriter=off、门没拦下时不写",
+          "没读到半截字、不判打字机 1.00s" in OV.effect_why(held, lab, 0, OV.FADE_IN_MAX_US, 0, True)
+          and "半截" not in OV.effect_why(held, lab, 0, 0, 0, False)
+          and "半截" not in OV.effect_why(off(1_000_000), lab, 1_000_000, 0, 0, True))
     e1 = ev(0, [0, 0, 100, 30], t0=0, t1=5_000_000, t_full=1_000_000, t_full_how=first_how, t_full_sampled=500_000, text="あいう")
     e2 = ev(1, [0, 40, 100, 70], t0=1_000_000, t1=5_000_000, t_full=2_000_000, t_full_how=first_how, t_full_sampled=1_500_000, text="えおか")
     ld2 = ev(2, [0, 40, 60, 70], t0=600_000, t1=1_000_000, text="えお")
@@ -1273,17 +1388,17 @@ def t_overlay_style() -> None:
           "两行都没证据整条不打、也不在条目起点补淡入（逐行显字的淡入不看这道门），why 报的是不关门时逐行算出的 2.00 s",
           gated(rows2) == ([(0, 0), (600, 2000)], 2_000_000) and gated(no2)[1] == 0
           and OV.item_effects(no2, lab, fr, True, True, True)[1] == 0
-          and "不判打字机 2.00s" in OV.effect_why(no2, lab, 0, 0, 0, True, True), (gated(rows2), gated(no2)))
+          and "不判打字机 2.00s" in OV.effect_why(no2, lab, 0, 0, 0, True), (gated(rows2), gated(no2)))
     f1 = ev(0, [0, 0, 100, 30], t0=0, t1=5_000_000, t_full=1_500_000, t_full_how=first_how, t_full_sampled=500_000, text="あいう")
     f2 = ev(1, [0, 40, 100, 70], t0=0, t1=5_000_000, t_full=1_000_000, t_full_how=first_how, t_full_sampled=1_000_000, text="えおか")
     near = OV.Item(0, 5_000_000, [f1["box"], f2["box"]], ["あいう", "えおか"], "line", events=[f1, f2], region=0, main=False,
                    row_events=[[f1], [f2]], row_leads=[[], []], half_leads=[[], []])
     tw_near, _, _, rowt_near = OV.item_effects(near, lab, fr, True, True, True)
     check("效果·半截读数·近同时起显：各行首字在一个采样间隔内、只有一行有证据时照写逐行时刻，没证据的那行不打字，"
-          "不让另一行的证据放行整条；why 写'没读到半截字的行不打字'；不开 tw_half 时照旧不写 rowt",
-          rowt_near == [(0, 0), (0, 1000)] and tw_near == 1_000_000
-          and "没读到半截字的行不打字（不关门 1.50s）" in OV.effect_why(near, lab, tw_near, 0, 0, True, True)
-          and OV.row_times(near, lab, fr) is None and OV.item_effects(near, lab, fr)[0] == 1_500_000,
+          "不让另一行的证据放行整条；why 写'没读到半截字的行不打字'；关门时照旧不写 rowt",
+          rowt_near == [(0, 0), (0, 1000)] and tw_near == 1_000_000 and OV.item_effects(near, lab, fr)[:2] == (tw_near, 0)
+          and "没读到半截字的行不打字（不关门 1.50s）" in OV.effect_why(near, lab, tw_near, 0, 0, True)
+          and OV.row_times(near, lab, fr, half=False) is None and OV.item_effects(near, lab, fr, half=False)[0] == 1_500_000,
           (rowt_near, tw_near))
     # 门逼出的逐行：留下的行打完的时刻（相对条目起点）不晚于不关门时整条打完的时刻——一行回抠（250 ms、没证据），
     # 另一行只有采样级、晚 100 ms 起显、有证据（外审第 4 轮的边界）
@@ -1291,7 +1406,7 @@ def t_overlay_style() -> None:
     h2 = ev(1, [0, 40, 100, 70], t0=100_000, t1=5_000_000, t_full_sampled=1_600_000, text="えおか")
     late = OV.Item(0, 5_000_000, [h1["box"], h2["box"]], ["あいう", "えおか"], "line", events=[h1, h2], region=0, main=False,
                    row_events=[[h1], [h2]], row_leads=[[], []], half_leads=[[], []])
-    whole_late = OV.effect_times(late, lab, fr)[0]
+    whole_late = OV.effect_times(late, lab, fr, half=False)[0]
     rt_late = OV.row_times(late, lab, fr, True, True)
     check("效果·半截读数·门逼出的逐行：留下的行打完时刻不晚于不关门时整条打完的时刻（错开 100 ms 起显也一样）",
           whole_late > 0 and rt_late is not None and all(b <= max(a, whole_late // 1000) for a, b in rt_late)
@@ -1301,33 +1416,16 @@ def t_overlay_style() -> None:
     stag2 = OV.Item(0, 5_000_000, [g1["box"], g2["box"]], ["あいう", "えおか"], "line", events=[g1, g2], region=0, main=False,
                     row_events=[[g1], [g2]], row_leads=[[], []], half_leads=[[], []])
     check("效果·半截读数·why：逐行显字的条目各行本来就不打字时（整条的 effect_times 会给出 3 s），why 不说拦了打字机（gi1 0:07:39 那种误报）",
-          OV.item_effects(stag2, lab, fr, True, True, False)[0] == 0 and OV.effect_times(stag2, lab, fr)[0] == 3_000_000
-          and "半截" not in OV.effect_why(stag2, lab, 0, 0, 0, True, True))
-    from unittest.mock import patch as _patch
-    from flowocr.output.presets import _overlay as OVP
+          OV.item_effects(stag2, lab, fr, True, True, False)[0] == 0 and OV.effect_times(stag2, lab, fr, half=False)[0] == 3_000_000
+          and "半截" not in OV.effect_why(stag2, lab, 0, 0, 0, True))
+    from flowocr.output.presets import _overlay as OVP, script as SCP
     from flowocr.output import timing_check as TC
-    seen = {}
-
-    def grab(document, output_dir, o3, suffix=""):
-        seen[suffix] = o3.get("tw_half")
-        raise RuntimeError("stop")
-    with _patch.object(OVP.script, "render_script", grab):
-        for pr in ("default", "default_all", "dev"):
-            raises(lambda: OVP.render({"schema": tracksio.SCHEMA}, Path("."), {"tw_half": "on", "plate_color": "off"}, pr), RuntimeError)
-    check("效果·半截读数：只有 default_all / dev 两个预设打开 tw_half，default（含 matched 默认可见组退回画的 OCR 原文）不开、用户给的也不收；"
-          "选项写错报错；时间疑点的复算命令把 tw_half 照抄出来",
-          seen == {"default": "off", "default_all": "on", "dev": "on"}
-          and OV.effect_modes({}) == (True, True, False) and OV.effect_modes({"tw_half": "on"}) == (True, True, True)
-          and raises(lambda: OV.effect_modes({"tw_half": "yes"}), ValueError) and "tw_half" in TC.OPTS, seen)
-    from flowocr.output.presets import script as SCP
-    got = {}
-
-    def grab2(document, output_dir, o):
-        got.update(o)
-        raise RuntimeError("stop")
-    with _patch.object(SCP.script, "render_script", grab2):
-        raises(lambda: SCP.render({"schema": tracksio.SCHEMA}, Path("."), {"tw_half": "on", "keep": "all"}), RuntimeError)
-    check("效果·半截读数：script 预设不收用户给的 tw_half（只由 default_all / dev 打开），别的选项照传", got == {"keep": "all"}, got)
+    check("效果·半截读数：门不是选项，所有预设一样（owner 2026-12-16）——effect_modes 只读 typewriter / fade，"
+          "tw_half 不在时间疑点的复算选项里，叠加预设和 script 预设都把它当不认识的键报错",
+          OV.effect_modes({}) == (True, True) and "tw_half" not in TC.OPTS
+          and "tw_half" not in OVP.KEYS and "tw_half" not in SCP.OPTIONS
+          and all(raises(lambda pr=pr: OVP.split({"schema": tracksio.SCHEMA}, {"tw_half": "on"}, pr), ValueError) for pr in OVP.PRESETS)
+          and raises(lambda: SCP.render({"schema": tracksio.SCHEMA}, Path("."), {"tw_half": "on", "keep": "all"}), ValueError))
     check("效果·半截读数：半截行落在这一行里的比例按半截行自己的长度算（比这一行宽的读数框不放过）",
           OV.lead_in([0, 0, 200, 30], [0, 0, 80, 30], "あい", "あい") == 0.4
           and OV.lead_in([150, 0, 250, 30], [100, 0, 400, 30], "あい", "あいうえ") == 1.0)
@@ -2077,8 +2175,38 @@ def t_default_srt() -> None:
                          "stats": {}, "fed": [0, 1, 2]}}
         got = P.render(m, d / "o", {"lang": "cn"})
         check("matched：译文出剧本原句、按剧本的换行分行；名牌层不出；文件名带 lang",
-              [x.name for x in got] == ["t-cn-default.srt"] and [c.lines for c in srtio.read_srt(got[0])] == [("第一句译文", "第二句译文")],
+              [x.name for x in got] == ["t-cn.srt"] and [c.lines for c in srtio.read_srt(got[0])] == [("第一句译文", "第二句译文")],
               [c.lines for c in srtio.read_srt(got[0])])
+        flat = X.load("matched_srt", "preset").render(m, d / "o", {"lang": "cn"})
+        check("同一个目录里 default_srt 写 <tag>-<lang>.srt、matched_srt 写 <tag>-<lang>-flat.srt，互不覆盖（D12）",
+              [x.name for x in flat] == ["t-cn-flat.srt"] and sorted(x.name for x in (d / "o").iterdir()) == ["t-cn-flat.srt", "t-cn.srt"])
+        named = [X.load("matched_srt", "preset").render(m, d / "nv" / n.replace(".", "_"), {"lang": "cn", "name": n})[0].name for n in ("v", "v.srt")]
+        check("matched_srt 的 name 也是 stem：name=v、name=v.srt 都写 v.srt", named == ["v.srt", "v.srt"], named)
+        check("matched_srt 对不认识的键报错（start、tracks 之类）；keep 照旧给迁移提示",
+              all(raises(lambda kv=kv: X.load("matched_srt", "preset").render(m, d / "ms-bad", {"lang": "cn", **kv}), ValueError)
+                  for kv in ({"bogus": "1"}, {"start": "full"}, {"tracks": "x"}, {"keep": "all"})) and not (d / "ms-bad").exists())
+        # stem 跟 tracks 产物的 tag 走：provenance.subs 指向一份 SRT、--opt tracks= 给出 tag 为 x、文件名对不上的 tracks
+        other = d / "renamed-tracks.json"
+        tracksio.dump(other, {**doc, "tag": "x"})
+        m_x = {**m, "provenance": {"subs": str(d / "t-main.srt")}}
+        got_x = P.render(m_x, d / "ox", {"lang": "cn", "tracks": str(other)})
+        check("matched 的 stem 取 --opt tracks= 那份 tracks 的 tag（不看 provenance.subs、不看 tracks 的文件名）：SRT 和字幕稿都叫 x-<lang>.*",
+              [x.name for x in got_x] == ["x-cn.srt"]
+              and SC.draft_path(m_x, d, {"lang": "cn", "tracks": str(other)}).name == "x-cn.script.ass"
+              and SC.draft_path(m_x, d, {"lang": "cn", "tracks": str(other), "show": "all"}).name == "x-cn-all.script.ass"
+              and SC.stem_of(m_x, "cn") == "t-main-cn", [x.name for x in got_x])
+        import os
+        from flowocr import provenance as PR
+        home, root = d / "home", d / "root"
+        for b in (home, root / "rel"):
+            b.mkdir(parents=True)
+            tracksio.dump(b / "t-tracks.json", doc)
+        with patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), patch.object(PR, "data_root", lambda: root):
+            by_home = P.render({**m, "provenance": {"subs": "~/t-tracks.json"}}, d / "oh", {"lang": "cn"})
+            by_root = P.render({**m, "provenance": {"subs": "rel/t-tracks.json"}}, d / "or", {"lang": "cn"})
+        check("provenance.subs 是 portable() 记的（~/… 或相对数据根）：按 provenance.local() 找到 tracks，不报找不到",
+              [x.name for x in by_home] == [x.name for x in by_root] == ["t-cn.srt"]
+              and by_home[0].read_bytes() == by_root[0].read_bytes() == got[0].read_bytes())
         check("matched 找不到对应的 tracks：报 FileNotFoundError",
               raises(lambda: P.render({**m, "provenance": {"subs": str(d / "nope.json")}}, d / "o2", {"lang": "cn"}), FileNotFoundError))
         argv = ["scriptmatch", str(d / "ref.json"), "--subs", str(tp), "--out", str(d / "m.json"), "--ass", str(d / "x.ass"),
@@ -2089,6 +2217,10 @@ def t_default_srt() -> None:
         with patch.object(_sys, "argv", argv), contextlib.redirect_stderr(err):
             check("scriptmatch --ass 拒收只出 SRT 的预设（不把 SRT 写进给 ASS 的文件名）", raises(SM.main, SystemExit) and "不出 ASS" in err.getvalue(),
                   err.getvalue()[-200:])
+        err2 = io.StringIO()
+        with patch.object(_sys, "argv", argv[:-1] + ["default"]), contextlib.redirect_stderr(err2):
+            check("scriptmatch --ass 拒收一次出多份的 default（它会在 --ass 旁另写 SRT 和一套 -all），匹配之前就报",
+                  raises(SM.main, SystemExit) and "default_main" in err2.getvalue() and not (d / "m.json").exists(), err2.getvalue()[-200:])
     _ = _json
 
 
@@ -2238,6 +2370,7 @@ def t_display_protocol() -> None:
         check("匹配产物传 keep / layers 报错（叠加 / 字幕稿 / default_srt / matched_srt 都是）；tracks 产物传 show / hide 报错、keep 照旧",
               raises(lambda: build(keep="all"), ValueError) and raises(lambda: build(layers="body"), ValueError)
               and raises(lambda: X.load("default", "preset").render(m, d / "x", {"keep": "main"}), ValueError)
+              and raises(lambda: X.load("default_main", "preset").render(m, d / "x", {"keep": "main"}), ValueError)
               and raises(lambda: X.load("default_srt", "preset").render(m, d / "x", {"keep": "all"}), ValueError)
               and raises(lambda: X.load("matched_srt", "preset").render(m, d / "x", {"layers": "body"}), ValueError)
               and raises(lambda: SC.build_items(doc, {"show": "all"}, align=False), ValueError)
@@ -2278,12 +2411,26 @@ def t_display_protocol() -> None:
               and keys(build(show="all", hide="ui")) == ["k0", "k1", "k2"], (keys(all_), raw(all_)))
         with patch.object(export, "ink_widths", fake_widths), contextlib.redirect_stdout(io.StringIO()):
             drafts = {p: X.load(p, "preset").render(m, d / p, {"lang": "cn", "plate_color": "off", **o})[1].read_text(encoding="utf-8")
-                      for p, o in (("default", {}), ("default_all", {}), ("dev", {"hide": "ui"}))}
-        check("叠加预设：default 按默认可见集合；default_all / dev 等于 show=all（用户的 hide 照样生效）；字幕稿的 Note 写可见的组",
-              "台词3" not in drafts["default"] and "ざつおん" not in drafts["default"]
+                      for p, o in (("default_main", {}), ("default_all", {}), ("dev", {"hide": "ui"}))}
+            trio = X.load("default", "preset").render(m, d / "trio", {"lang": "cn", "plate_color": "off", "echo": "keep"})
+            wide_only = X.load("default", "preset").render(m, d / "wide", {"lang": "cn", "plate_color": "off", "show": "all,ui"})
+            # scriptmatch --ass x.ass 交给预设的就是 name=x.ass（`scriptmatch.main` 末尾）：三个叠加预设都原样写 x.ass
+            as_ass = {pr: [p.name for p in X.load(pr, "preset").render(m, d / f"ass-{pr}", {"lang": "cn", "plate_color": "off", "name": "x.ass"})]
+                      for pr in ("default_main", "default_all", "dev")}
+        check("叠加预设：default_main 按默认可见集合；default_all / dev 等于 show=all（用户的 hide 照样生效）；字幕稿的 Note 写可见的组",
+              "台词3" not in drafts["default_main"] and "ざつおん" not in drafts["default_main"]
               and "台词3" in drafts["default_all"] and "ざつおん" in drafts["default_all"]
               and "台词3" not in drafts["dev"] and "ざつおん" in drafts["dev"]
-              and "FlowOCR Note: 剧本译文 cn，可见的组 dialogue,choice，填位画" in drafts["default"], drafts["default"][:600])
+              and "FlowOCR Note: 剧本译文 cn，可见的组 dialogue,choice，填位画" in drafts["default_main"], drafts["default_main"][:600])
+        check("matched 上的 default：五个文件都叫 <tag>-<lang>.*，主轨那份的稿和 default_main 的逐字节相同；"
+              "show 里有 all 时只出 default_all 那一份叠加（D10）",
+              [p.name for p in trio] == ["t-cn.ass", "t-cn.script.ass", "t-cn-all.ass", "t-cn-all.script.ass", "t-cn.srt"]
+              and trio[1].read_text(encoding="utf-8") == drafts["default_main"]
+              and trio[3].read_text(encoding="utf-8") == drafts["default_all"]
+              and [p.name for p in wide_only] == ["t-cn-all.ass", "t-cn-all.script.ass"]
+              and sorted(p.name for p in (d / "wide").iterdir()) == ["t-cn-all.ass", "t-cn-all.script.ass"], [p.name for p in trio])
+        check("scriptmatch --ass x.ass 的写法（name=x.ass）配 default_main / default_all / dev 都写 x.ass 和 x.script.ass",
+              all(v == ["x.ass", "x.script.ass"] for v in as_ass.values()), as_ass)
 
         def srt(preset, **o):
             with contextlib.redirect_stdout(io.StringIO()):
@@ -2296,9 +2443,9 @@ def t_display_protocol() -> None:
               (srt("matched_srt"), srt("matched_srt", show="unmatched")))
         check("matched_srt：去回显叠在可见性之后——主（填位）被 hide=fill 关掉时它的同时回显照出，不然这一句一次都不出；hide=choice 关掉选项",
               srt("matched_srt", hide="fill") == [(0, "台词0"), (60, "台词6")] and srt("matched_srt", hide="choice") == [(0, "台词0"), (50, "台词6")])
-        check("default_srt 走 build_items：默认不出 OCR 原文，show=unmatched 出；show=all 的文件名是 -default_all",
+        check("default_srt 走 build_items：默认不出 OCR 原文，show=unmatched 出；show=all 的文件名接 -all",
               all("ざつおん" not in t for _, t in srt("default_srt")) and any(t == "ざつおん" for _, t in srt("default_srt", show="unmatched"))
-              and srt("default_srt", show="all") and (d / "default_srt-1-all" / "t-cn-default_all.srt").is_file())
+              and srt("default_srt", show="all") and (d / "default_srt-1-all" / "t-cn-all.srt").is_file())
 
         # 特殊上屏形式（`special` 组，owner 2026-11-07）：记录 4 的界面文字改成 special（offmain 层），再加一条 body 层的 special（记录 7）
         from flowocr.typeset import core as TC
@@ -2319,7 +2466,7 @@ def t_display_protocol() -> None:
             sized.append([sp_[0] for sp_ in spans])
             return real_same(spans, sizes)
         with patch.object(export, "ink_widths", fake_widths), patch.object(LO, "same_size", spy), contextlib.redirect_stdout(io.StringIO()):
-            draft = X.load("default", "preset").render(m_sp, d / "sp-default", {"lang": "cn", "plate_color": "off"})[1].read_text(encoding="utf-8")
+            draft = X.load("default_main", "preset").render(m_sp, d / "sp-default", {"lang": "cn", "plate_color": "off"})[1].read_text(encoding="utf-8")
         check("special 组：offmain 层的 special 条目（40 s）不参加同栏取同一字号，阶段 3（按样式选）和阶段 4（KIND_OF_STYLE）都是；选项照旧参加",
               len(sized) >= 2 and all(40 * S not in c for c in sized) and any(0 in c for c in sized), sized)
         check("special 组：字幕稿有 Special 样式，两条都写成 Special 行",
@@ -3384,16 +3531,16 @@ def t_plate_color() -> None:
               abs(TA.duration(str(va)) - 3.0) < 0.05 and any("没取到样" in n for _, n in ats.notes)
               and cells(afin) == got, (TA.duration(str(va)), ats.notes))
 
-        check("NVDEC 试解：ffv1 解不了，返回 False（整趟软解），不抛", PC.hw_works(str(vid), 0.0, 640, 360) is False)
+        check(f"硬解试解（{PC.HWACCEL}）：ffv1 解不了，返回 False（整趟软解），不抛", PC.hw_works(str(vid), 0.0, 640, 360) is False)
         v264 = d / "v.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(vid), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(v264)], check=True)
         if PC.hw_works(str(v264), 0.0, 640, 360):
             soft = [f for _, f in PC.frames(str(v264), 0.5, 2.5, 640, 360)]
             hard = [f for _, f in PC.frames(str(v264), 0.5, 2.5, 640, 360, hw=True)]
-            check("NVDEC 和软解解出的帧逐字节相同（NVDEC 下传后转 yuv420p，和软解同一条转色路径）",
+            check(f"{PC.HWACCEL} 和软解解出的帧逐字节相同（NVDEC 下传后转 yuv420p，和软解同一条转色路径）",
                   len(soft) == len(hard) == 10 and all((a == b).all() for a, b in zip(soft, hard)), (len(soft), len(hard)))
         else:
-            print("  SKIP  这台机器开不了 NVDEC，不核两条路逐字节相同")
+            print(f"  SKIP  这台机器不用或开不了硬解（HWACCEL={PC.HWACCEL!r}），不核两条路的帧")
 
 
 def t_plate_color_offset() -> None:

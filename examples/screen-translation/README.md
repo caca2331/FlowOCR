@@ -6,7 +6,7 @@
 
 - `vertical-clip.mp4`：演示样片（1920×1080@30，8 秒，71 KB），含右侧两列日文竖排说明字、底部横排字幕与左上角台标。
 - `outputs/`：真实跑出的参考产物：
-  - `vertical-default_all.script.ass`：第 3 步 `default_all` 生成的原始识别字幕稿（竖排列带 `col` 标记）。
+  - `vertical-all.script.ass`：第 3 步 `default_all` 生成的原始识别字幕稿（全部区域轨，竖排列带 `col` 标记）。
   - `vertical-cn.script.ass` / `vertical-cn.ass`：译成中文并自动竖排回填的字幕稿与叠加 ASS。
   - `vertical-en.script.ass` / `vertical-en.ass`：译成英文并自动横排成块的字幕稿与叠加 ASS。
 

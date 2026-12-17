@@ -12,7 +12,7 @@
   输出的时间轴，画面和音轨的相对位置和源里一样（画面晚起步的照样晚）。底板路线用 ffmpeg 平移过的时间戳、先量出它把 0 放在哪儿
   （`zero_of`），inpainting 只解视频的那一路带 `-copyts` 自己减（为什么见 `seek_args`）。烧一段时 seek 落到 `start` 之后的容器
   （mpegts）上解码起点往前退（`timeaxis.seek_from`）：底板路线在输出端剪回 `start`，inpainting 在滤镜链里剪。
-* 输出永远不落在源视频或 ASS 上（同名同目录时默认输出名就是源视频）：素材只读。
+* 输出永远不落在源视频或 ASS 上（显式给的 `-o` 撞上就拒绝；默认输出名带 `.burn` / `.inpaint`，和源视频同名同目录时也不撞）：素材只读。
 """
 from __future__ import annotations
 
@@ -88,9 +88,10 @@ def video_of(ass: Path, given: str | None = None) -> str:
 
 
 def default_out(ass: Path, inpaint: bool) -> Path:
-    """`x.ass` -> `x.mp4`（inpainting 是 `x.inpaint.mp4`），和 ASS 放在一起。"""
+    """`x.ass` -> `x.burn.mp4`（inpainting 是 `x.inpaint.mp4`），和 ASS 放在一起。带 `.burn`：主轨的最终 ASS 叫 `<tag>.ass`，
+    产物放在视频旁、tag 同视频名时 `x.mp4` 就是源视频；光看名字也像原片（owner 2026-12-16）。"""
     stem = ass.name[:-4] if ass.name.lower().endswith(".ass") else ass.name
-    return ass.with_name(stem + (".inpaint.mp4" if inpaint else ".mp4"))
+    return ass.with_name(stem + (".inpaint.mp4" if inpaint else ".burn.mp4"))
 
 
 def same_file(a: Path | str, b: Path | str) -> bool:
@@ -253,7 +254,7 @@ def out_zero(za: float, first: float) -> tuple[float, float]:
 
 
 def gpu_free(job: Job, inpaint: bool) -> bool:
-    """这一步的整棵进程树都不碰 GPU：软件编码器，且不修补或修补走 CPU（解码一直是软解）。这时阶段 5 整步降优先级
+    """这一步的整棵进程树都不碰 GPU：软件编码器，且不修补或修补走 CPU（解码一直是软解）。VideoToolbox 编码、CoreML 修补都算用 GPU。这时阶段 5 整步降优先级
     （`flowocr.priority`）；用到 GPU 时不降，免得喂 GPU 的那一路被挤慢、GPU 跟着干等。"""
     if job.codec not in encode.SOFTWARE:
         return False
@@ -305,7 +306,10 @@ def burn_inpaint(job: Job, preset: str = "default") -> Path:
     if why:
         job.note(f"修补走 {be}：{why}")
     cfg = inpaint.PRESETS[preset]
-    inp = inpaint.Inpainter(cfg, inpaint.session(cfg, be, "fp16" if be == "trt" else "fp32"), float(fps), be)
+    sess = inpaint.session(cfg, be, "fp16" if be == "trt" else "fp32")
+    if be == "coreml" and sess.get_providers()[0] != "CoreMLExecutionProvider":
+        be = "cpu"                                  # 过不了防静默降级门，session() 已经在 stderr 上说了原因
+    inp = inpaint.Inpainter(cfg, sess, float(fps), be)
     seek = seek_args(job)
     a, note = audio_args(job.video)
     if note:
@@ -383,7 +387,7 @@ def burn_inpaint(job: Job, preset: str = "default") -> Path:
     print(f"[阶段 5] -> {job.out}（{preset} 档，{be}；{job.codec} 质量 {job.quality}；{n} 帧，{time.perf_counter() - t0:.1f} s；"
           f"推理 {st['tiles']} 窗、{st['run_s']:.1f} s，到期判静止没重补 {st['still']} 次，换行接着用 {st['carried'] + st['carried_incr']} 次（其中只补新增部分 {st['carried_incr']} 次，"
           f"拼缝不过改整块重补 {st['carry_seam_redo'] + st['carry_reveal']} 次，"
-          f"接着用来的补丁到期周围没变不重补 {st['carry_still']} 次）" + (f"，{st['nan_tiles']} 窗出 NaN" + ("、用 fp32 重算" if be == "trt" else "") if st["nan_tiles"] else "") + "）",
+          f"接着用来的补丁到期周围没变不重补 {st['carry_still']} 次）" + (f"，{st['nan_tiles']} 窗出 NaN" + {"trt": "、用 fp32 重算", "coreml": "、用 CPU EP 重算"}.get(be, "") if st["nan_tiles"] else "") + "）",
           flush=True)
     return job.out
 

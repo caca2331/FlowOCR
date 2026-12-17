@@ -11,7 +11,7 @@
 * **多出** = t 在屏、任何连续行段和这一帧任何一块真值（不分 kind）两个方向的字准都不到 0.5 的条目数（真值不全时会多算：画面里没转写的招牌之类）。
 在屏 = 条目的 [t_start − slack, t_end + slack] 盖住 t（`--slack` 默认 0.25 s，半个采样间隔）。
 
-`--view srt` 改量阶段 3 实际交付的 `<tag>-default_all.srt`（`default_srt --opt keep=all`，要先导出）：阶段 3 会把结束时间不同的成员拆成几条、
+`--view srt` 改量阶段 3 实际交付的 `<tag>-all.srt`（`default_srt --opt keep=all`，要先导出）：阶段 3 会把结束时间不同的成员拆成几条、
 从 SRT 去掉跨条目常驻的行，所以读数可能比区域轨视图低一点。SRT 的一条就是一个条目、各行就是它的行。
 
     python dev_tools/framegt_eval.py data/gt/vertical/gt.jsonl --arm=-base [--kinds sub] [--show 20]
@@ -80,7 +80,7 @@ def main() -> int:
     ap.add_argument("--arm", default="", help="产物后缀（sampleset 的 ARM），产物在 out/samples/v-idol-<id><arm>/")
     ap.add_argument("--prefix", default="v-idol-")
     ap.add_argument("--view", choices=("region", "srt"), default="region",
-                    help="region = 区域轨（默认）；srt = 阶段 3 导出的 <tag>-default_all.srt")
+                    help="region = 区域轨（默认）；srt = 阶段 3 导出的 <tag>-all.srt")
     ap.add_argument("--kinds", default="sub")
     ap.add_argument("--hit", type=float, default=0.8)
     ap.add_argument("--slack", type=float, default=0.25)
@@ -99,7 +99,7 @@ def main() -> int:
         if sid not in docs:
             tag = a.prefix + sid
             d = root / "out" / "samples" / f"{tag}{a.arm}"
-            p = d / (f"{tag}-tracks.json" if a.view == "region" else f"{tag}-default_all.srt")
+            p = d / (f"{tag}-tracks.json" if a.view == "region" else f"{tag}-all.srt")
             if not p.exists():
                 sys.exit(f"缺产物 {p}")
             docs[sid] = cues_of(tracksio.load(p)) if a.view == "region" else srt_cues(p)

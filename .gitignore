@@ -78,6 +78,8 @@
 # 官方 ONNX 模型（`python -m flowocr.models fetch` 取到数据根的 models/）
 /models/
 /trt/
+# CoreML EP 的编译缓存（Apple silicon；flowocr.paths.coreml_root）
+/coreml/
 # 游戏文本包（game-text-data 的 `gametext <游戏> bundle` 出的 zip，私下拿到后放这里；flowocr.paths.gametext_root）
 /gametext/
 
@@ -131,3 +133,20 @@ __pycache__/
 !/explore/vertical-rec/*.py
 !/explore/vertical-rec/README.md
 !/explore/vertical-rec/*.json
+!/explore/coreml-probe/
+/explore/coreml-probe/*
+!/explore/coreml-probe/*.py
+!/explore/coreml-probe/README.md
+!/explore/coreml-probe/result.json
+!/explore/coreml-m2/
+/explore/coreml-m2/*
+!/explore/coreml-m2/*.py
+!/explore/coreml-m2/README.md
+!/explore/coreml-m2/result.json
+!/explore/coreml-m2/capture/
+/explore/coreml-m2/capture/*
+!/explore/coreml-m2/capture/sitecustomize.py
+!/explore/mac-m3/
+/explore/mac-m3/*
+!/explore/mac-m3/*.py
+!/explore/mac-m3/README.md

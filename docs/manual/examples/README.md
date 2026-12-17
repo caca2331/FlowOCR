@@ -20,4 +20,4 @@ cd FlowOCR
 
 即使暂时不装环境，也可以直接打开 `examples/*/outputs/` 里现成的 `.srt` 和 `.script.ass` 文件看看格式，或者用 mpv 挂载 `.ass` 配样片播放。
 
-> 想写自己的匹配器、输出预设或特效？`examples/` 根目录还附带 4 个可直接复制修改的 Python 模板，见[自定义扩展](../guide/extensions.md)。
+> 想写自己的匹配器、输出预设或特效？`examples/` 根目录还附带 4 个可直接复制修改的 Python 模板，见[精确参考·自定义扩展模板](../reference/extensions.md#可直接复制修改的模板)。

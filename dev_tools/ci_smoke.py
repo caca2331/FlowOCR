@@ -75,15 +75,17 @@ def main() -> int:
     print("读到：", got)
     if got != want:
         raise SystemExit(f"主轨和预期不一致：\n  预期 {want}\n  读到 {got}")
-    if not (out / "smoke-default.ass").is_file():
-        raise SystemExit("默认预设没出 smoke-default.ass")
+    # 默认预设一次出齐三份：主轨叠加（smoke.ass + 字幕稿）、全部轨叠加（smoke-all.*）、主轨 SRT（smoke.srt）
+    miss = [n for n in ("smoke.ass", "smoke.script.ass", "smoke-all.ass", "smoke-all.script.ass", "smoke.srt") if not (out / n).is_file()]
+    if miss:
+        raise SystemExit(f"默认预设没出 {miss}")
 
     # 阶段 4 单独重跑：字幕稿没改、里面也没有 `;frame` 参数，所以带上外部效果模块重出的 ASS 应和 render 写的逐字节相同。
     # 证的是"第 4 步能单独跑、外部效果模块加载得进来"；效果本身由守卫覆盖
     redo = out / "smoke-retypeset.ass"
     fx = Path(__file__).resolve().parents[1] / "examples" / "fx_minimal.py"
-    run([str(bin_dir / "flowocr-typeset"), str(out / "smoke-default.script.ass"), "-o", str(redo), "--fx", str(fx)])
-    want_b, got_b = (out / "smoke-default.ass").read_bytes(), redo.read_bytes()
+    run([str(bin_dir / "flowocr-typeset"), str(out / "smoke.script.ass"), "-o", str(redo), "--fx", str(fx)])
+    want_b, got_b = (out / "smoke.ass").read_bytes(), redo.read_bytes()
     if want_b != got_b:
         a_lines, b_lines = want_b.splitlines(), got_b.splitlines()
         i = next((k for k, (x, y) in enumerate(zip(a_lines, b_lines)) if x != y), min(len(a_lines), len(b_lines)))
@@ -93,11 +95,11 @@ def main() -> int:
     # 阶段 5 的底板路线（CPU 编码；--device cpu 时修补推理也走 CPU）：源视频按 ASS 里记的 FlowOCR Video 找，输出和源同尺寸、同时长
     burnt = out / "smoke-burn.mp4"
     burn_dev = ["--device", "cpu"] if a.device == "cpu" else []
-    run([str(bin_dir / "flowocr-burn"), str(out / "smoke-default.ass"), "--codec", "libx264", *burn_dev, "-o", str(burnt)])
+    run([str(bin_dir / "flowocr-burn"), str(out / "smoke.ass"), "--codec", "libx264", *burn_dev, "-o", str(burnt)])
     check_video(burnt, 10, 0.2)
     if a.inpaint:
         inpaint_ass = out / "smoke-inpaint.ass"
-        run([str(bin_dir / "flowocr-typeset"), str(out / "smoke-default.script.ass"),
+        run([str(bin_dir / "flowocr-typeset"), str(out / "smoke.script.ass"),
              "--opt", "plate=src", "-o", str(inpaint_ass)])
         inpaint_mp4 = out / "smoke-inpaint.mp4"
         log = run([str(bin_dir / "flowocr-burn"), str(inpaint_ass), "--inpaint", "--codec", "libx264", *burn_dev,

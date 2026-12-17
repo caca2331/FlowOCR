@@ -507,7 +507,7 @@ def in_main(ev: dict) -> bool:
 def cue_lines(doc: dict, tr: dict, cue: dict, drop_filtered: bool = True) -> list[dict]:
     """一条 cue 在这条轨上要导出的事件。**投影，不是判断**：
 
-    `drop_filtered=True`（SRT、`default` 叠加用）剔常驻 UI；`False`（`dev` / `default_all` 叠加用）全给，
+    `drop_filtered=True`（SRT、`default_main` 叠加用）剔常驻 UI；`False`（`dev` / `default_all` 叠加用）全给，
     由调用方按 flag 换外观。
 
     剔谁由**两条判据**合起来定（2026-09-20）：
@@ -524,7 +524,7 @@ def cue_lines(doc: dict, tr: dict, cue: dict, drop_filtered: bool = True) -> lis
     `False` 只剔其中的半截行 `partial`（它是另一行的早先状态，不是另一段字），杂行照给、由调用方按 UI 换外观。
 
     事件上的 `ruby` 标（振り仮名，`build_tracks.ruby_runs`，全局、按几何）也只在 `drop_filtered=True` 时剔：
-    它不是 UI，是正文的注音，SRT / 匹配器 / `default` 叠加不单独画它；可判据是几何的、会误标
+    它不是 UI，是正文的注音，SRT / 匹配器 / `default_main` 叠加不单独画它；可判据是几何的、会误标
     （任务 HUD 里的假名、面板小标题），所以全部文字的视图（`False`）照给，由调用方按标换外观——
     分类写进产物，藏不藏是输出的策略（2026-09-26 审计）。
 
